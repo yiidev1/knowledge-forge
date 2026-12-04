@@ -16,6 +16,7 @@ use function PHPUnit\Framework\assertFalse;
 use function PHPUnit\Framework\assertSame;
 use function PHPUnit\Framework\assertStringContainsString;
 use function PHPUnit\Framework\assertTrue;
+use function str_repeat;
 
 /**
  * The security-headers middleware stamps every response, and emits HSTS only over HTTPS.
@@ -45,6 +46,20 @@ final class SecurityHeadersMiddlewareTest extends Unit
 
         assertTrue($response->hasHeader('Strict-Transport-Security'));
         assertStringContainsString('max-age=31536000', $response->getHeaderLine('Strict-Transport-Security'));
+    }
+
+    /** The AI training session page may use the microphone — also when the app is mounted under a prefix. */
+    public function testOnlyTheTrainingSessionPageMayUseTheMicrophone(): void
+    {
+        $id = str_repeat('a', 32);
+
+        foreach (['/ai-training/session/' . $id, '/agent/ai-training/session/' . $id, '/knowledge-forge/ai-training/session/' . $id, '/knowledge-forge/agent/ai-training/session/' . $id] as $path) {
+            assertStringContainsString('microphone=(self)', $this->handle('https://example.test' . $path)->getHeaderLine('Permissions-Policy'), $path);
+        }
+
+        foreach (['/login', '/ai-training', '/ai-training/session/' . $id . '/connect', '/knowledge-forge/ai-training/session/xyz', '/evil/ai-training/session/' . $id . '/x'] as $path) {
+            assertStringContainsString('microphone=()', $this->handle('https://example.test' . $path)->getHeaderLine('Permissions-Policy'), $path);
+        }
     }
 
     private function handle(string $uri): ResponseInterface

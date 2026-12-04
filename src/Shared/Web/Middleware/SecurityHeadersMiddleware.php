@@ -38,10 +38,14 @@ final class SecurityHeadersMiddleware implements MiddlewareInterface
     /**
      * The microphone stays blocked everywhere except the AI Order Training session page, where the trainee
      * talks to the AI customer — and there only for this site itself.
+     *
+     * Matched on the END of the path: the application may be mounted under a prefix (live it is
+     * `/knowledge-forge/…`), and the request path carries that prefix. Anchoring at `/` sent
+     * `microphone=()` to the live session page, so Chrome refused the microphone without asking.
      */
     private static function permissionsPolicy(string $path): string
     {
-        return preg_match('#^/(agent/)?ai-training/session/[0-9a-f]{32}$#', $path) === 1
+        return preg_match('#(?:^|/)(?:agent/)?ai-training/session/[0-9a-f]{32}$#', $path) === 1
             ? 'camera=(), microphone=(self), geolocation=(), payment=()'
             : self::PERMISSIONS_POLICY;
     }

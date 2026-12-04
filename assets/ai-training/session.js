@@ -272,6 +272,72 @@
         }, 900);
     }
 
+    /*
+     * The microphone, asked for the way Meet or WhatsApp Web ask: the browser's own prompt appears on
+     * Start Call, and Allow continues straight into the call. Only when the browser actually refuses
+     * does the page explain — with the reason the browser gave, not one message for everything.
+     */
+    var BLOCKED_HELP = 'Microphone access is blocked for this site. Click the icon to the left of the address bar, '
+        + 'set Microphone to "Allow", then press Start Call again.';
+
+    function micPolicyAllows() {
+        var policy = document.permissionsPolicy || document.featurePolicy;
+        try {
+            return !policy || typeof policy.allowsFeature !== 'function' || policy.allowsFeature('microphone');
+        } catch (e) {
+            return true;
+        }
+    }
+
+    function micPermission() {
+        if (!navigator.permissions || !navigator.permissions.query) { return Promise.resolve('unknown'); }
+        return navigator.permissions.query({ name: 'microphone' }).then(function (status) {
+            if (!micPermission.watching) {
+                micPermission.watching = true;
+                // Allowed again in the site settings: clear the explanation, the next press just works.
+                status.onchange = function () {
+                    if (status.state === 'granted' && !call) {
+                        show($('[data-call-error]'), '');
+                        show($('[data-call-info]'), 'Microphone allowed. Press Start Call.');
+                    }
+                };
+            }
+            return status.state;
+        }, function () { return 'unknown'; });
+    }
+
+    function openMicrophone() {
+        var wanted = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+        return navigator.mediaDevices.getUserMedia(wanted).catch(function (err) {
+            // A device that cannot meet the processing constraints still records with the defaults.
+            if (err && (err.name === 'OverconstrainedError' || err.name === 'ConstraintNotSatisfiedError')) {
+                return navigator.mediaDevices.getUserMedia({ audio: true });
+            }
+            throw err;
+        }).catch(function (err) {
+            return micPermission().then(function (state) {
+                var name = (err && err.name) || 'Error';
+                var message;
+                if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+                    message = !micPolicyAllows()
+                        ? 'This page is not allowed to use the microphone (the site\'s Permissions-Policy blocks it). Please tell your administrator.'
+                        : (state === 'denied' ? BLOCKED_HELP : 'The microphone was not allowed. Press Start Call again and choose "Allow" when the browser asks.');
+                } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+                    message = 'No microphone was found. Connect a microphone or headset, then press Start Call again.';
+                } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+                    message = 'The microphone is being used by another app (for example a video call). Close it, then press Start Call again.';
+                } else if (name === 'SecurityError') {
+                    message = 'The microphone needs a secure (https) page.';
+                } else {
+                    message = 'The microphone could not start (' + name + '). Press Start Call again.';
+                }
+                var wrapped = new Error(message);
+                wrapped.micError = true;
+                throw wrapped;
+            });
+        });
+    }
+
     function startCall() {
         if (call) { return; }
         show($('[data-call-error]'), '');
@@ -284,7 +350,14 @@
         var me = call;
         buttons('connecting');
         setState('Connecting…', 'connecting');
-        navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(function (mic) {
+        if (!micPolicyAllows()) {
+            call = null;
+            buttons('idle');
+            setState('Not connected', '');
+            show($('[data-call-error]'), 'This page is not allowed to use the microphone (the site\'s Permissions-Policy blocks it). Please tell your administrator.');
+            return;
+        }
+        openMicrophone().then(function (mic) {
             me.mic = mic;
             if (call !== me) { mic.getTracks().forEach(function (t) { t.stop(); }); return null; }
             me.micMeter = analyser(mic);
@@ -334,10 +407,7 @@
                 return null;
             });
         }).catch(function (err) {
-            var name = err && err.name;
-            hangUp(name === 'NotAllowedError' || name === 'SecurityError'
-                ? 'Microphone blocked. Allow the microphone for this site (the lock icon next to the address), then press Start Call.'
-                : (name === 'NotFoundError' ? 'No microphone was found. Connect one and try again.' : (err && err.message) || 'The call could not start.'), 'failed');
+            hangUp((err && err.message) || 'The call could not start.', 'failed');
         });
     }
 
