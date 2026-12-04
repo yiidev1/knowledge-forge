@@ -1,0 +1,135 @@
+/* AI Order Training. This page only: the column widens to most of the area beside the sidebar, the same
+   page-scoped `:has()` mechanism other wide pages use, so every other page keeps its own width. */
+.content:has([data-aot]) {
+    max-width: 95%;
+    padding-left: clamp(1.25rem, 2.2vw, 2rem);
+    padding-right: clamp(1.25rem, 2.2vw, 2rem);
+}
+.main:has([data-aot]) .topbar__inner { max-width: 95%; }
+
+/* `hidden` must win over the display a component class gives (`.alert` is a flex box): an empty error
+   or notice is never drawn as an empty coloured bar. */
+.aot [hidden], .aot-dialog [hidden] { display: none !important; }
+
+.aot .page-header__actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.aot .page-header__actions form { margin: 0; }
+
+/* Filters: a grid, so the controls reflow together rather than wrapping one at a time. */
+.aot-filters {
+    display: grid;
+    grid-template-columns: minmax(16rem, 2fr) repeat(auto-fit, minmax(9.5rem, 1fr));
+    gap: .75rem 1rem;
+    align-items: end;
+}
+.aot-filters .field { margin-bottom: 0; }
+.aot-filters__actions { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; grid-column: span 2; }
+
+.aot-list__summary { margin: 0 0 .75rem; color: var(--text-muted); font-size: .9rem; }
+.aot-table { width: 100%; table-layout: fixed; min-width: 760px; }
+.aot-table th, .aot-table td { vertical-align: middle; }
+.aot-col-order { width: 17%; }
+.aot-col-store { width: 22%; }
+.aot-col-type { width: 11%; }
+.aot-col-date { width: 18%; }
+.aot-col-status { width: 18%; }
+.aot-col-action { width: 14%; }
+.aot-strong { font-weight: 600; }
+.aot-nowrap { white-space: nowrap; }
+.aot-source { margin-left: .35rem; font-weight: 500; }
+.aot-reason { display: block; margin-top: .25rem; font-size: .8rem; color: var(--text-muted); }
+.aot-empty { padding: 1.5rem 1rem; color: var(--text-muted); text-align: center; }
+.aot .btn[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+
+/* ---- The sync dialog -----------------------------------------------------------------------------
+   Wide enough for the form and the progress side by side, as tall as the screen allows, and never an
+   inner scroll box on a normal screen: the store list hangs over the dialog's edge rather than being
+   clipped inside it, so nothing below it is pushed out of sight. */
+.aot-dialog.source-modal {
+    width: min(68rem, calc(100vw - 2rem));
+    max-height: calc(100dvh - 2rem);
+    overflow: visible;
+}
+.aot-dialog .source-modal__body.aot-dialog__body {
+    max-height: none;
+    overflow: visible;
+    display: grid;
+    grid-template-columns: minmax(18rem, 5fr) minmax(22rem, 7fr);
+    gap: 1.5rem;
+    align-items: start;
+    padding: 1.1rem 1.25rem 1.25rem;
+}
+.aot-dialog .aot-sync-form__hint { margin-top: 0; }
+.aot-dialog .practice-store__options { max-height: 16rem; }
+.aot-sync-form__dates { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+.aot-sync-form__actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
+.aot-sync-form__actions [data-aot-submit][disabled] { opacity: .7; cursor: progress; }
+
+.aot-sync-status { min-height: 100%; padding-left: 1.5rem; border-left: 1px solid var(--border); }
+.aot-sync-status__idle { margin: 0; color: var(--text-muted); font-size: .9rem; }
+.aot-sync-status__head { display: flex; align-items: center; gap: .6rem; }
+.aot-sync-status__title { margin: 0; font-size: 1rem; flex: 1 1 auto; overflow-wrap: anywhere; }
+.aot-sync-status__stage { margin: .5rem 0 .4rem; color: var(--text-muted); font-size: .88rem; }
+.aot-sync-status__bar { width: 100%; height: .55rem; margin: 0 0 .85rem; }
+.aot-sync-status__counts {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: .4rem .6rem;
+    margin: 0;
+}
+.aot-sync-status__counts div {
+    display: flex; justify-content: space-between; align-items: baseline; gap: .5rem;
+    padding: .35rem .55rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2);
+}
+.aot-sync-status__counts dt { color: var(--text-muted); font-size: .8rem; }
+.aot-sync-status__counts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.aot-sync-status__message { margin: .85rem 0 0; }
+.aot-sync-status__failed { margin: .5rem 0 0; padding-left: 1.1rem; font-size: .82rem; color: var(--text-muted); max-height: 7rem; overflow-y: auto; }
+.aot-sync-status__actions { display: flex; justify-content: flex-end; margin-top: .85rem; }
+
+/* The loader: a ring, turning while the sync runs. */
+.aot-spinner {
+    flex: 0 0 auto; width: 1rem; height: 1rem; border-radius: 50%;
+    border: 2px solid var(--border-strong); border-top-color: var(--primary);
+    animation: aot-spin .8s linear infinite;
+}
+@keyframes aot-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .aot-spinner { animation-duration: 2.4s; } }
+
+/* The notice after a sync, on the reloaded list. */
+.aot-toast {
+    position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 1000; max-width: min(34rem, calc(100vw - 2.5rem));
+    padding: .8rem 1rem; border-radius: var(--radius); border: 1px solid var(--border-strong);
+    background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); font-size: .9rem;
+}
+.aot-toast--success { border-left: 4px solid var(--success-border); }
+.aot-toast--warning { border-left: 4px solid var(--warning-border); }
+
+/* Short or narrow screens: one column, and the dialog scrolls as a whole rather than clipping. */
+@media (max-width: 920px), (max-height: 34rem) {
+    .aot-dialog.source-modal { overflow-y: auto; }
+}
+@media (max-width: 920px) {
+    .aot-dialog .source-modal__body.aot-dialog__body { grid-template-columns: 1fr; }
+    .aot-sync-status { padding-left: 0; border-left: 0; padding-top: 1rem; border-top: 1px solid var(--border); }
+    .aot-sync-status__counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* The preparation page. */
+.aot-prepare__facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .75rem 1.5rem; margin: 0 0 1.25rem; }
+.aot-prepare__facts dt { color: var(--text-muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .03em; }
+.aot-prepare__facts dd { margin: .2rem 0 0; font-weight: 600; }
+.aot-prepare__actions { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin: 0; }
+.aot-prepare .alert { margin: 1rem 0 0; }
+
+@media (max-width: 900px) {
+    .content:has([data-aot]) { max-width: 100%; }
+    .main:has([data-aot]) .topbar__inner { max-width: 100%; }
+    .aot-filters { grid-template-columns: 1fr 1fr; }
+    .aot-filters__store { grid-column: 1 / -1; }
+    .aot-filters__actions { grid-column: 1 / -1; }
+}
+@media (max-width: 560px) {
+    .aot-filters { grid-template-columns: 1fr; }
+    .aot-sync-form__dates { grid-template-columns: 1fr; }
+    .aot-sync-status__counts { grid-template-columns: 1fr; }
+}

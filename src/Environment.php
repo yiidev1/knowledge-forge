@@ -230,6 +230,22 @@ final class Environment
         // allows, so the request ends by itself rather than being cut off mid-write.
         'ORDER58_ORDERS_DEADLINE_SECONDS' => ['type' => 'int', 'default' => 45, 'min' => 5, 'max' => 55],
 
+        /*
+         * AI Order Training — Original Order synchronisation. It calls the two endpoints above
+         * (`ORDER58_ORDERS_API_URL` and its item sibling) with the same `ORDER58_ORDERS_API_TOKEN`, and
+         * reuses `ORDER58_ITEM_MAX_ATTEMPTS` for how often one order's items are retried.
+         *
+         * The item endpoint's URL. Empty means "the same host as ORDER58_ORDERS_API_URL, at
+         * /api/order-item-data/list", which is where the provider serves it; set it only to override.
+         */
+        'ORDER58_ITEM_API_URL' => ['type' => 'string', 'default' => ''],
+        // The widest range one Original Order request may name, in INCLUSIVE calendar dates. Verified
+        // against the live API on 2026-12-04: 7 dates answer, 8 are refused with HTTP 400.
+        'AI_TRAINING_SYNC_MAX_DATES' => ['type' => 'int', 'default' => 7, 'min' => 1, 'max' => 31],
+        // How many order-item requests one sync sends to Order58 at the same time. The provider's 429
+        // answer (with its Retry-After) still pauses the sync, whatever this says.
+        'AI_TRAINING_SYNC_CONCURRENCY' => ['type' => 'int', 'default' => 8, 'min' => 1, 'max' => 16],
+
         // The receipt endpoint of that same order-data API, with its own credential so it can be
         // rotated on its own. Both default to empty, and an empty token means the View Receipt column
         // renders as unavailable and says why — it never falls back to the Orders token above.

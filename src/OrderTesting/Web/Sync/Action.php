@@ -198,6 +198,10 @@ final readonly class Action
             return [OrderTestingReturn::PRACTICE_PICKER, []];
         }
 
+        if ($requested === OrderTestingReturn::AI_TRAINING) {
+            return [OrderTestingReturn::AI_TRAINING, []];
+        }
+
         if ($requested === OrderTestingReturn::CALL_RECORDINGS) {
             // The filters that page reads. Carried so a sync does not throw away the store and day
             // the operator had loaded — `load` included, or the table would come back empty.

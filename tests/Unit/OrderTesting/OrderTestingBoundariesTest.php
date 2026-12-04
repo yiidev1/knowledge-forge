@@ -42,6 +42,9 @@ final class OrderTestingBoundariesTest extends TestCase
     private const INITIATOR_MIGRATIONS = [
         'M261012120000AllowOperationInitiator',
         'M261014180000AllowAgentInitiator',
+        // AI Order Training (Phase 1), added on purpose: its sync jobs record who asked, and its CHECK
+        // admits exactly ADMIN and OPERATION — the two realms that may synchronise. No AGENT literal.
+        'M261204120000CreateAiTrainingTables',
     ];
 
     private function root(): string

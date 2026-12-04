@@ -41,4 +41,7 @@ final class OrderTestingReturn
 
     /** One store's practice orders. Takes a `sourceId`, like the Order Testing store page. */
     public const PRACTICE_STORE = 'practice-orders.store';
+
+    /** AI Order Training, which carries the same button. Takes nothing. */
+    public const AI_TRAINING = 'ai-training';
 }

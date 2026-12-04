@@ -1,0 +1,138 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Training\Web;
+
+use App\Order58\Web\CaseOrders\CaseOrderSyncControl;
+use App\Shared\Application\Time\AppTimeZone;
+use App\Shared\Domain\Clock\ClockInterface;
+use App\Training\Application\PracticeReadiness;
+use App\Training\Application\SyncSettings;
+use App\Training\Domain\SyncJobRepositoryInterface;
+use App\Training\Domain\TrainingOrderQuery;
+use App\Training\Domain\TrainingOrderReaderInterface;
+use App\Training\Domain\TrainingStoreReaderInterface;
+use DateTimeImmutable;
+use DateTimeZone;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Throwable;
+use Yiisoft\Router\UrlGeneratorInterface;
+use Yiisoft\Yii\View\Renderer\WebViewRenderer;
+
+use function array_merge;
+use function ceil;
+use function max;
+
+/**
+ * AI Order Training (GET /ai-training, and /agent/ai-training for agents).
+ *
+ * Reads the local tables only: no Order58 request is made to draw the page. One query for the page of
+ * orders, one for its count, one for the page's store names, one for the store list — never a query per
+ * row, and never an order's full record or items.
+ */
+readonly class IndexAction
+{
+    public function __construct(
+        private WebViewRenderer $viewRenderer,
+        private TrainingOrderReaderInterface $orders,
+        private TrainingStoreReaderInterface $stores,
+        private SyncJobRepositoryInterface $jobs,
+        private CaseOrderSyncControl $caseOrderSync,
+        private UrlGeneratorInterface $urlGenerator,
+        private AppTimeZone $timeZone,
+        private ClockInterface $clock,
+        private SyncSettings $settings,
+    ) {}
+
+    public function __invoke(ServerRequestInterface $request): ResponseInterface
+    {
+        $surface = $this->surface();
+        $params = $request->getQueryParams();
+        $query = TrainingOrderQuery::fromRequest($params, $this->timeZone->zone());
+
+        $total = $this->orders->count($query, $surface->agentScope);
+        $pageCount = max(1, (int) ceil($total / $query->perPage));
+
+        if ($query->page > $pageCount) {
+            $query = $query->withPage($pageCount);
+        }
+
+        $rows = [];
+
+        foreach ($this->orders->page($query, $surface->agentScope) as $order) {
+            $rows[] = [
+                'order' => $order,
+                'link' => PracticeReadiness::of($order),
+                'date' => $this->formatDate($order->createdAt, $order->timezone),
+            ];
+        }
+
+        $data = [
+            'surface' => $surface,
+            'query' => $query,
+            'rows' => $rows,
+            'total' => $total,
+            'pageCount' => $pageCount,
+            'stores' => $this->stores->all($surface->agentScope),
+            'maxDates' => $this->settings->maxDates,
+            'today' => $this->clock->now()->setTimezone($this->timeZone->zone())->format('Y-m-d'),
+            'activeJobs' => $surface->canSync ? $this->activeJobs() : [],
+        ];
+
+        if ($surface->canSync) {
+            // The existing Case Order control, pointed at this module's own two routes — the same
+            // SyncAction and StatusAction classes, mounted where operation users may reach them.
+            $data = array_merge($data, $this->caseOrderSync->viewParameters($params), [
+                'caseOrderSyncUrl' => $this->urlGenerator->generate('ai-training.case-orders.sync'),
+                'caseOrderStatusUrl' => $this->urlGenerator->generate('ai-training.case-orders.status'),
+            ]);
+        }
+
+        return $this->viewRenderer
+            ->withLayout($surface->layout)
+            ->render(__DIR__ . '/index', $data);
+    }
+
+    protected function surface(): TrainingSurface
+    {
+        return TrainingSurface::staff();
+    }
+
+    /**
+     * Syncs running now, so the dialog can show one again after a reload instead of starting a second.
+     *
+     * @return list<array{id: int, store: int}>
+     */
+    private function activeJobs(): array
+    {
+        $jobs = [];
+
+        foreach ($this->jobs->active($this->clock->now()) as $job) {
+            $jobs[] = ['id' => $job->id, 'store' => $job->accountId];
+        }
+
+        return $jobs;
+    }
+
+    /** In the order's own timezone when it carries a valid one — that is when the customer ordered. */
+    private function formatDate(?int $createdAt, ?string $timezone): string
+    {
+        if ($createdAt === null) {
+            return '—';
+        }
+
+        $zone = $this->timeZone->zone();
+
+        if ($timezone !== null && $timezone !== '') {
+            try {
+                $zone = new DateTimeZone($timezone);
+            } catch (Throwable) {
+                // An unknown zone name falls back to the application's own.
+            }
+        }
+
+        return (new DateTimeImmutable('@' . $createdAt))->setTimezone($zone)->format('M j, Y g:i A T');
+    }
+}

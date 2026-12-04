@@ -1,0 +1,451 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Tests\Web;
+
+use App\Auth\Infrastructure\DbAdminUserRepository;
+use App\Auth\Infrastructure\NativePasswordHasher;
+use App\Shared\Domain\Clock\SystemClock;
+use App\Tests\Support\IntegrationDb;
+use App\Tests\Support\WebTester;
+use PHPUnit\Framework\Assert;
+use Yiisoft\Db\Connection\ConnectionInterface;
+use Yiisoft\Db\Query\Query;
+
+use function gmdate;
+use function hash;
+use function json_decode;
+use function str_repeat;
+
+/**
+ * AI Order Training (Phase 1), through the real application.
+ *
+ * **No request leaves the machine.** Nothing here presses a step, a Case Order sync or anything else
+ * that would ask Order58: starting an Original Order sync only writes a PENDING job, and the step that
+ * would call the provider is covered against a scripted client in the integration suite.
+ *
+ * Signed in as an administrator, the one realm this suite can sign into without Order58. Operation and
+ * agent placement is asserted from the route table (AiTrainingRouteTableTest) and the request service's
+ * own actor check (OriginalOrderSyncTest).
+ */
+final class AiTrainingCest
+{
+    private const ADMIN = '__kf_ai_training_admin__';
+    private const PASSWORD = 'AiTrainingPassw0rd!secure';
+
+    private const STORE = 987655981;
+    private const STORE_NAME = 'AOT Web Fixture Store';
+    private const HOST = 'aot-web.order58.com';
+    private const READY = 7001;
+    private const NOT_READY = 7002;
+    private const PHONE = '5559870001';
+    private const PAYLOAD_MARKER = 'KF_AOT_PAYLOAD_MARKER';
+
+    /** Noon, 2100-01-01, New York: newer than anything else on the database, so these rows lead the list. */
+    private const CREATED = 4102506000;
+
+    private ConnectionInterface $connection;
+
+    public function _before(WebTester $I): void
+    {
+        $this->connection = IntegrationDb::connectOrSkip();
+        $this->cleanup();
+
+        (new DbAdminUserRepository($this->connection, new SystemClock()))
+            ->create(self::ADMIN, (new NativePasswordHasher())->hash(self::PASSWORD));
+
+        $this->seed();
+    }
+
+    public function _after(WebTester $I): void
+    {
+        $this->cleanup();
+    }
+
+    // ------------------------------------------------------------------ access
+
+    public function aGuestIsSentToSignIn(WebTester $I): void
+    {
+        $I->amOnPage('/ai-training');
+        $I->seeCurrentUrlEquals('/login');
+
+        $I->amOnPage('/agent/ai-training');
+        $I->seeCurrentUrlEquals('/login');
+    }
+
+    /** The agent mount is behind the agent gate: an administrator session does not open it. */
+    public function anAdministratorCannotUseTheAgentMount(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/agent/ai-training');
+
+        $I->seeCurrentUrlEquals('/');
+    }
+
+    public function theSidebarLinksThePage(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/');
+
+        $I->seeLink('AI Order Training', '/ai-training');
+    }
+
+    // ------------------------------------------------------------------ the listing
+
+    public function theListingShowsOriginalOrdersByDefault(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training');
+
+        $I->seeResponseCodeIs(200);
+        $I->see('AI Order Training', 'h1');
+        $I->see('Select an order to practice restaurant order-taking and manage training order data.');
+        $I->see('Sync Order58 Original Orders');
+        $I->see('Sync Order58 Case Orders');
+        $I->see('Sync Demo Orders');
+        foreach (['Order No.', 'Store', 'Order Type', 'Order Date', 'Practice Status', 'Action'] as $heading) {
+            $I->see($heading, 'th');
+        }
+
+        $I->see('#' . self::READY);
+        $I->see('#' . self::NOT_READY);
+        $I->see(self::STORE_NAME);
+        $I->see('Pickup');
+        $I->see('Ready', '.badge--success');
+        $I->see('Not Ready', '.badge--error');
+        $I->see('Phone unavailable');
+        $I->seeElement('a[href="/ai-training/order/original/' . self::STORE . '/' . self::READY . '"]');
+        // A not-ready order cannot be started.
+        $I->dontSeeElement('a[href="/ai-training/order/original/' . self::STORE . '/' . self::NOT_READY . '"]');
+        $I->seeOptionIsSelected('#aot-filter-source', 'Original Orders');
+    }
+
+    /** No raw record and no customer detail reaches the list. */
+    public function theListingShowsNoRawDataOrCustomerDetails(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training?source=all');
+
+        $I->dontSee(self::PAYLOAD_MARKER);
+        $I->dontSeeInSource(self::PAYLOAD_MARKER);
+        $I->dontSee(self::PHONE);
+    }
+
+    public function allSourcesShowWhereEachOrderCameFrom(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training?source=all&store=' . self::STORE);
+
+        $I->see('Original + Case', '.aot-source');
+        $I->see('Case', '.aot-source');
+        $I->see('#7003');
+    }
+
+    public function filtersNarrowTheList(WebTester $I): void
+    {
+        $this->signIn($I);
+
+        $I->amOnPage('/ai-training?order=' . self::READY);
+        $I->see('#' . self::READY);
+        $I->dontSee('#' . self::NOT_READY);
+
+        $I->amOnPage('/ai-training?type=delivery&store=' . self::STORE);
+        $I->see('#' . self::NOT_READY);
+        $I->dontSee('#' . self::READY);
+
+        $I->amOnPage('/ai-training?store=' . self::STORE . '&date_from=2099-12-30&date_to=2099-12-31');
+        $I->see('No orders match these filters');
+
+        $I->amOnPage('/ai-training?per_page=50');
+        $I->seeOptionIsSelected('#aot-filter-size', '50');
+    }
+
+    /** The page reads local tables only, so a malformed filter is ignored rather than failing. */
+    public function malformedFiltersAreIgnored(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training?store=1%20OR%201=1&page=-3&per_page=9999&source=x&date_from=2026-02-31');
+
+        $I->seeResponseCodeIs(200);
+        $I->see('#' . self::READY);
+    }
+
+    public function theSyncDialogCarriesTheConfiguredLimit(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training');
+
+        $I->seeElement('dialog#aot-sync-dialog[data-aot-max-dates="7"]');
+        $I->seeElement('#aot-sync-store option[value="' . self::STORE . '"]');
+        $I->seeElement('form[action="/order-testing/sync-demo-orders"] input[name="return"][value="ai-training"]');
+    }
+
+    // ------------------------------------------------------------------ preparation and practice
+
+    public function thePreparationPageShowsTheOrderButNotItsDetails(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training/order/original/' . self::STORE . '/' . self::READY);
+
+        $I->seeResponseCodeIs(200);
+        $I->see('Start Training', 'h1');
+        $I->see(self::STORE_NAME);
+        $I->see('#' . self::READY);
+        $I->see('Pickup');
+        $I->see('Ready', '.badge--success');
+        $I->see('Open Practice Order');
+        $I->seeLink('Back to AI Order Training', '/ai-training');
+        $I->dontSee(self::PHONE);
+        $I->dontSeeInSource(self::PAYLOAD_MARKER);
+        $I->seeElement('form[data-aot-practice][target="_blank"]');
+
+        // Opening the page started nothing.
+        Assert::assertSame(0, $this->attempts());
+    }
+
+    public function anUnknownOrderIsNotFound(WebTester $I): void
+    {
+        $this->signIn($I);
+
+        $I->amOnPage('/ai-training/order/original/' . self::STORE . '/999999');
+        $I->seeResponseCodeIs(404);
+
+        $I->amOnPage('/ai-training/order/case/' . self::STORE . '/' . self::NOT_READY);
+        $I->seeResponseCodeIs(404);
+
+        $I->amOnPage('/ai-training/order/all/' . self::STORE . '/' . self::READY);
+        $I->seeResponseCodeIs(404);
+    }
+
+    /** Without script the form still works: the new tab shows the link, and the attempt is recorded. */
+    public function openPracticeOrderWithoutScript(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training/order/original/' . self::STORE . '/' . self::READY);
+
+        $I->submitForm('form[data-aot-practice]', []);
+
+        $I->see('Practice Order is ready');
+        $I->seeElement('a[href="https://' . self::HOST . '/admin/demo/order/make/' . self::READY . '-' . self::PHONE . '"][rel="noopener noreferrer"]');
+        Assert::assertSame(1, $this->attempts());
+    }
+
+    public function openPracticeOrderAnswersJsonForTheScript(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training/order/original/' . self::STORE . '/' . self::READY);
+        $token = $I->grabValueFrom('form[data-aot-practice] input[name="_csrf"]');
+
+        $I->haveHttpHeader('Accept', 'application/json');
+        $I->sendAjaxPostRequest('/ai-training/order/original/' . self::STORE . '/' . self::READY . '/practice', ['_csrf' => $token]);
+
+        $I->seeResponseCodeIs(200);
+        $answer = json_decode($I->grabPageSource(), true);
+        Assert::assertSame('https://' . self::HOST . '/admin/demo/order/make/' . self::READY . '-' . self::PHONE, $answer['url'] ?? null);
+
+        // A not-ready order is refused with its reason, and nothing is recorded for it.
+        $I->sendAjaxPostRequest('/ai-training/order/original/' . self::STORE . '/' . self::NOT_READY . '/practice', ['_csrf' => $token]);
+        $I->seeResponseCodeIs(422);
+        Assert::assertStringContainsString('Phone unavailable', (string) (json_decode($I->grabPageSource(), true)['error'] ?? ''));
+        Assert::assertSame(1, $this->attempts());
+    }
+
+    public function openPracticeOrderRequiresCsrf(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->haveHttpHeader('Accept', 'application/json');
+        $I->sendAjaxPostRequest('/ai-training/order/original/' . self::STORE . '/' . self::READY . '/practice', []);
+
+        $I->dontSeeResponseCodeIs(200);
+        Assert::assertSame(0, $this->attempts());
+    }
+
+    // ------------------------------------------------------------------ starting a sync (no provider call)
+
+    public function aSyncRequestIsValidatedOnTheServer(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training');
+        $token = $I->grabValueFrom('form[action="/order-testing/sync-demo-orders"] input[name="_csrf"]');
+        $I->haveHttpHeader('Accept', 'application/json');
+
+        $I->sendAjaxPostRequest('/ai-training/sync', ['_csrf' => $token, 'store' => (string) self::STORE, 'date_from' => '2026-11-01', 'date_to' => '2026-11-08']);
+        $I->seeResponseCodeIs(422);
+        Assert::assertArrayHasKey('dates', json_decode($I->grabPageSource(), true)['errors'] ?? []);
+
+        $I->sendAjaxPostRequest('/ai-training/sync', ['_csrf' => $token, 'store' => '987655999', 'date_from' => '2026-11-01', 'date_to' => '2026-11-01']);
+        $I->seeResponseCodeIs(422);
+        Assert::assertArrayHasKey('store', json_decode($I->grabPageSource(), true)['errors'] ?? []);
+
+        Assert::assertSame(0, $this->jobs());
+    }
+
+    /**
+     * Starting writes a PENDING sync and nothing else; a second press joins it.
+     *
+     * The `run` POST — the one that would ask Order58 — is never sent from this suite: the served
+     * application holds the real credential. The run itself is covered against a scripted client.
+     */
+    public function aSyncRequestCreatesOneJobPerStore(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training');
+        $token = $I->grabValueFrom('form[action="/order-testing/sync-demo-orders"] input[name="_csrf"]');
+        $I->haveHttpHeader('Accept', 'application/json');
+
+        $I->sendAjaxPostRequest('/ai-training/sync', ['_csrf' => $token, 'store' => (string) self::STORE, 'date_from' => '2026-11-01', 'date_to' => '2026-11-07']);
+        $I->seeResponseCodeIs(200);
+        $first = json_decode($I->grabPageSource(), true);
+        Assert::assertFalse($first['joined']);
+        Assert::assertSame('PENDING', $first['job']['status']);
+        Assert::assertSame(self::STORE, $first['job']['store']);
+
+        $I->sendAjaxPostRequest('/ai-training/sync', ['_csrf' => $token, 'store' => (string) self::STORE, 'date_from' => '2026-11-02', 'date_to' => '2026-11-02']);
+        $second = json_decode($I->grabPageSource(), true);
+        Assert::assertTrue($second['joined']);
+        Assert::assertSame($first['job']['id'], $second['job']['id']);
+        Assert::assertSame(1, $this->jobs());
+
+        // The status endpoint reads the job; it carries no token and no raw answer.
+        $I->sendAjaxGetRequest('/ai-training/sync/' . $first['job']['id']);
+        $I->seeResponseCodeIs(200);
+        $status = json_decode($I->grabPageSource(), true);
+        Assert::assertSame($first['job']['id'], $status['job']['id'] ?? null);
+
+        // Coming back, the page itself shows nothing of it — the dialog is told, so it can follow the
+        // sync again instead of starting a second.
+        $I->amOnPage('/ai-training');
+        $I->dontSee('Latest Original Order synchronisation');
+        $I->dontSeeElement('.aot-filters ~ .aot-job, [data-aot-panel]');
+        $active = json_decode((string) $I->grabAttributeFrom('dialog#aot-sync-dialog', 'data-aot-active'), true);
+        Assert::assertContains(['id' => $first['job']['id'], 'store' => self::STORE], $active);
+    }
+
+    public function aSyncRequestRequiresCsrf(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->haveHttpHeader('Accept', 'application/json');
+        $I->sendAjaxPostRequest('/ai-training/sync', ['store' => (string) self::STORE, 'date_from' => '2026-11-01', 'date_to' => '2026-11-01']);
+
+        $I->dontSeeResponseCodeIs(200);
+        Assert::assertSame(0, $this->jobs());
+    }
+
+    // ------------------------------------------------------------------ the reused syncs
+
+    /** The Case Order status is mounted for staff here; it reads and never asks the provider. */
+    public function theCaseOrderStatusIsReachableFromThisModule(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->sendAjaxGetRequest('/ai-training/case-orders/status');
+
+        $I->seeResponseCodeIs(200);
+        Assert::assertTrue(json_decode($I->grabPageSource(), true)['success'] ?? false);
+    }
+
+    /** The existing demo import, returning here. The local directory may be missing; that is handled. */
+    public function syncDemoOrdersReturnsHere(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training');
+
+        $I->submitForm('form[action="/order-testing/sync-demo-orders"]', []);
+
+        $I->seeCurrentUrlEquals('/ai-training');
+        $I->see('AI Order Training', 'h1');
+    }
+
+    // ------------------------------------------------------------------ harness
+
+    private function signIn(WebTester $I): void
+    {
+        $I->amOnPage('/login');
+        $I->submitForm('form', ['username' => self::ADMIN, 'password' => self::PASSWORD]);
+    }
+
+    private function attempts(): int
+    {
+        return (int) (new Query($this->connection))->from('{{%order_testing_attempts}}')
+            ->where(['store_source_id' => self::STORE])->count();
+    }
+
+    private function jobs(): int
+    {
+        return (int) (new Query($this->connection))->from('{{%ai_training_sync_jobs}}')
+            ->where(['account_id' => self::STORE])->count();
+    }
+
+    private function seed(): void
+    {
+        $now = gmdate('Y-m-d H:i:s');
+
+        $this->connection->createCommand()->insert('{{%order58_stores}}', [
+            'source_id' => self::STORE,
+            'name' => self::STORE_NAME,
+            'company' => 'KFAOT',
+            'host' => self::HOST,
+            'active' => 1,
+            'sync_hash' => str_repeat('0', 64),
+            'synced_at' => $now,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ])->execute();
+
+        foreach ([
+            [self::READY, 'take-out', self::PHONE, self::CREATED + 20],
+            [self::NOT_READY, 'delivery', null, self::CREATED + 10],
+        ] as [$order, $type, $phone, $created]) {
+            $this->connection->createCommand()->insert('{{%ai_training_original_orders}}', [
+                'account_id' => self::STORE,
+                'source_order_id' => $order,
+                'type' => $type,
+                'reservation_phone' => $phone,
+                'timezone' => 'America/New_York',
+                'source_created_at' => $created,
+                'payload_json' => '{"note":"' . self::PAYLOAD_MARKER . '"}',
+                'content_hash' => hash('sha256', (string) $order),
+                'items_status' => 'SYNCED',
+                'items_count' => 1,
+                'first_synced_at' => $now,
+                'synced_at' => $now,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ])->execute();
+        }
+
+        // A Case Order that is also an Original Order, and one that is only a Case Order.
+        foreach ([[self::READY, self::CREATED + 20], [7003, self::CREATED]] as [$order, $created]) {
+            $this->connection->createCommand()->insert('{{%order58_orders}}', [
+                'account_id' => self::STORE,
+                'source_order_id' => $order,
+                'type' => 'take-out',
+                'reservation_phone' => self::PHONE,
+                'timezone' => 'America/New_York',
+                'source_created_at' => $created,
+                'payload_json' => '{"note":"' . self::PAYLOAD_MARKER . '"}',
+                'content_hash' => str_repeat('0', 64),
+                'synced_at' => $now,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ])->execute();
+        }
+    }
+
+    /** Scoped to this suite's own fixtures, never a blanket delete. */
+    private function cleanup(): void
+    {
+        $adminIds = (new Query($this->connection))
+            ->select('id')->from('{{%admin_users}}')->where(['username' => self::ADMIN])->column();
+
+        if ($adminIds !== []) {
+            $this->connection->createCommand()->delete('{{%admin_users}}', ['id' => $adminIds])->execute();
+        }
+
+        $this->connection->createCommand()->delete('{{%order_testing_attempts}}', ['store_source_id' => self::STORE])->execute();
+        $this->connection->createCommand()->delete('{{%ai_training_sync_jobs}}', ['account_id' => self::STORE])->execute();
+        $this->connection->createCommand()->delete('{{%ai_training_original_orders}}', ['account_id' => self::STORE])->execute();
+        $this->connection->createCommand()->delete('{{%order58_orders}}', ['account_id' => self::STORE])->execute();
+        $this->connection->createCommand()->delete('{{%order58_stores}}', ['source_id' => self::STORE])->execute();
+    }
+}

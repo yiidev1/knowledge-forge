@@ -43,6 +43,12 @@ $items = [
         'route' => 'agent.practice-orders',
         'match' => ['agent.practice-orders'],
     ],
+    [
+        'label' => 'AI Order Training',
+        'icon' => '🤖',
+        'route' => 'agent.ai-training',
+        'match' => ['agent.ai-training'],
+    ],
 ];
 
 $navItems = [];

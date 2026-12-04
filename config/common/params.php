@@ -262,6 +262,12 @@ return [
         'topicExcludedStoreIds' => Environment::string('PRACTICE_TOPIC_EXCLUDED_STORE_IDS'),
     ],
 
+    // AI Order Training. Transport only — read in config/common/di/training.php.
+    'app/ai-training' => [
+        'maxDates' => Environment::int('AI_TRAINING_SYNC_MAX_DATES'),
+        'concurrency' => Environment::int('AI_TRAINING_SYNC_CONCURRENCY'),
+    ],
+
     'app/order58' => [
         'baseUrl' => Environment::string('ORDER58_API_BASE_URL'),
         'token' => Environment::string('ORDER58_API_TOKEN'),
@@ -295,6 +301,9 @@ return [
         'ordersConnectTimeoutSeconds' => Environment::int('ORDER58_ORDERS_CONNECT_TIMEOUT_SECONDS'),
         'ordersTimeoutSeconds' => Environment::int('ORDER58_ORDERS_TIMEOUT_SECONDS'),
         'ordersMaxResponseMb' => Environment::int('ORDER58_ORDERS_MAX_RESPONSE_MB'),
+        // The item endpoint of the same API, used by AI Order Training. Empty derives it — see Environment.
+        'itemsUrl' => Environment::string('ORDER58_ITEM_API_URL'),
+        'itemMaxAttempts' => Environment::int('ORDER58_ITEM_MAX_ATTEMPTS'),
 
         // The Receipt endpoint of the same API. Its own URL and its own token on purpose: one
         // endpoint, one credential, one place to rotate it — so a leaked receipt token can be revoked

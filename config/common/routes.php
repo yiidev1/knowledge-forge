@@ -30,6 +30,7 @@ use App\Practice\Web as Practice;
 use App\Order58\Web\DataManagement as Order58Data;
 use App\Order58\Web\CallHistory as Order58CallHistory;
 use App\Order58\Web\CaseOrders as Order58CaseOrders;
+use App\Training\Web as Training;
 use App\Order58\Web\CaseOrdersAdmin as Order58CaseOrdersAdmin;
 use App\Order58\Web\CallRecordings as Order58CallRecordings;
 use App\Order58\Web\Calls as Order58Calls;
@@ -940,6 +941,39 @@ return [
             Route::post('/audio-to-text/job/{publicId:[0-9a-f]{32}}/review/revert')
                 ->action(AudioToText\Job\Review\Revert\Action::class)
                 ->name(AudioToTextRoute::JOB_REVIEW_REVERT),
+
+            // AI Order Training (Phase 1): the order list, the preparation page and the three syncs. The
+            // Original Order sync runs inside its `run` POST; the status GET is the dialog's progress poll.
+            // Administrators and operation users, through this group's gate; agents have their own
+            // read-only mount below. The Original Order sync is the only new write to Order58 data.
+            Route::get('/ai-training')
+                ->action(Training\IndexAction::class)
+                ->name('ai-training'),
+            Route::get('/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}')
+                ->action(Training\PrepareAction::class)
+                ->name('ai-training.order'),
+            Route::post('/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}/practice')
+                ->action(Training\PracticeOrderAction::class)
+                ->name('ai-training.order.practice'),
+            Route::post('/ai-training/sync')
+                ->action(Training\SyncStartAction::class)
+                ->name('ai-training.sync.start'),
+            Route::get('/ai-training/sync/{jobId:\d+}')
+                ->action(Training\SyncStatusAction::class)
+                ->name('ai-training.sync.status'),
+            Route::post('/ai-training/sync/{jobId:\d+}/run')
+                ->action(Training\SyncRunAction::class)
+                ->name('ai-training.sync.run'),
+            // The EXISTING Case Order sync actions, mounted a second time behind this group's gate so an
+            // operation user can press Sync from AI Order Training. The administrator-only addresses
+            // above are untouched and keep their own gate; the service, its claim and the provider's
+            // limits are the same object either way.
+            Route::post('/ai-training/case-orders/sync')
+                ->action(Order58CaseOrders\SyncAction::class)
+                ->name('ai-training.case-orders.sync'),
+            Route::get('/ai-training/case-orders/status')
+                ->action(Order58CaseOrders\StatusAction::class)
+                ->name('ai-training.case-orders.status'),
         ),
 
 
@@ -1064,6 +1098,20 @@ return [
                     Route::get('/agent/practice-orders')
                         ->action(AgentPracticeOrders\Action::class)
                         ->name('agent.practice-orders'),
+
+                    // AI Order Training, agent mount: eligible stores only (the listing filters with the
+                    // same predicate this group's gate applies to `sourceId`), no sync routes at all.
+                    Route::get('/agent/ai-training')
+                        ->action(Training\AgentIndexAction::class)
+                        ->name('agent.ai-training'),
+                    Route::get('/agent/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}')
+                        ->action(Training\AgentPrepareAction::class)
+                        ->name('agent.ai-training.order'),
+                    Route::post(
+                        '/agent/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}/practice',
+                    )
+                        ->action(Training\AgentPracticeOrderAction::class)
+                        ->name('agent.ai-training.order.practice'),
 
                     // GET only. The administrator route accepts POST because that is where an upload
                     // lands; there is no upload here, so there is no POST.

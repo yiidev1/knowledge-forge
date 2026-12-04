@@ -1,0 +1,113 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Tests\Unit\Training;
+
+use PHPUnit\Framework\TestCase;
+
+use function dirname;
+use function file_get_contents;
+use function preg_match_all;
+use function sort;
+use function strpos;
+
+/**
+ * Where AI Order Training's addresses are mounted, read from the route file.
+ *
+ * The permission model is placement: staff routes behind the Order Testing gate (administrators and
+ * operation users), agent routes behind the agent practice gate (eligible stores only), and no sync
+ * address at all under the agent prefix. A route in the wrong group still works and still passes every
+ * page test, so the placement itself is what is asserted.
+ */
+final class AiTrainingRouteTableTest extends TestCase
+{
+    private const STAFF = [
+        'ai-training',
+        'ai-training.case-orders.status',
+        'ai-training.case-orders.sync',
+        'ai-training.order',
+        'ai-training.order.practice',
+        'ai-training.sync.run',
+        'ai-training.sync.start',
+        'ai-training.sync.status',
+    ];
+
+    private const AGENT = [
+        'agent.ai-training',
+        'agent.ai-training.order',
+        'agent.ai-training.order.practice',
+    ];
+
+    public function testTheStaffAddressesAreExactlyThese(): void
+    {
+        self::assertSame(self::STAFF, self::names("ai-training[^']*"));
+    }
+
+    /** Read-only for agents: three addresses, none of which synchronises anything. */
+    public function testTheAgentAddressesAreExactlyTheseAndNoneSyncs(): void
+    {
+        self::assertSame(self::AGENT, self::names("agent\\.ai-training[^']*"));
+    }
+
+    public function testStaffAddressesSitBehindTheOrderTestingGate(): void
+    {
+        $source = self::source();
+        $start = strpos($source, '->middleware(RequireOrderTestingAccessMiddleware::class)');
+        $end = strpos($source, '->middleware(RequireOrder58SessionMiddleware::class)');
+
+        self::assertNotFalse($start);
+        self::assertNotFalse($end);
+
+        foreach (self::STAFF as $name) {
+            $at = strpos($source, "->name('" . $name . "')");
+            self::assertNotFalse($at, $name);
+            self::assertGreaterThan($start, $at, $name . ' is mounted before the Order Testing gate');
+            self::assertLessThan($end, $at, $name . ' is mounted after the Order Testing group');
+        }
+    }
+
+    public function testAgentAddressesSitBehindThePracticeGate(): void
+    {
+        $source = self::source();
+        $start = strpos($source, '->middleware(RequirePracticeOrdersMiddleware::class)');
+
+        self::assertNotFalse($start);
+
+        foreach (self::AGENT as $name) {
+            $at = strpos($source, "->name('" . $name . "')");
+            self::assertNotFalse($at, $name);
+            self::assertGreaterThan($start, $at, $name . ' is mounted outside the agent practice group');
+        }
+    }
+
+    /** The administrator-only Case Order addresses are still where they were, ahead of the shared gate. */
+    public function testTheAdministratorCaseOrderRoutesAreUntouched(): void
+    {
+        $source = self::source();
+        $shared = strpos($source, '->middleware(RequireOrderTestingAccessMiddleware::class)');
+
+        foreach (['order58.case-orders.sync', 'order58.case-orders.status'] as $name) {
+            $at = strpos($source, "->name('" . $name . "')");
+            self::assertNotFalse($at, $name);
+            self::assertLessThan($shared, $at, $name . ' moved out of the administrators\' group');
+        }
+    }
+
+    /** @return list<string> */
+    private static function names(string $pattern): array
+    {
+        preg_match_all("/->name\\('(" . $pattern . ")'\\)/", self::source(), $matches);
+
+        /** @var list<string> $names */
+        $names = $matches[1];
+        sort($names);
+
+        return $names;
+    }
+
+    private static function source(): string
+    {
+        return (string) file_get_contents(dirname(__DIR__, 3) . '/config/common/routes.php');
+    }
+}

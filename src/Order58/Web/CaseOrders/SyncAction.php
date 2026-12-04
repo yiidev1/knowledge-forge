@@ -83,7 +83,7 @@ final readonly class SyncAction
      *
      * Literals, not `OrderTestingRoute`: that constant lives in a module this one may not name.
      */
-    private const RETURNS = ['order58.call-recordings', 'order-testing'];
+    private const RETURNS = ['order58.call-recordings', 'order-testing', 'ai-training'];
 
     public function __construct(
         /** Decides and claims. It never executes, so the rules stay in one place. */

@@ -86,6 +86,14 @@ $items = [
         'route' => 'practice-orders',
         'match' => ['practice-orders'],
     ],
+    // AI Order Training: its own module, beside Practice Orders because it is the same kind of work. The
+    // prefix covers its preparation page and sync routes, so the entry stays lit throughout.
+    [
+        'label' => 'AI Order Training',
+        'icon' => '🤖',
+        'route' => 'ai-training',
+        'match' => ['ai-training'],
+    ],
     // Curating the topic list is administration, not training, so it sits on its own and is absent
     // from the operation allow-list below.
     [
@@ -146,7 +154,7 @@ foreach ($items as $item) {
 // sit behind the gate this realm passes (RequireOrderTestingAccessMiddleware). Anything not listed
 // here is in the administrators' group, so linking it would offer a door that answers with a redirect
 // to a login form they cannot use.
-$operatorMenu = ['Manage Orders', 'Practice Orders', 'Topic Management'];
+$operatorMenu = ['Manage Orders', 'Practice Orders', 'AI Order Training', 'Topic Management'];
 
 if ($operator !== null) {
     $navItems = array_values(array_filter(
