@@ -35,6 +35,17 @@ final class SecurityHeadersMiddleware implements MiddlewareInterface
 
     private const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=()';
 
+    /**
+     * The microphone stays blocked everywhere except the AI Order Training session page, where the trainee
+     * talks to the AI customer — and there only for this site itself.
+     */
+    private static function permissionsPolicy(string $path): string
+    {
+        return preg_match('#^/(agent/)?ai-training/session/[0-9a-f]{32}$#', $path) === 1
+            ? 'camera=(), microphone=(self), geolocation=(), payment=()'
+            : self::PERMISSIONS_POLICY;
+    }
+
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
         $response = $handler->handle($request)
@@ -42,7 +53,7 @@ final class SecurityHeadersMiddleware implements MiddlewareInterface
             ->withHeader('X-Content-Type-Options', 'nosniff')
             ->withHeader('X-Frame-Options', 'SAMEORIGIN')
             ->withHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
-            ->withHeader('Permissions-Policy', self::PERMISSIONS_POLICY);
+            ->withHeader('Permissions-Policy', self::permissionsPolicy($request->getUri()->getPath()));
 
         if ($request->getUri()->getScheme() === 'https') {
             $response = $response->withHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');

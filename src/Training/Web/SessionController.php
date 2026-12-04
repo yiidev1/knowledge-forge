@@ -1,0 +1,450 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Training\Web;
+
+use App\OrderTesting\Application\DemoOrderSyncService;
+use App\OrderTesting\Application\TestAttemptService;
+use App\OrderTesting\Domain\TestActorInterface;
+use App\OrderTesting\Infrastructure\DbDemoOrderRepository;
+use App\Shared\Domain\Clock\ClockInterface;
+use App\Shared\Infrastructure\Db\DbDateTime;
+use App\Shared\Web\Actor\CurrentActor;
+use App\Shared\Web\Actor\PracticeStoreScope;
+use App\Shared\Web\Support\FormData;
+use App\Shared\Web\Support\Redirect;
+use App\Training\Application\PracticeReadiness;
+use App\Training\Application\Session\ExpectedOrderReader;
+use App\Training\Application\Session\RealtimeConnector;
+use App\Training\Application\Session\TrainingScorer;
+use App\Training\Domain\OrderSource;
+use App\Training\Domain\TrainingAttempt;
+use App\Training\Domain\TrainingOrderReaderInterface;
+use App\Training\Infrastructure\DbTrainingAttemptRepository;
+use Psr\Http\Message\ResponseFactoryInterface;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Psr\Log\LoggerInterface;
+use RuntimeException;
+use Throwable;
+use Yiisoft\Db\Connection\ConnectionInterface;
+use Yiisoft\Db\Query\Query;
+use Yiisoft\Router\CurrentRoute;
+use Yiisoft\Router\UrlGeneratorInterface;
+use Yiisoft\Session\SessionInterface;
+use Yiisoft\Yii\View\Renderer\WebViewRenderer;
+
+use function array_slice;
+use function count;
+use function is_array;
+use function is_string;
+use function json_decode;
+use function max;
+use function mb_substr;
+use function min;
+use function str_starts_with;
+use function trim;
+
+/**
+ * The AI Order Training session: start it, the page, the voice call and its two tools, Practice Order,
+ * Finish and Cancel. Mounted twice — staff and agent — with the same rules; the route name says which.
+ *
+ * Every endpoint below `page` acts on ONE attempt, and only its owner may drive it. An agent only ever
+ * reaches attempts that are theirs on a store their scope admits; a changed id in the URL is a 404.
+ */
+final readonly class SessionController
+{
+    private const MAX_CONNECTS = 12;
+
+    public function __construct(
+        private WebViewRenderer $viewRenderer,
+        private CurrentRoute $currentRoute,
+        private CurrentActor $actor,
+        private TestActorInterface $testActor,
+        private PracticeStoreScope $scope,
+        private TrainingOrderReaderInterface $orders,
+        private ExpectedOrderReader $expectedOrders,
+        private DbTrainingAttemptRepository $attempts,
+        private RealtimeConnector $realtime,
+        private TestAttemptService $practiceAttempts,
+        private DemoOrderSyncService $demoSync,
+        private TrainingScorer $scorer,
+        private ConnectionInterface $connection,
+        private ClockInterface $clock,
+        private SessionInterface $session,
+        private JsonResponder $json,
+        private Redirect $redirect,
+        private ResponseFactoryInterface $responseFactory,
+        private UrlGeneratorInterface $urlGenerator,
+        private LoggerInterface $logger,
+        private int $maxCallSeconds = 600,
+        private int $silenceAskSeconds = 25,
+        private int $silenceEndSeconds = 20,
+    ) {}
+
+    /** POST …/order/{source}/{sourceId}/{orderId}/train — create or resume, then open the session. */
+    public function start(ServerRequestInterface $request): ResponseInterface
+    {
+        $surface = $this->surface();
+        $source = OrderSource::ofOrder((string) $this->currentRoute->getArgument('source'));
+        $accountId = (int) $this->currentRoute->getArgument('sourceId');
+        $orderId = (int) $this->currentRoute->getArgument('orderId');
+        $order = $source === null ? null : $this->orders->find($source, $accountId, $orderId, $surface->agentScope);
+
+        if ($order === null || $source === null) {
+            return $this->notFound();
+        }
+
+        if (!PracticeReadiness::of($order)->isReady()) {
+            return $this->redirect->toRoute($surface->indexRoute);
+        }
+
+        $seed = $this->testActor->initiatorType()->value . $this->testActor->initiatorId() . $orderId . DbDateTime::format($this->clock->now());
+        $built = $this->expectedOrders->read($source, $accountId, $orderId, $seed);
+
+        if ($built === null || $built['expected']['items'] === []) {
+            return $this->redirect->toRoute($surface->indexRoute);
+        }
+
+        $attempt = $this->attempts->openOrCreate(
+            $source->value,
+            $accountId,
+            $orderId,
+            $this->testActor->initiatorType()->value,
+            $this->testActor->initiatorId(),
+            $this->actor->displayName(),
+            $built['expected'],
+            $built['scenario'],
+            $this->clock->now(),
+        );
+
+        return $this->redirect->toRoute($surface->sessionRoute, ['attemptId' => $attempt->publicId]);
+    }
+
+    /** GET …/session/{attemptId} — the training page. */
+    public function page(): ResponseInterface
+    {
+        $surface = $this->surface();
+        $attempt = $this->owned();
+
+        if ($attempt === null) {
+            return $this->notFound();
+        }
+
+        $order = $this->orders->find($attempt->source, $attempt->accountId, $attempt->sourceOrderId, $surface->agentScope);
+        $url = fn(string $suffix): string => $this->urlGenerator->generate($surface->sessionRoute . $suffix, ['attemptId' => $attempt->publicId]);
+
+        return $this->viewRenderer
+            ->withLayout($surface->layout)
+            ->render(__DIR__ . '/session', [
+                'surface' => $surface,
+                'attempt' => $attempt,
+                'storeName' => $order?->storeName ?? ('Store #' . $attempt->accountId),
+                'urls' => [
+                    'connect' => $url('.connect'),
+                    'tool' => $url('.tool'),
+                    'callDone' => $url('.call-done'),
+                    'practice' => $url('.practice'),
+                    'finish' => $url('.finish'),
+                    'cancel' => $url('.cancel'),
+                    'result' => $this->urlGenerator->generate($surface->resultRoute, ['attemptId' => $attempt->publicId]),
+                    'back' => $this->urlGenerator->generate($surface->indexRoute),
+                ],
+                'limits' => [
+                    'maxCallSeconds' => $this->maxCallSeconds,
+                    'silenceAskSeconds' => $this->silenceAskSeconds,
+                    'silenceEndSeconds' => $this->silenceEndSeconds,
+                ],
+                'voiceReady' => $this->realtime->isConfigured(),
+            ]);
+    }
+
+    /** POST …/connect — the browser's WebRTC offer in, OpenAI's answer out. No credential leaves this server. */
+    public function connect(ServerRequestInterface $request): ResponseInterface
+    {
+        $attempt = $this->owned(mustBeOpen: true);
+
+        if ($attempt === null) {
+            return $this->json->json(404, ['error' => 'This training session is not available.']);
+        }
+
+        $connects = (int) ($attempt->state['connects'] ?? 0);
+
+        if ($connects >= self::MAX_CONNECTS) {
+            return $this->json->json(429, ['error' => 'Too many calls for this training session. Start a new training.']);
+        }
+
+        $offer = (string) $request->getBody();
+
+        if (!str_starts_with(trim($offer), 'v=0')) {
+            return $this->json->json(422, ['error' => 'The browser did not send a call offer.']);
+        }
+
+        $this->session->close();
+
+        try {
+            $answer = $this->realtime->answer($offer, $attempt->scenario);
+        } catch (RuntimeException $e) {
+            $this->logger->warning('AI training call could not connect.', ['reason' => 'ai_training_connect_failed', 'error_class' => $e::class]);
+
+            return $this->json->json(502, ['error' => $e->getMessage() . ' Try again in a moment.']);
+        }
+
+        $now = $this->clock->now();
+        $this->attempts->update($attempt->id, [
+            'call_status' => 'IN_CALL',
+            'call_started_at' => DbDateTime::format($now),
+            'state_json' => ['connects' => $connects + 1] + $attempt->state,
+        ], $now);
+
+        return $this->responseFactory->createResponse(200)
+            ->withHeader('Content-Type', 'application/sdp')
+            ->withHeader('Cache-Control', 'no-store')
+            ->withBody(\GuzzleHttp\Psr7\Utils::streamFor($answer));
+    }
+
+    /** POST …/tool — the AI customer's two tools, answered here so the rules are the application's. */
+    public function tool(ServerRequestInterface $request): ResponseInterface
+    {
+        $attempt = $this->owned(mustBeOpen: true);
+
+        if ($attempt === null) {
+            return $this->json->json(404, ['error' => 'This training session is not available.']);
+        }
+
+        $name = FormData::fromRequest($request)->string('name');
+        $items = (array) ($attempt->scenario['items'] ?? []);
+        $total = count($items);
+
+        if ($name === RealtimeConnector::TOOL_NEXT_ITEM) {
+            $next = $this->attempts->takeNextItem($attempt->id, $total, $this->clock->now());
+
+            if ($next === null) {
+                return $this->json->json(200, ['output' => [
+                    'nothing_left' => true,
+                    'say' => 'You have asked for every item. If there is a detail of an item you have not mentioned yet, mention it briefly now; otherwise, when asked if you want anything else, say that is all.',
+                ]]);
+            }
+
+            return $this->json->json(200, ['output' => self::itemForCustomer($items[$next['index']], $total - $next['index'] - 1)]);
+        }
+
+        if ($name === RealtimeConnector::TOOL_END_CALL) {
+            $reason = FormData::fromRequest($request)->string('reason');
+            $given = (int) ($attempt->state['next'] ?? 0);
+
+            // The model's wish to hang up is checked against what this application knows was said.
+            if ($reason !== 'employee_asked' && $given < $total) {
+                return $this->json->json(200, ['allow' => false, 'output' => [
+                    'ok' => false,
+                    'message' => 'Do not hang up yet: you still have more food to order. Continue the call and use next_order_item when asked for anything else.',
+                ]]);
+            }
+
+            return $this->json->json(200, ['allow' => true, 'output' => ['ok' => true]]);
+        }
+
+        return $this->json->json(422, ['error' => 'Unknown tool.']);
+    }
+
+    /**
+     * One item as the customer is told it: the item and how many first, its details kept for when the
+     * employee asks. An attempt started before items carried details still gets its one-line item.
+     *
+     * @return array<string, mixed>
+     */
+    private static function itemForCustomer(mixed $item, int $left): array
+    {
+        if (!is_array($item)) {
+            return ['item' => (string) $item, 'items_left_after_this' => $left];
+        }
+
+        $details = array_values(array_filter((array) ($item['details'] ?? []), 'is_string'));
+
+        return [
+            'item' => (string) ($item['name'] ?? ''),
+            'quantity' => $item['qty'] ?? 1,
+            'details' => $details,
+            'items_left_after_this' => $left,
+            'how_to_order_it' => $details === []
+                ? 'Ask for this item the way a person would (how many, if more than one). It has no other choices.'
+                : 'Ask for just this item now, the way a person would: the item, and how many if more than one. Keep the details for when the employee asks about them, and answer only what they ask. If they never ask about a detail, mention it briefly before you say that is all.',
+        ];
+    }
+
+    /** POST …/call-done — the call ended: its length, how it ended, and the conversation. */
+    public function callDone(ServerRequestInterface $request): ResponseInterface
+    {
+        $attempt = $this->owned();
+
+        if ($attempt === null) {
+            return $this->json->json(404, ['error' => 'This training session is not available.']);
+        }
+
+        $form = FormData::fromRequest($request);
+        $seconds = min($this->maxCallSeconds + 60, max(0, (int) $form->string('seconds')));
+        $lines = json_decode($form->string('transcript'), true);
+        $transcript = $attempt->transcript;
+
+        foreach (is_array($lines) ? array_slice($lines, 0, 400) : [] as $line) {
+            if (is_array($line) && is_string($line['text'] ?? null) && trim($line['text']) !== '') {
+                $transcript[] = [
+                    'role' => ($line['role'] ?? '') === 'customer' ? 'customer' : 'agent',
+                    'text' => mb_substr(trim($line['text']), 0, 1000),
+                ];
+            }
+        }
+
+        $now = $this->clock->now();
+        $this->attempts->update($attempt->id, [
+            'call_status' => 'ENDED',
+            'call_ended_at' => DbDateTime::format($now),
+            'call_seconds' => (int) ($attempt->callSeconds ?? 0) + $seconds,
+            'call_end_reason' => mb_substr($form->string('reason'), 0, 32) ?: 'ended',
+            'transcript_json' => $transcript,
+        ], $now);
+
+        return $this->json->json(200, ['ok' => true]);
+    }
+
+    /** POST …/practice — open Practice Order for THIS attempt (the existing safe link and attempt row). */
+    public function practice(): ResponseInterface
+    {
+        $surface = $this->surface();
+        $attempt = $this->owned(mustBeOpen: true);
+        $order = $attempt === null ? null : $this->orders->find($attempt->source, $attempt->accountId, $attempt->sourceOrderId, $surface->agentScope);
+
+        if ($attempt === null || $order === null) {
+            return $this->json->json(404, ['error' => 'This training session is not available.']);
+        }
+
+        $link = PracticeReadiness::of($order);
+
+        if (!$link->isReady() || $link->url === null) {
+            return $this->json->json(422, ['error' => 'Not ready for a Practice Order: ' . $link->reason . '.']);
+        }
+
+        // The existing attempt service: opening the link twice resumes the same practice attempt.
+        $outcome = $this->practiceAttempts->start(
+            $attempt->accountId,
+            $attempt->sourceOrderId,
+            $this->testActor->initiatorType(),
+            $this->testActor->initiatorId(),
+        );
+
+        if (!$outcome->isAllowed() || $outcome->attempt === null) {
+            return $this->json->json(409, ['error' => (string) $outcome->refusal]);
+        }
+
+        $this->attempts->update($attempt->id, ['practice_attempt_id' => $outcome->attempt->id], $this->clock->now());
+
+        return $this->json->json(200, ['url' => $link->url]);
+    }
+
+    /** POST …/finish — import demo orders, find the one THIS attempt produced, score it. */
+    public function finish(): ResponseInterface
+    {
+        $attempt = $this->owned(mustBeOpen: true);
+
+        if ($attempt === null) {
+            return $this->json->json(404, ['error' => 'This training session is not available.']);
+        }
+
+        $now = $this->clock->now();
+        $surface = $this->surface();
+
+        if ($attempt->callStatus === 'IN_CALL') {
+            $this->attempts->update($attempt->id, ['call_status' => 'ENDED', 'call_ended_at' => DbDateTime::format($now), 'call_end_reason' => 'finish'], $now);
+        }
+
+        if ($attempt->practiceAttemptId === null) {
+            return $this->json->json(200, ['status' => 'OPEN', 'message' => 'Open Practice Order, enter the customer\'s order and submit it — then press Finish Training.']);
+        }
+
+        $this->session->close();
+
+        try {
+            // The existing Demo Order import; its matcher links a demo order to the practice attempt
+            // whose open window covers the moment the order was created.
+            $this->demoSync->sync();
+        } catch (Throwable $e) {
+            $this->logger->warning('Demo order import during training finish failed.', ['reason' => 'ai_training_demo_import_failed', 'error_class' => $e::class]);
+        }
+
+        $row = (new Query($this->connection))
+            ->from('{{%order_testing_demo_orders}}')
+            ->where(['matched_attempt_id' => $attempt->practiceAttemptId, 'store_source_id' => $attempt->accountId, 'source_order_id' => $attempt->sourceOrderId])
+            ->orderBy(['order_created_at' => SORT_DESC, 'id' => SORT_DESC])
+            ->one();
+
+        if (!is_array($row)) {
+            $this->attempts->update($attempt->id, ['status' => 'AWAITING', 'failure_reason' => 'No submitted Practice Order found yet.'], $now);
+
+            return $this->json->json(200, ['status' => 'AWAITING', 'message' => 'Awaiting Practice Order. Submit the order in the Practice Order tab, wait a moment, then press Finish Training again.']);
+        }
+
+        $demo = DbDemoOrderRepository::fromRow($row);
+        $comparison = $this->scorer->comparison($attempt, $demo);
+        $scored = $this->scorer->score($comparison);
+
+        $this->attempts->update($attempt->id, [
+            'status' => 'COMPLETED',
+            'demo_order_id' => (int) $row['id'],
+            'score' => $scored['score'],
+            'result_json' => ['overall' => $scored['full']->overall, 'training' => $scored['score']],
+            'failure_reason' => null,
+            'finished_at' => DbDateTime::format($now),
+        ], $now);
+
+        return $this->json->json(200, [
+            'status' => 'COMPLETED',
+            'url' => $this->urlGenerator->generate($surface->resultRoute, ['attemptId' => $attempt->publicId]),
+        ]);
+    }
+
+    /** POST …/cancel */
+    public function cancel(): ResponseInterface
+    {
+        $attempt = $this->owned(mustBeOpen: true);
+
+        if ($attempt === null) {
+            return $this->json->json(404, ['error' => 'This training session is not available.']);
+        }
+
+        $now = $this->clock->now();
+        $this->attempts->update($attempt->id, ['status' => 'CANCELLED', 'call_status' => 'ENDED', 'finished_at' => DbDateTime::format($now)], $now);
+
+        return $this->json->json(200, ['url' => $this->urlGenerator->generate($this->surface()->indexRoute)]);
+    }
+
+    /** The attempt named in the URL, when it belongs to the signed-in person (and their store scope). */
+    private function owned(bool $mustBeOpen = false): ?TrainingAttempt
+    {
+        $id = (string) $this->currentRoute->getArgument('attemptId');
+        $attempt = $id === '' ? null : $this->attempts->find($id);
+
+        if ($attempt === null
+            || $attempt->actorType !== $this->testActor->initiatorType()->value
+            || $attempt->actorId !== $this->testActor->initiatorId()
+            || ($this->surface()->agentScope && !$this->scope->admitsStore($attempt->accountId))
+            || ($mustBeOpen && !$attempt->isOpen())) {
+            return null;
+        }
+
+        return $attempt;
+    }
+
+    private function surface(): TrainingSurface
+    {
+        return str_starts_with((string) $this->currentRoute->getName(), 'agent.') ? TrainingSurface::agent() : TrainingSurface::staff();
+    }
+
+    private function notFound(): ResponseInterface
+    {
+        return $this->viewRenderer
+            ->withLayout($this->surface()->layout)
+            ->render(__DIR__ . '/missing', ['surface' => $this->surface()])
+            ->withStatus(404);
+    }
+}

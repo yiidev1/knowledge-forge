@@ -5,11 +5,8 @@ declare(strict_types=1);
 namespace App\Training\Web;
 
 /**
- * Which panel a request is in, and what that panel may do here.
- *
- * Administrators and operation users share one set of routes behind the Order Testing gate; agents have
- * their own, behind the agent and practice gates. The gates decide who reaches a route — this only says
- * which routes, which layout and which store scope belong together, so the two sets cannot drift apart.
+ * Which mount of AI Order Training a request came through: the staff one (administrators and operation
+ * users) or the agent one. Route names, layout, store scope and whether sync is offered follow from it.
  */
 final readonly class TrainingSurface
 {
@@ -17,6 +14,10 @@ final readonly class TrainingSurface
         public string $indexRoute,
         public string $orderRoute,
         public string $practiceRoute,
+        public string $trainRoute,
+        public string $sessionRoute,
+        public string $resultsRoute,
+        public string $resultRoute,
         public string $layout,
         /** Narrow every read to the stores an agent may practise on. */
         public bool $agentScope,
@@ -30,6 +31,10 @@ final readonly class TrainingSurface
             'ai-training',
             'ai-training.order',
             'ai-training.order.practice',
+            'ai-training.order.train',
+            'ai-training.session',
+            'ai-training.results',
+            'ai-training.result',
             '@src/Web/Shared/Layout/Admin/layout.php',
             agentScope: false,
             canSync: true,
@@ -42,6 +47,10 @@ final readonly class TrainingSurface
             'agent.ai-training',
             'agent.ai-training.order',
             'agent.ai-training.order.practice',
+            'agent.ai-training.order.train',
+            'agent.ai-training.session',
+            'agent.ai-training.results',
+            'agent.ai-training.result',
             '@src/Agent/Web/Layout/layout.php',
             agentScope: true,
             canSync: false,

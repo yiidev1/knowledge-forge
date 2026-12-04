@@ -104,7 +104,7 @@ final class AiTrainingCest
         $I->see('Sync Order58 Original Orders');
         $I->see('Sync Order58 Case Orders');
         $I->see('Sync Demo Orders');
-        foreach (['Order No.', 'Store', 'Order Type', 'Order Date', 'Practice Status', 'Action'] as $heading) {
+        foreach (['Order No.', 'Store', 'Order Type', 'Order Date', 'Practice Status', 'Practice Order', 'Training', 'Results'] as $heading) {
             $I->see($heading, 'th');
         }
 
@@ -115,9 +115,9 @@ final class AiTrainingCest
         $I->see('Ready', '.badge--success');
         $I->see('Not Ready', '.badge--error');
         $I->see('Phone unavailable');
-        $I->seeElement('a[href="/ai-training/order/original/' . self::STORE . '/' . self::READY . '"]');
+        $I->seeElement('form[action="/ai-training/order/original/' . self::STORE . '/' . self::READY . '/train"]');
         // A not-ready order cannot be started.
-        $I->dontSeeElement('a[href="/ai-training/order/original/' . self::STORE . '/' . self::NOT_READY . '"]');
+        $I->dontSeeElement('form[action="/ai-training/order/original/' . self::STORE . '/' . self::NOT_READY . '/train"]');
         $I->seeOptionIsSelected('#aot-filter-source', 'Original Orders');
     }
 

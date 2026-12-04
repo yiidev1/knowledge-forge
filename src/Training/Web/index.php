@@ -33,6 +33,7 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var int $maxDates
  * @var string $today
  * @var list<array{id: int, store: int}> $activeJobs syncs running now, so the dialog can show one again
+ * @var array<string, int> $attemptCounts training attempts per order on this page, as the reader may see them
  * @var string|null $caseOrderSyncUrl
  * @var string|null $caseOrderStatusUrl
  * @var mixed $caseOrderRun
@@ -158,6 +159,7 @@ $last = min($total, $query->offset() + $query->perPage);
             <colgroup>
                 <col class="aot-col-order"><col class="aot-col-store"><col class="aot-col-type">
                 <col class="aot-col-date"><col class="aot-col-status"><col class="aot-col-action">
+                <col class="aot-col-action"><col class="aot-col-results">
             </colgroup>
             <thead>
                 <tr>
@@ -166,13 +168,15 @@ $last = min($total, $query->offset() + $query->perPage);
                     <th scope="col">Order Type</th>
                     <th scope="col">Order Date</th>
                     <th scope="col">Practice Status</th>
-                    <th scope="col">Action</th>
+                    <th scope="col">Practice Order</th>
+                    <th scope="col">Training</th>
+                    <th scope="col">Results</th>
                 </tr>
             </thead>
             <tbody>
                 <?php if ($rows === []): ?>
                     <tr>
-                        <td colspan="6" class="aot-empty">
+                        <td colspan="8" class="aot-empty">
                             <?php if ($query->source === OrderSource::Original && $query->store === null && $query->orderNumber === null && $query->dateFrom === null && $query->dateTo === null && $query->type === null): ?>
                                 No Original Orders have been synchronised yet.<?= $surface->canSync ? ' Use “Sync Order58 Original Orders” to fetch a store\'s orders.' : '' ?>
                             <?php else: ?>
@@ -186,11 +190,11 @@ $last = min($total, $query->offset() + $query->perPage);
                     $order = $row['order'];
                     $link = $row['link'];
                     $ready = $link->isReady();
-                    $prepareUrl = $urlGenerator->generate($surface->orderRoute, [
+                    $orderArgs = [
                         'source' => $order->source->value,
                         'sourceId' => $order->accountId,
                         'orderId' => $order->sourceOrderId,
-                    ]);
+                    ];
                     $membership = $order->inOriginal && $order->inCase ? 'Original + Case' : $order->source->badge();
                     ?>
                     <tr>
@@ -213,10 +217,32 @@ $last = min($total, $query->offset() + $query->perPage);
                         </td>
                         <td>
                             <?php if ($ready): ?>
-                                <a class="btn btn--primary btn--sm" href="<?= Html::encodeAttribute($prepareUrl) ?>">Start Training</a>
+                                <form method="post" action="<?= Html::encodeAttribute($urlGenerator->generate($surface->practiceRoute, $orderArgs)) ?>"
+                                      target="_blank" rel="noopener noreferrer" data-aot-practice>
+                                    <?= $csrfField ?>
+                                    <button class="btn btn--secondary btn--sm" type="submit" data-aot-practice-open>↗ Open</button>
+                                </form>
+                            <?php else: ?>
+                                <span class="aot-reason">—</span>
+                            <?php endif; ?>
+                        </td>
+                        <td>
+                            <?php if ($ready): ?>
+                                <form method="post" action="<?= Html::encodeAttribute($urlGenerator->generate($surface->trainRoute, $orderArgs)) ?>">
+                                    <?= $csrfField ?>
+                                    <button class="btn btn--primary btn--sm" type="submit">Start Training</button>
+                                </form>
                             <?php else: ?>
                                 <span class="btn btn--secondary btn--sm" aria-disabled="true"
                                       title="<?= Html::encodeAttribute('Not ready: ' . $link->reason) ?>">Start Training</span>
+                            <?php endif; ?>
+                        </td>
+                        <td>
+                            <?php $n = $attemptCounts[$order->source->value . '|' . $order->accountId . '|' . $order->sourceOrderId] ?? 0; ?>
+                            <?php if ($n > 0): ?>
+                                <a class="btn btn--secondary btn--sm" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultsRoute, $orderArgs)) ?>">View (<?= $n ?>)</a>
+                            <?php else: ?>
+                                <span class="aot-reason">No attempts</span>
                             <?php endif; ?>
                         </td>
                     </tr>

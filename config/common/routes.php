@@ -974,6 +974,37 @@ return [
             Route::get('/ai-training/case-orders/status')
                 ->action(Order58CaseOrders\StatusAction::class)
                 ->name('ai-training.case-orders.status'),
+            // AI Order Training (Phase 2): the training session, its voice call, Practice Order, Finish and results.
+            Route::post('/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}/train')
+                ->action([Training\SessionController::class, 'start'])
+                ->name('ai-training.order.train'),
+            Route::get('/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}/results')
+                ->action([Training\ResultsController::class, 'list'])
+                ->name('ai-training.results'),
+            Route::get('/ai-training/attempt/{attemptId:[0-9a-f]{32}}/result')
+                ->action([Training\ResultsController::class, 'detail'])
+                ->name('ai-training.result'),
+            Route::get('/ai-training/session/{attemptId:[0-9a-f]{32}}')
+                ->action([Training\SessionController::class, 'page'])
+                ->name('ai-training.session'),
+            Route::post('/ai-training/session/{attemptId:[0-9a-f]{32}}/connect')
+                ->action([Training\SessionController::class, 'connect'])
+                ->name('ai-training.session.connect'),
+            Route::post('/ai-training/session/{attemptId:[0-9a-f]{32}}/tool')
+                ->action([Training\SessionController::class, 'tool'])
+                ->name('ai-training.session.tool'),
+            Route::post('/ai-training/session/{attemptId:[0-9a-f]{32}}/call-done')
+                ->action([Training\SessionController::class, 'callDone'])
+                ->name('ai-training.session.call-done'),
+            Route::post('/ai-training/session/{attemptId:[0-9a-f]{32}}/practice')
+                ->action([Training\SessionController::class, 'practice'])
+                ->name('ai-training.session.practice'),
+            Route::post('/ai-training/session/{attemptId:[0-9a-f]{32}}/finish')
+                ->action([Training\SessionController::class, 'finish'])
+                ->name('ai-training.session.finish'),
+            Route::post('/ai-training/session/{attemptId:[0-9a-f]{32}}/cancel')
+                ->action([Training\SessionController::class, 'cancel'])
+                ->name('ai-training.session.cancel'),
         ),
 
 
@@ -1112,6 +1143,37 @@ return [
                     )
                         ->action(Training\AgentPracticeOrderAction::class)
                         ->name('agent.ai-training.order.practice'),
+                    // AI Order Training (Phase 2): the training session, its voice call, Practice Order, Finish and results.
+                    Route::post('/agent/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}/train')
+                        ->action([Training\SessionController::class, 'start'])
+                        ->name('agent.ai-training.order.train'),
+                    Route::get('/agent/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}/results')
+                        ->action([Training\ResultsController::class, 'list'])
+                        ->name('agent.ai-training.results'),
+                    Route::get('/agent/ai-training/attempt/{attemptId:[0-9a-f]{32}}/result')
+                        ->action([Training\ResultsController::class, 'detail'])
+                        ->name('agent.ai-training.result'),
+                    Route::get('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}')
+                        ->action([Training\SessionController::class, 'page'])
+                        ->name('agent.ai-training.session'),
+                    Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/connect')
+                        ->action([Training\SessionController::class, 'connect'])
+                        ->name('agent.ai-training.session.connect'),
+                    Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/tool')
+                        ->action([Training\SessionController::class, 'tool'])
+                        ->name('agent.ai-training.session.tool'),
+                    Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/call-done')
+                        ->action([Training\SessionController::class, 'callDone'])
+                        ->name('agent.ai-training.session.call-done'),
+                    Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/practice')
+                        ->action([Training\SessionController::class, 'practice'])
+                        ->name('agent.ai-training.session.practice'),
+                    Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/finish')
+                        ->action([Training\SessionController::class, 'finish'])
+                        ->name('agent.ai-training.session.finish'),
+                    Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/cancel')
+                        ->action([Training\SessionController::class, 'cancel'])
+                        ->name('agent.ai-training.session.cancel'),
 
                     // GET only. The administrator route accepts POST because that is where an upload
                     // lands; there is no upload here, so there is no POST.

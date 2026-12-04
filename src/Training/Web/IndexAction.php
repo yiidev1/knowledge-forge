@@ -13,6 +13,8 @@ use App\Training\Domain\SyncJobRepositoryInterface;
 use App\Training\Domain\TrainingOrderQuery;
 use App\Training\Domain\TrainingOrderReaderInterface;
 use App\Training\Domain\TrainingStoreReaderInterface;
+use App\Training\Infrastructure\DbTrainingAttemptRepository;
+use App\OrderTesting\Domain\TestActorInterface;
 use DateTimeImmutable;
 use DateTimeZone;
 use Psr\Http\Message\ResponseInterface;
@@ -44,6 +46,8 @@ readonly class IndexAction
         private AppTimeZone $timeZone,
         private ClockInterface $clock,
         private SyncSettings $settings,
+        private DbTrainingAttemptRepository $attempts,
+        private TestActorInterface $testActor,
     ) {}
 
     public function __invoke(ServerRequestInterface $request): ResponseInterface
@@ -60,8 +64,21 @@ readonly class IndexAction
         }
 
         $rows = [];
+        $page = $this->orders->page($query, $surface->agentScope);
+        $keys = [];
 
-        foreach ($this->orders->page($query, $surface->agentScope) as $order) {
+        foreach ($page as $order) {
+            $keys[] = [$order->source->value, $order->accountId, $order->sourceOrderId];
+        }
+
+        // One query for the whole page; an agent counts only their own attempts.
+        $attemptCounts = $this->attempts->countsFor(
+            $keys,
+            $surface->agentScope ? $this->testActor->initiatorType()->value : null,
+            $surface->agentScope ? $this->testActor->initiatorId() : null,
+        );
+
+        foreach ($page as $order) {
             $rows[] = [
                 'order' => $order,
                 'link' => PracticeReadiness::of($order),
@@ -79,6 +96,7 @@ readonly class IndexAction
             'maxDates' => $this->settings->maxDates,
             'today' => $this->clock->now()->setTimezone($this->timeZone->zone())->format('Y-m-d'),
             'activeJobs' => $surface->canSync ? $this->activeJobs() : [],
+            'attemptCounts' => $attemptCounts,
         ];
 
         if ($surface->canSync) {

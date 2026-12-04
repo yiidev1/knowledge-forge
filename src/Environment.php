@@ -245,6 +245,15 @@ final class Environment
         // How many order-item requests one sync sends to Order58 at the same time. The provider's 429
         // answer (with its Retry-After) still pauses the sync, whatever this says.
         'AI_TRAINING_SYNC_CONCURRENCY' => ['type' => 'int', 'default' => 8, 'min' => 1, 'max' => 16],
+        // AI Order Training voice calls (OpenAI Realtime, the same provider and settings as Joymeal's
+        // training). The key is the existing OPENAI_API_KEY; it never leaves the server.
+        'AI_TRAINING_REALTIME_MODEL' => ['type' => 'string', 'default' => 'gpt-realtime-2.1'],
+        'AI_TRAINING_REALTIME_VOICE' => ['type' => 'string', 'default' => 'marin'],
+        // Call safeguards, in seconds: the longest call, how long a silence lasts before the customer asks
+        // "are you still there?", and how much longer before the call is hung up.
+        'AI_TRAINING_MAX_CALL_SECONDS' => ['type' => 'int', 'default' => 600, 'min' => 60, 'max' => 3600],
+        'AI_TRAINING_SILENCE_ASK_SECONDS' => ['type' => 'int', 'default' => 25, 'min' => 5, 'max' => 300],
+        'AI_TRAINING_SILENCE_END_SECONDS' => ['type' => 'int', 'default' => 20, 'min' => 5, 'max' => 300],
 
         // The receipt endpoint of that same order-data API, with its own credential so it can be
         // rotated on its own. Both default to empty, and an empty token means the View Receipt column

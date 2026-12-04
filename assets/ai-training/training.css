@@ -25,14 +25,16 @@
 .aot-filters__actions { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; grid-column: span 2; }
 
 .aot-list__summary { margin: 0 0 .75rem; color: var(--text-muted); font-size: .9rem; }
-.aot-table { width: 100%; table-layout: fixed; min-width: 760px; }
+.aot-table { width: 100%; table-layout: fixed; min-width: 980px; }
 .aot-table th, .aot-table td { vertical-align: middle; }
-.aot-col-order { width: 17%; }
-.aot-col-store { width: 22%; }
-.aot-col-type { width: 11%; }
-.aot-col-date { width: 18%; }
-.aot-col-status { width: 18%; }
-.aot-col-action { width: 14%; }
+.aot-col-order { width: 13%; }
+.aot-col-store { width: 16%; }
+.aot-col-type { width: 9%; }
+.aot-col-date { width: 15%; }
+.aot-col-status { width: 14%; }
+.aot-col-action { width: 11%; }
+.aot-col-results { width: 11%; }
+.aot-table form { margin: 0; }
 .aot-strong { font-weight: 600; }
 .aot-nowrap { white-space: nowrap; }
 .aot-source { margin-left: .35rem; font-weight: 500; }
@@ -133,3 +135,87 @@
     .aot-sync-form__dates { grid-template-columns: 1fr; }
     .aot-sync-status__counts { grid-template-columns: 1fr; }
 }
+
+/* ---- The training session (Phase 2) ----------------------------------------------------------- */
+.aot-session [hidden] { display: none !important; }
+.aot-session__bar { display: flex; align-items: center; gap: .9rem; flex-wrap: wrap; margin: 0 0 1rem; padding: .75rem 1rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.aot-session__back { color: var(--text-muted); text-decoration: none; font-size: .9rem; }
+.aot-session__back:hover { color: var(--text); }
+.aot-session__title { margin: 0; font-size: 1.05rem; flex: 1 1 auto; }
+.aot-session__grid { display: grid; grid-template-columns: minmax(0, 1fr) 24rem; gap: 1.25rem; align-items: start; }
+.aot-steps__title { margin: 0 0 .75rem; font-size: 1.05rem; }
+.aot-steps__list { margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.aot-steps__list li { position: relative; padding: .75rem 0 .75rem 2.6rem; border-bottom: 1px solid var(--border); color: var(--text-muted); line-height: 1.5; counter-increment: step; }
+.aot-steps__list li:last-child { border-bottom: 0; }
+.aot-steps__list li::before { content: counter(step); position: absolute; left: 0; top: .7rem; width: 1.8rem; height: 1.8rem; border-radius: 50%; display: grid; place-items: center; background: var(--primary); color: var(--primary-contrast); font-weight: 700; font-size: .9rem; }
+.aot-steps__list strong { color: var(--text); display: block; }
+.aot-steps__note { margin: .75rem 0 0; color: var(--text-faint); font-size: .85rem; }
+
+.aot-call { border: 1px solid var(--border-strong); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-lg); overflow: hidden; position: sticky; top: 1rem; }
+.aot-call__head { display: flex; align-items: center; gap: .75rem; padding: .9rem 1rem; background: linear-gradient(135deg, #1e293b, #312e81); color: #fff; }
+.aot-call__avatar { width: 2.6rem; height: 2.6rem; border-radius: 50%; display: grid; place-items: center; background: #14b8a6; color: #fff; box-shadow: 0 0 0 3px rgba(255,255,255,.15); }
+.aot-session[data-call-mode="speaking"] .aot-call__avatar { animation: aot-pulse 1.2s ease-in-out infinite; }
+@keyframes aot-pulse { 50% { box-shadow: 0 0 0 7px rgba(20,184,166,.35); } }
+.aot-call__who { display: flex; flex-direction: column; flex: 1 1 auto; }
+.aot-call__who span { font-size: .82rem; opacity: .85; }
+.aot-call__min { background: rgba(255,255,255,.15); color: #fff; border: 0; width: 2rem; height: 2rem; border-radius: 8px; cursor: pointer; font-size: 1.1rem; }
+.aot-call__body { padding: 1rem; border-bottom: 1px solid var(--border); }
+.aot-call__wave { width: 100%; height: 44px; display: block; margin: 0 0 .75rem; }
+.aot-call__controls { display: flex; align-items: center; gap: .6rem; }
+.aot-call__timer { font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; flex: 1 1 auto; }
+.aot-call__icon { width: 2.6rem; height: 2.6rem; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text); cursor: pointer; font-size: 1rem; }
+.aot-call__icon--end { background: #dc2626; border-color: #dc2626; color: #fff; }
+.aot-call__icon:disabled { opacity: .45; cursor: default; }
+.aot-call__info { margin: .75rem 0 0; color: var(--text-muted); font-size: .88rem; }
+.aot-call__error { margin: .75rem 0 0; }
+.aot-call__toggle { margin-top: .75rem; background: none; border: 0; color: var(--primary); cursor: pointer; padding: 0; font-size: .88rem; }
+/* The conversation: chat bubbles — the customer on the left, the trainee on the right. */
+.aot-call__transcript {
+    display: flex; flex-direction: column; gap: .45rem;
+    margin: .6rem 0 0; padding: .7rem .6rem; list-style: none;
+    max-height: 20rem; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+    border: 1px solid var(--border); border-radius: 12px; background: #0b141a;
+    font-size: .88rem; scroll-behavior: smooth;
+}
+.aot-call__transcript--review { max-height: 32rem; }
+.aot-msg { display: flex; min-width: 0; }
+.aot-msg--customer { justify-content: flex-start; }
+.aot-msg--agent { justify-content: flex-end; }
+.aot-msg__bubble {
+    position: relative; max-width: 82%; min-width: 0;
+    padding: .4rem .65rem .45rem; border-radius: 12px;
+    line-height: 1.4; color: #e9edef;
+    overflow-wrap: anywhere; word-break: break-word; white-space: pre-wrap;
+    box-shadow: 0 1px 1px rgba(0, 0, 0, .35);
+}
+.aot-msg--customer .aot-msg__bubble { background: #202c33; border-top-left-radius: 3px; }
+.aot-msg--agent .aot-msg__bubble { background: #005c4b; border-top-right-radius: 3px; }
+.aot-msg__who { display: block; margin-bottom: .1rem; font-size: .7rem; font-weight: 700; letter-spacing: .02em; }
+.aot-msg--customer .aot-msg__who { color: #53bdeb; }
+.aot-msg--agent .aot-msg__who { color: #a7f3d0; text-align: right; }
+.aot-msg__text { display: block; }
+.aot-msg.is-pending .aot-msg__text { opacity: .6; font-style: italic; }
+@media (max-width: 560px) { .aot-msg__bubble { max-width: 92%; } }
+.aot-call__foot { padding: 1rem; }
+.aot-call__practice { width: 100%; justify-content: center; }
+.aot-call__hint { margin: .5rem 0 .9rem; color: var(--text-muted); font-size: .82rem; }
+.aot-call__finish { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.aot-call__cancel { background: none; border: 0; color: var(--text-muted); cursor: pointer; }
+.aot-call__cancel:hover { color: var(--text); }
+.aot-call__fab { position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 900; padding: .75rem 1.1rem; border-radius: 999px; border: 0; background: #14b8a6; color: #fff; font-weight: 600; box-shadow: var(--shadow-lg); cursor: pointer; }
+.btn--success { background: #0d9488; border-color: #0d9488; color: #fff; }
+@media (max-width: 980px) { .aot-session__grid { grid-template-columns: 1fr; } .aot-call { position: static; } }
+
+/* ---- Results ---------------------------------------------------------------------------------- */
+.aot-score { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.aot-score__value { font-size: 2.2rem; font-weight: 800; }
+.aot-receipts { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 1rem; }
+.aot-receipt { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); padding: .9rem 1rem; }
+.aot-receipt h3 { margin: 0 0 .6rem; font-size: .95rem; }
+.aot-receipt__item { padding: .45rem 0; border-bottom: 1px dashed var(--border); }
+.aot-receipt__item:last-child { border-bottom: 0; }
+.aot-receipt__name { font-weight: 600; }
+.aot-receipt__opts { color: var(--text-muted); font-size: .84rem; }
+.aot-mark { font-size: .75rem; margin-left: .35rem; }
+@media (max-width: 860px) { .aot-receipts { grid-template-columns: 1fr; } }
+.aot-transcript-card { margin-top: 1rem; }

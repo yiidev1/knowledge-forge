@@ -266,6 +266,12 @@ return [
     'app/ai-training' => [
         'maxDates' => Environment::int('AI_TRAINING_SYNC_MAX_DATES'),
         'concurrency' => Environment::int('AI_TRAINING_SYNC_CONCURRENCY'),
+        'openaiKey' => Environment::string('OPENAI_API_KEY'),
+        'realtimeModel' => Environment::string('AI_TRAINING_REALTIME_MODEL'),
+        'realtimeVoice' => Environment::string('AI_TRAINING_REALTIME_VOICE'),
+        'maxCallSeconds' => Environment::int('AI_TRAINING_MAX_CALL_SECONDS'),
+        'silenceAskSeconds' => Environment::int('AI_TRAINING_SILENCE_ASK_SECONDS'),
+        'silenceEndSeconds' => Environment::int('AI_TRAINING_SILENCE_END_SECONDS'),
     ],
 
     'app/order58' => [

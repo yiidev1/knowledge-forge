@@ -75,6 +75,22 @@ return [
         maxAttempts: (int) $o58['itemMaxAttempts'],
     )),
 
+    App\Training\Application\Session\RealtimeConnector::class => [
+        '__construct()' => [
+            'http' => DynamicReference::to(static fn(): GuzzleClientInterface => new GuzzleClient(['verify' => true, 'allow_redirects' => false])),
+            'apiKey' => (string) $training['openaiKey'],
+            'model' => (string) $training['realtimeModel'],
+            'voice' => (string) $training['realtimeVoice'],
+        ],
+    ],
+    App\Training\Web\SessionController::class => [
+        '__construct()' => [
+            'maxCallSeconds' => (int) $training['maxCallSeconds'],
+            'silenceAskSeconds' => (int) $training['silenceAskSeconds'],
+            'silenceEndSeconds' => (int) $training['silenceEndSeconds'],
+        ],
+    ],
+
     App\Training\Application\OriginalOrderSyncRunner::class => [
         '__construct()' => ['settings' => Reference::to(SyncSettings::class)],
     ],

@@ -28,6 +28,16 @@ final class AiTrainingRouteTableTest extends TestCase
         'ai-training.case-orders.sync',
         'ai-training.order',
         'ai-training.order.practice',
+        'ai-training.order.train',
+        'ai-training.result',
+        'ai-training.results',
+        'ai-training.session',
+        'ai-training.session.call-done',
+        'ai-training.session.cancel',
+        'ai-training.session.connect',
+        'ai-training.session.finish',
+        'ai-training.session.practice',
+        'ai-training.session.tool',
         'ai-training.sync.run',
         'ai-training.sync.start',
         'ai-training.sync.status',
@@ -37,6 +47,16 @@ final class AiTrainingRouteTableTest extends TestCase
         'agent.ai-training',
         'agent.ai-training.order',
         'agent.ai-training.order.practice',
+        'agent.ai-training.order.train',
+        'agent.ai-training.result',
+        'agent.ai-training.results',
+        'agent.ai-training.session',
+        'agent.ai-training.session.call-done',
+        'agent.ai-training.session.cancel',
+        'agent.ai-training.session.connect',
+        'agent.ai-training.session.finish',
+        'agent.ai-training.session.practice',
+        'agent.ai-training.session.tool',
     ];
 
     public function testTheStaffAddressesAreExactlyThese(): void
@@ -44,7 +64,7 @@ final class AiTrainingRouteTableTest extends TestCase
         self::assertSame(self::STAFF, self::names("ai-training[^']*"));
     }
 
-    /** Read-only for agents: three addresses, none of which synchronises anything. */
+    /** Agents train and see their results; none of their addresses synchronises anything. */
     public function testTheAgentAddressesAreExactlyTheseAndNoneSyncs(): void
     {
         self::assertSame(self::AGENT, self::names("agent\\.ai-training[^']*"));

@@ -9,6 +9,7 @@ use HttpSoft\Message\ServerRequest;
 
 use function PHPUnit\Framework\assertGreaterThanOrEqual;
 use function PHPUnit\Framework\assertSame;
+use function str_repeat;
 
 /**
  * Every AI Order Training address is behind the gate it was meant for, driven in-process.
@@ -31,6 +32,8 @@ final class AiTrainingGateCest
             '/ai-training/order/case/' . self::STORE . '/' . self::ORDER,
             '/ai-training/sync/1',
             '/ai-training/case-orders/status',
+            '/ai-training/session/' . str_repeat('a', 32),
+            '/ai-training/attempt/' . str_repeat('a', 32) . '/result',
         ] as $path) {
             $response = $tester->sendRequest(new ServerRequest(method: 'GET', uri: $path));
 
@@ -45,6 +48,8 @@ final class AiTrainingGateCest
             '/agent/ai-training',
             '/agent/ai-training/order/original/' . self::STORE . '/' . self::ORDER,
             '/agent/ai-training/order/case/' . self::STORE . '/' . self::ORDER,
+            '/agent/ai-training/session/' . str_repeat('a', 32),
+            '/agent/ai-training/attempt/' . str_repeat('a', 32) . '/result',
         ] as $path) {
             $response = $tester->sendRequest(new ServerRequest(method: 'GET', uri: $path));
 

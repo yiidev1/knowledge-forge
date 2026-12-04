@@ -1,0 +1,464 @@
+/**
+ * AI Order Training — the AI customer call.
+ *
+ * WebRTC to OpenAI Realtime: the browser sends its offer to THIS server, which configures the session,
+ * talks to OpenAI with its own key and returns only the answer — no credential and no order reaches the
+ * page. The customer learns each item from the `next_order_item` tool, answered by the server one item
+ * at a time, and may hang up only when the server agrees the whole order has been given.
+ *
+ * Every value is written with textContent; every address comes from the page.
+ */
+(function () {
+    'use strict';
+
+    var root = document.querySelector('[data-aot-session]');
+    if (!root) {
+        return;
+    }
+
+    var urls = JSON.parse(root.getAttribute('data-urls') || '{}');
+    var limits = JSON.parse(root.getAttribute('data-limits') || '{}');
+    var $ = function (s) { return root.querySelector(s); };
+    var call = null;
+
+    function token() {
+        var f = root.querySelector('input[name="_csrf"]');
+        return f ? f.value : '';
+    }
+
+    function post(url, fields, keepalive) {
+        var body = new FormData();
+        Object.keys(fields || {}).forEach(function (k) { body.append(k, fields[k]); });
+        return window.fetch(url, {
+            method: 'POST', body: body, credentials: 'same-origin', keepalive: !!keepalive,
+            headers: { Accept: 'application/json', 'X-Requested-With': 'fetch', 'X-CSRF-Token': token() }
+        }).then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, status: r.status, data: d || {} }; });
+        });
+    }
+
+    function show(el, text) {
+        if (!el) { return; }
+        el.textContent = text || '';
+        el.hidden = !text;
+    }
+
+    function setState(text, mode) {
+        $('[data-call-state]').textContent = text;
+        $('[data-call-fab]').textContent = text;
+        root.setAttribute('data-call-mode', mode || '');
+    }
+
+    function buttons(phase) {
+        var live = phase === 'live';
+        $('[data-call-start]').disabled = phase !== 'idle';
+        $('[data-call-start]').textContent = phase === 'connecting' ? 'Connecting…' : (call === null && root.getAttribute('data-called') ? '📞 Call Again' : '📞 Start Call');
+        $('[data-call-mute]').disabled = !live;
+        $('[data-call-end]').disabled = !live && phase !== 'connecting';
+    }
+
+    /*
+     * The conversation, as chat bubbles: the customer on the left, the trainee on the right.
+     *
+     * A bubble is placed when its turn BEGINS (the trainee's speech is committed; the customer's reply
+     * is added) and filled in when its words arrive. Speech recognition often finishes after the
+     * customer has already started answering, so placing bubbles on arrival would put them out of
+     * order. `call.transcript` keeps the same order, and only filled lines are saved.
+     */
+    function bubble(role, id) {
+        if (!call) { return null; }
+        if (id && call.slots[id]) { return call.slots[id]; }
+        var entry = { role: role, text: '' };
+        call.transcript.push(entry);
+        var li = document.createElement('li');
+        li.className = 'aot-msg aot-msg--' + role + ' is-pending';
+        var box = document.createElement('div');
+        box.className = 'aot-msg__bubble';
+        var who = document.createElement('span');
+        who.className = 'aot-msg__who';
+        who.textContent = role === 'customer' ? 'Customer' : 'You';
+        var text = document.createElement('span');
+        text.className = 'aot-msg__text';
+        text.textContent = '…';
+        box.appendChild(who);
+        box.appendChild(text);
+        li.appendChild(box);
+        var list = $('[data-call-transcript]');
+        var follow = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+        list.appendChild(li);
+        if (follow) { list.scrollTop = list.scrollHeight; }
+        var slot = { entry: entry, li: li, text: text };
+        if (id) { call.slots[id] = slot; }
+        return slot;
+    }
+
+    function line(role, text, id) {
+        text = (text || '').trim();
+        var slot = bubble(role, id);
+        if (!slot) { return; }
+        if (!text) {
+            drop(slot);
+            return;
+        }
+        slot.entry.text = text;
+        slot.text.textContent = text;
+        slot.li.classList.remove('is-pending');
+        var list = $('[data-call-transcript]');
+        if (list.scrollHeight - list.scrollTop - list.clientHeight < 160) { list.scrollTop = list.scrollHeight; }
+    }
+
+    function drop(slot) {
+        if (slot.li.parentNode) { slot.li.parentNode.removeChild(slot.li); }
+        if (call) {
+            var i = call.transcript.indexOf(slot.entry);
+            if (i >= 0) { call.transcript.splice(i, 1); }
+        }
+    }
+
+    function analyser(stream) {
+        try {
+            var ctx = new (window.AudioContext || window.webkitAudioContext)();
+            var a = ctx.createAnalyser();
+            a.fftSize = 256;
+            ctx.createMediaStreamSource(stream).connect(a);
+            return { ctx: ctx, node: a, data: new Uint8Array(a.frequencyBinCount) };
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function draw() {
+        var c = $('[data-call-wave]');
+        var g = c.getContext('2d');
+        g.clearRect(0, 0, c.width, c.height);
+        var m = call && (call.aiSpeaking ? call.aiMeter : call.micMeter);
+        var bars = 32;
+        for (var i = 0; i < bars; i++) {
+            var v = 0.08;
+            if (m) {
+                m.node.getByteFrequencyData(m.data);
+                v = Math.max(0.08, m.data[Math.floor(i * m.data.length / bars / 1.6)] / 255);
+            }
+            var h = Math.max(3, v * c.height);
+            g.fillStyle = call && call.aiSpeaking ? '#22c55e' : '#6366f1';
+            g.globalAlpha = call ? 0.9 : 0.35;
+            g.fillRect(i * (c.width / bars) + 2, (c.height - h) / 2, c.width / bars - 4, h);
+        }
+        if (call) { window.requestAnimationFrame(draw); }
+    }
+
+    function tick() {
+        if (!call || !call.connectedAt) { return; }
+        var s = Math.floor((Date.now() - call.connectedAt) / 1000);
+        $('[data-call-timer]').textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+        if (s >= limits.maxCallSeconds) {
+            hangUp('The call reached its time limit. Please submit your practice order and finish training.', 'time_limit');
+            return;
+        }
+        var idle = (Date.now() - call.lastActivity) / 1000;
+        if (!call.userSpeaking && !call.aiSpeaking && !call.responding && !call.ending) {
+            if (!call.askedIfThere && idle >= limits.silenceAskSeconds) {
+                call.askedIfThere = true;
+                send({ type: 'response.create', response: { instructions: 'The employee has gone quiet. Briefly ask if they are still there. Do not order anything new in this reply.', tool_choice: 'none' } });
+            } else if (call.askedIfThere && idle >= limits.silenceAskSeconds + limits.silenceEndSeconds) {
+                hangUp('Nobody answered, so the customer hung up. You can call again.', 'silence');
+            }
+        }
+    }
+
+    function send(event) {
+        if (call && call.dc && call.dc.readyState === 'open') {
+            call.dc.send(JSON.stringify(event));
+        }
+    }
+
+    function activity() {
+        if (call) {
+            call.lastActivity = Date.now();
+            call.askedIfThere = false;
+        }
+    }
+
+    function onEvent(e) {
+        if (!call) { return; }
+        switch (e.type) {
+            case 'input_audio_buffer.speech_started':
+                call.userSpeaking = true;
+                activity();
+                setState('Listening…', 'listening');
+                if (call.ending) {
+                    // The trainee is still talking: the customer stays on the line.
+                    window.clearTimeout(call.endTimer);
+                    call.ending = false;
+                }
+                break;
+            case 'input_audio_buffer.speech_stopped':
+                call.userSpeaking = false;
+                activity();
+                setState('Thinking…', 'thinking');
+                break;
+            case 'response.created':
+                call.responding = true;
+                break;
+            case 'output_audio_buffer.started':
+                call.aiSpeaking = true;
+                setState('Speaking…', 'speaking');
+                break;
+            case 'output_audio_buffer.stopped':
+            case 'output_audio_buffer.cleared':
+                call.aiSpeaking = false;
+                activity();
+                setState('Listening…', 'listening');
+                maybeEnd();
+                break;
+            case 'response.done':
+                call.responding = false;
+                activity();
+                ((e.response && e.response.output) || []).forEach(function (item) {
+                    if (item.type === 'function_call') { tool(item); }
+                });
+                maybeEnd();
+                break;
+            case 'input_audio_buffer.committed':
+                bubble('agent', e.item_id);
+                break;
+            case 'conversation.item.input_audio_transcription.completed':
+                line('agent', e.transcript, e.item_id);
+                break;
+            case 'conversation.item.input_audio_transcription.failed':
+                if (call.slots[e.item_id]) { drop(call.slots[e.item_id]); }
+                break;
+            case 'response.output_item.added':
+                if (e.item && e.item.type === 'message') { bubble('customer', e.item.id); }
+                break;
+            case 'response.output_audio_transcript.done':
+                line('customer', e.transcript, e.item_id);
+                break;
+            default:
+                break;
+        }
+    }
+
+    function tool(item) {
+        var args = {};
+        try { args = JSON.parse(item.arguments || '{}'); } catch (err) { args = {}; }
+        post(urls.tool, { name: item.name, reason: args.reason || '' }).then(function (r) {
+            if (!call) { return; }
+            var output = (r.data && r.data.output) || { ok: false };
+            send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify(output) } });
+            if (item.name === 'end_call' && r.data.allow) {
+                // The server agrees the order is complete: hang up once the goodbye has been heard.
+                call.ending = true;
+                call.endReason = args.reason === 'employee_asked' ? 'employee_asked' : 'order_complete';
+                call.endDeadline = Date.now() + 15000;
+                maybeEnd();
+                return;
+            }
+            send({ type: 'response.create' });
+        });
+    }
+
+    function maybeEnd() {
+        if (!call || !call.ending) { return; }
+        window.clearTimeout(call.endTimer);
+        if ((call.aiSpeaking || call.responding) && Date.now() < call.endDeadline) {
+            call.endTimer = window.setTimeout(maybeEnd, 400);
+            return;
+        }
+        call.endTimer = window.setTimeout(function () {
+            if (call && call.ending) {
+                hangUp('Call completed. Please submit your practice order and finish training.', call.endReason || 'order_complete');
+            }
+        }, 900);
+    }
+
+    function startCall() {
+        if (call) { return; }
+        show($('[data-call-error]'), '');
+        show($('[data-call-info]'), '');
+        if (!window.isSecureContext || !navigator.mediaDevices || !window.RTCPeerConnection) {
+            show($('[data-call-error]'), 'The microphone needs a secure connection. Open this page over HTTPS (or on localhost) and try again.');
+            return;
+        }
+        call = { transcript: [], slots: {}, lastActivity: Date.now(), aiSpeaking: false, userSpeaking: false, responding: false };
+        var me = call;
+        buttons('connecting');
+        setState('Connecting…', 'connecting');
+        navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(function (mic) {
+            me.mic = mic;
+            if (call !== me) { mic.getTracks().forEach(function (t) { t.stop(); }); return null; }
+            me.micMeter = analyser(mic);
+            var pc = new RTCPeerConnection();
+            me.pc = pc;
+            me.audio = new Audio();
+            me.audio.autoplay = true;
+            pc.ontrack = function (ev) {
+                me.audio.srcObject = ev.streams[0];
+                me.aiMeter = analyser(ev.streams[0]);
+                var p = me.audio.play();
+                if (p && p.catch) { p.catch(function () { show($('[data-call-info]'), 'Click anywhere on the page to hear the customer.'); }); }
+            };
+            mic.getAudioTracks().forEach(function (t) { pc.addTrack(t, mic); });
+            var dc = pc.createDataChannel('oai-events');
+            me.dc = dc;
+            dc.addEventListener('open', function () {
+                me.connectedAt = Date.now();
+                me.timer = window.setInterval(tick, 1000);
+                root.setAttribute('data-called', '1');
+                buttons('live');
+                setState('Speaking…', 'speaking');
+                activity();
+                send({ type: 'response.create' }); // the customer opens the call
+                window.requestAnimationFrame(draw);
+            });
+            dc.addEventListener('message', function (m) { try { onEvent(JSON.parse(m.data)); } catch (err) { /* not ours */ } });
+            pc.addEventListener('connectionstatechange', function () {
+                if (pc.connectionState === 'failed') {
+                    hangUp('The call dropped. Press Call Again — the customer calls back.', 'lost');
+                }
+            });
+            return pc.createOffer().then(function (offer) {
+                return pc.setLocalDescription(offer).then(function () {
+                    return window.fetch(urls.connect, {
+                        method: 'POST', body: offer.sdp, credentials: 'same-origin',
+                        headers: { 'Content-Type': 'application/sdp', 'X-CSRF-Token': token(), 'X-Requested-With': 'fetch' }
+                    });
+                });
+            }).then(function (r) {
+                if (!r.ok) {
+                    return r.json().catch(function () { return {}; }).then(function (d) { throw new Error(d.error || 'The call could not start.'); });
+                }
+                return r.text();
+            }).then(function (sdp) {
+                if (call === me) { return pc.setRemoteDescription({ type: 'answer', sdp: sdp }); }
+                return null;
+            });
+        }).catch(function (err) {
+            var name = err && err.name;
+            hangUp(name === 'NotAllowedError' || name === 'SecurityError'
+                ? 'Microphone blocked. Allow the microphone for this site (the lock icon next to the address), then press Start Call.'
+                : (name === 'NotFoundError' ? 'No microphone was found. Connect one and try again.' : (err && err.message) || 'The call could not start.'), 'failed');
+        });
+    }
+
+    function hangUp(message, reason) {
+        var me = call;
+        if (!me) { return; }
+        call = null;
+        window.clearInterval(me.timer);
+        window.clearTimeout(me.endTimer);
+        try { if (me.dc) { me.dc.close(); } } catch (e) { /* closed */ }
+        try { if (me.pc) { me.pc.close(); } } catch (e) { /* closed */ }
+        if (me.mic) { me.mic.getTracks().forEach(function (t) { t.stop(); }); }
+        if (me.audio) { me.audio.srcObject = null; }
+        Object.keys(me.slots).forEach(function (k) {
+            var sl = me.slots[k];
+            if (sl.entry.text === '' && sl.li.parentNode) { sl.li.parentNode.removeChild(sl.li); }
+        });
+        [me.micMeter, me.aiMeter].forEach(function (m) { if (m && m.ctx) { m.ctx.close(); } });
+        if (me.connectedAt) {
+            post(urls.callDone, {
+                seconds: Math.round((Date.now() - me.connectedAt) / 1000),
+                reason: reason,
+                transcript: JSON.stringify(me.transcript.filter(function (l) { return l.text !== ''; }))
+            }, true);
+        }
+        buttons('idle');
+        setState(reason === 'failed' ? 'Not connected' : 'Call ended', '');
+        draw();
+        if (reason === 'failed' || reason === 'lost') {
+            show($('[data-call-error]'), message);
+        } else {
+            show($('[data-call-info]'), message);
+        }
+    }
+
+    $('[data-call-start]').addEventListener('click', startCall);
+    $('[data-call-end]').addEventListener('click', function () {
+        hangUp('You ended the call. Press Call Again to talk to the customer again.', 'manual');
+    });
+    $('[data-call-mute]').addEventListener('click', function () {
+        if (!call || !call.mic) { return; }
+        call.muted = !call.muted;
+        call.mic.getAudioTracks().forEach(function (t) { t.enabled = !call.muted; });
+        this.textContent = call.muted ? '🔇' : '🎤';
+        this.setAttribute('aria-label', call.muted ? 'Unmute microphone' : 'Mute microphone');
+    });
+    $('[data-call-transcript-toggle]').addEventListener('click', function () {
+        var list = $('[data-call-transcript]');
+        list.hidden = !list.hidden;
+        this.setAttribute('aria-expanded', list.hidden ? 'false' : 'true');
+        this.textContent = list.hidden ? 'Show conversation' : 'Hide conversation';
+    });
+    $('[data-call-min]').addEventListener('click', function () {
+        $('[data-call]').hidden = true;
+        $('[data-call-restore]').hidden = false;
+    });
+    $('[data-call-restore]').addEventListener('click', function () {
+        $('[data-call]').hidden = false;
+        this.hidden = true;
+    });
+
+    // Open Practice Order: the tab is opened inside the click (or it is a blocked popup), its link back
+    // to this page is cut, and only an https address from the server is followed.
+    $('[data-session-practice]').addEventListener('click', function () {
+        var btn = this;
+        var tab = window.open('about:blank', '_blank');
+        if (tab) { try { tab.opener = null; } catch (e) { /* read-only */ } }
+        btn.disabled = true;
+        post(urls.practice, {}).then(function (r) {
+            btn.disabled = false;
+            var url = r.data.url;
+            if (!r.ok || typeof url !== 'string' || url.indexOf('https://') !== 0) {
+                if (tab) { tab.close(); }
+                show($('[data-session-note]'), r.data.error || 'The Practice Order could not be opened. Try again.');
+                return;
+            }
+            if (tab) { tab.location.replace(url); return; }
+            var link = $('[data-practice-link]');
+            link.href = url;
+            $('[data-practice-blocked]').hidden = false;
+        }).catch(function () {
+            btn.disabled = false;
+            if (tab) { tab.close(); }
+        });
+    });
+
+    $('[data-session-finish]').addEventListener('click', function () {
+        var btn = this;
+        if (call && !window.confirm('The call is still running. End it and finish training?')) { return; }
+        if (call) { hangUp('', 'finish'); }
+        btn.disabled = true;
+        btn.textContent = 'Checking your Practice Order…';
+        post(urls.finish, {}).then(function (r) {
+            btn.disabled = false;
+            btn.textContent = '🏁 Finish Training';
+            if (r.data.status === 'COMPLETED' && r.data.url) {
+                window.location.assign(r.data.url);
+                return;
+            }
+            if (r.data.status) { $('[data-session-status]').textContent = r.data.status === 'AWAITING' ? 'Awaiting Practice Order' : 'In progress'; }
+            show($('[data-session-note]'), r.data.message || r.data.error || 'Training could not be finished. Try again.');
+        }).catch(function () {
+            btn.disabled = false;
+            btn.textContent = '🏁 Finish Training';
+        });
+    });
+
+    $('[data-session-cancel]').addEventListener('click', function () {
+        if (!window.confirm('Cancel this training? It will not be scored.')) { return; }
+        if (call) { hangUp('', 'cancelled'); }
+        post(urls.cancel, {}).then(function (r) {
+            window.location.assign((r.data && r.data.url) || urls.back);
+        });
+    });
+
+    // Leaving the page ends the call cleanly: no microphone or paid connection is left open.
+    window.addEventListener('pagehide', function () { if (call) { hangUp('', 'page_closed'); } });
+    window.addEventListener('beforeunload', function (e) {
+        if (call) { e.preventDefault(); e.returnValue = ''; }
+    });
+
+    buttons('idle');
+    draw();
+}());
