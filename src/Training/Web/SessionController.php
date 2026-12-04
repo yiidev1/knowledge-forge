@@ -17,6 +17,7 @@ use App\Shared\Web\Support\Redirect;
 use App\Training\Application\PracticeReadiness;
 use App\Training\Application\Session\ExpectedOrderReader;
 use App\Training\Application\Session\RealtimeConnector;
+use App\Training\Application\Session\PracticeOrderMatcher;
 use App\Training\Application\Session\TrainingScorer;
 use App\Training\Domain\OrderSource;
 use App\Training\Domain\TrainingAttempt;
@@ -28,8 +29,6 @@ use Psr\Http\Message\ServerRequestInterface;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
 use Throwable;
-use Yiisoft\Db\Connection\ConnectionInterface;
-use Yiisoft\Db\Query\Query;
 use Yiisoft\Router\CurrentRoute;
 use Yiisoft\Router\UrlGeneratorInterface;
 use Yiisoft\Session\SessionInterface;
@@ -70,7 +69,7 @@ final readonly class SessionController
         private TestAttemptService $practiceAttempts,
         private DemoOrderSyncService $demoSync,
         private TrainingScorer $scorer,
-        private ConnectionInterface $connection,
+        private PracticeOrderMatcher $matcher,
         private ClockInterface $clock,
         private SessionInterface $session,
         private JsonResponder $json,
@@ -345,14 +344,20 @@ final readonly class SessionController
     /** POST …/finish — import demo orders, find the one THIS attempt produced, score it. */
     public function finish(): ResponseInterface
     {
-        $attempt = $this->owned(mustBeOpen: true);
+        $attempt = $this->owned();
+        $surface = $this->surface();
 
-        if ($attempt === null) {
+        if ($attempt === null || $attempt->status === 'CANCELLED') {
             return $this->json->json(404, ['error' => 'This training session is not available.']);
         }
 
+        // Already scored (an automatic re-check and a click, or two tabs): answer with the result, never
+        // a second evaluation.
+        if ($attempt->status === 'COMPLETED') {
+            return $this->json->json(200, ['status' => 'COMPLETED', 'url' => $this->urlGenerator->generate($surface->resultRoute, ['attemptId' => $attempt->publicId])]);
+        }
+
         $now = $this->clock->now();
-        $surface = $this->surface();
 
         if ($attempt->callStatus === 'IN_CALL') {
             $this->attempts->update($attempt->id, ['call_status' => 'ENDED', 'call_ended_at' => DbDateTime::format($now), 'call_end_reason' => 'finish'], $now);
@@ -363,33 +368,33 @@ final readonly class SessionController
         }
 
         $this->session->close();
+        $import = null;
 
         try {
-            // The existing Demo Order import; its matcher links a demo order to the practice attempt
-            // whose open window covers the moment the order was created.
-            $this->demoSync->sync();
+            // The existing Demo Order import: it reads the submitted Practice Orders that have arrived and
+            // links each to the practice attempt whose window covers it.
+            $import = $this->demoSync->sync();
         } catch (Throwable $e) {
             $this->logger->warning('Demo order import during training finish failed.', ['reason' => 'ai_training_demo_import_failed', 'error_class' => $e::class]);
         }
 
-        $row = (new Query($this->connection))
-            ->from('{{%order_testing_demo_orders}}')
-            ->where(['matched_attempt_id' => $attempt->practiceAttemptId, 'store_source_id' => $attempt->accountId, 'source_order_id' => $attempt->sourceOrderId])
-            ->orderBy(['order_created_at' => SORT_DESC, 'id' => SORT_DESC])
-            ->one();
+        $found = $this->matcher->find($attempt, $import, $now);
+        $row = $found['row'];
 
-        if (!is_array($row)) {
-            $this->attempts->update($attempt->id, ['status' => 'AWAITING', 'failure_reason' => 'No submitted Practice Order found yet.'], $now);
+        if ($row === null) {
+            $this->logger->info('AI training finish: no Practice Order yet.', ['reason' => 'ai_training_awaiting_' . $found['reason'], 'attempt' => $attempt->publicId]);
+            $this->attempts->update($attempt->id, ['status' => 'AWAITING', 'failure_reason' => mb_substr($found['message'], 0, 255)], $now);
 
-            return $this->json->json(200, ['status' => 'AWAITING', 'message' => 'Awaiting Practice Order. Submit the order in the Practice Order tab, wait a moment, then press Finish Training again.']);
+            return $this->json->json(200, ['status' => 'AWAITING', 'reason' => $found['reason'], 'message' => $found['message']]);
         }
 
         $demo = DbDemoOrderRepository::fromRow($row);
         $comparison = $this->scorer->comparison($attempt, $demo);
         $scored = $this->scorer->score($comparison);
 
-        $this->attempts->update($attempt->id, [
-            'status' => 'COMPLETED',
+        // Conditional on the attempt still being open: of two simultaneous requests, one saves the result
+        // and the other simply answers with it.
+        $this->attempts->complete($attempt->id, [
             'demo_order_id' => (int) $row['id'],
             'score' => $scored['score'],
             'result_json' => ['overall' => $scored['full']->overall, 'training' => $scored['score']],

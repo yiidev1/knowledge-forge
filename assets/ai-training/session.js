@@ -494,6 +494,11 @@
         });
     });
 
+    /*
+     * Finish Training: one press is one request. The server runs the existing demo-order import once,
+     * looks for the Practice Order linked to this practice, and scores it once. Nothing re-checks by
+     * itself — when the order has not arrived yet, the trainee presses Finish Training again.
+     */
     $('[data-session-finish]').addEventListener('click', function () {
         var btn = this;
         if (call && !window.confirm('The call is still running. End it and finish training?')) { return; }
@@ -504,14 +509,18 @@
             btn.disabled = false;
             btn.textContent = '🏁 Finish Training';
             if (r.data.status === 'COMPLETED' && r.data.url) {
+                btn.disabled = true;
+                btn.textContent = 'Opening your result…';
                 window.location.assign(r.data.url);
                 return;
             }
             if (r.data.status) { $('[data-session-status]').textContent = r.data.status === 'AWAITING' ? 'Awaiting Practice Order' : 'In progress'; }
-            show($('[data-session-note]'), r.data.message || r.data.error || 'Training could not be finished. Try again.');
+            var again = r.data.status === 'AWAITING' && r.data.reason === 'not_arrived' ? ' Wait a moment, then press Finish Training again.' : '';
+            show($('[data-session-note]'), (r.data.message || r.data.error || 'Training could not be finished. Try again.') + again);
         }).catch(function () {
             btn.disabled = false;
             btn.textContent = '🏁 Finish Training';
+            show($('[data-session-note]'), 'Could not reach Knowledge Forge. Check the connection and press Finish Training again.');
         });
     });
 

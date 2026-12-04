@@ -65,4 +65,5 @@ return [
     'kf:rules:retire-store-projections' => App\Rules\Console\RetireStoreRuleProjectionsCommand::class,
     'chat:thread-merge-report' => App\Chat\Console\ThreadMergeReportCommand::class,
     'chat:participant-backfill-report' => App\Chat\Console\ParticipantBackfillReportCommand::class,
+    'kf:ai-training:diagnose-practice' => App\Training\Console\DiagnosePracticeOrderCommand::class,
 ];

@@ -103,6 +103,26 @@ final readonly class DbTrainingAttemptRepository
     }
 
     /**
+     * Save a result once: only while the attempt is still open, so a second request never re-scores it.
+     *
+     * @param array<string, mixed> $columns
+     *
+     * @return bool whether THIS call completed it
+     */
+    public function complete(int $id, array $columns, DateTimeImmutable $now): bool
+    {
+        if (isset($columns['result_json']) && is_array($columns['result_json'])) {
+            $columns['result_json'] = self::json($columns['result_json']);
+        }
+
+        return $this->connection->createCommand()->update(
+            self::TABLE,
+            ['status' => 'COMPLETED'] + $columns + ['updated_at' => DbDateTime::format($now)],
+            ['id' => $id, 'status' => ['OPEN', 'AWAITING']],
+        )->execute() === 1;
+    }
+
+    /**
      * Hand out the next item the customer has not mentioned yet, atomically: two tool calls at once
      * never hand out the same item twice or skip one.
      *
