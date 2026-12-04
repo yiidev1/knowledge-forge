@@ -195,14 +195,10 @@ $last = min($total, $query->offset() + $query->perPage);
                         'sourceId' => $order->accountId,
                         'orderId' => $order->sourceOrderId,
                     ];
-                    $membership = $order->inOriginal && $order->inCase ? 'Original + Case' : $order->source->badge();
                     ?>
                     <tr>
                         <td class="aot-strong">
                             #<?= Html::encode((string) $order->sourceOrderId) ?>
-                            <?php if ($query->source === OrderSource::All || ($order->inOriginal && $order->inCase)): ?>
-                                <span class="badge badge--muted aot-source"><?= Html::encode($membership) ?></span>
-                            <?php endif; ?>
                         </td>
                         <td><?= Html::encode($order->storeName !== '' ? $order->storeName : 'Store #' . $order->accountId) ?></td>
                         <td><?= Html::encode(OrderTypeLabel::label($order->type)) ?></td>

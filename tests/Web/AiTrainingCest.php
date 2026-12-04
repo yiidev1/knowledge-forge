@@ -132,14 +132,16 @@ final class AiTrainingCest
         $I->dontSee(self::PHONE);
     }
 
-    public function allSourcesShowWhereEachOrderCameFrom(WebTester $I): void
+    /** All sources still lists every order once; the Order No. column shows only the number. */
+    public function allSourcesListEveryOrderByNumberOnly(WebTester $I): void
     {
         $this->signIn($I);
         $I->amOnPage('/ai-training?source=all&store=' . self::STORE);
 
-        $I->see('Original + Case', '.aot-source');
-        $I->see('Case', '.aot-source');
+        $I->see('#' . self::READY);
         $I->see('#7003');
+        $I->dontSeeElement('.aot-source');
+        $I->dontSee('Original + Case');
     }
 
     public function filtersNarrowTheList(WebTester $I): void
