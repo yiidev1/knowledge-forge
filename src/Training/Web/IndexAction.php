@@ -79,6 +79,11 @@ readonly class IndexAction
             $surface->agentScope ? $this->testActor->initiatorId() : null,
         );
 
+        // The agent mount's Score column: the reader's own latest scored attempt per order, one query.
+        $latestScores = $surface->agentScope
+            ? $this->attempts->latestScoresFor($keys, AttemptOwnership::typesFor($this->testActor->initiatorType()), $this->testActor->initiatorId())
+            : [];
+
         foreach ($page as $order) {
             $rows[] = [
                 'order' => $order,
@@ -98,6 +103,7 @@ readonly class IndexAction
             'today' => $this->clock->now()->setTimezone($this->timeZone->zone())->format('Y-m-d'),
             'activeJobs' => $surface->canSync ? $this->activeJobs() : [],
             'attemptCounts' => $attemptCounts,
+            'latestScores' => $latestScores,
         ];
 
         if ($surface->canSync) {
@@ -135,11 +141,14 @@ readonly class IndexAction
         return $jobs;
     }
 
-    /** In the order's own timezone when it carries a valid one — that is when the customer ordered. */
-    private function formatDate(?int $createdAt, ?string $timezone): string
+    /**
+     * Month and day, in the order's own timezone when it carries a valid one — that is when the customer
+     * ordered. Null when the order has no date.
+     */
+    private function formatDate(?int $createdAt, ?string $timezone): ?string
     {
         if ($createdAt === null) {
-            return '—';
+            return null;
         }
 
         $zone = $this->timeZone->zone();
@@ -152,6 +161,6 @@ readonly class IndexAction
             }
         }
 
-        return (new DateTimeImmutable('@' . $createdAt))->setTimezone($zone)->format('M j, Y g:i A T');
+        return (new DateTimeImmutable('@' . $createdAt))->setTimezone($zone)->format('M j');
     }
 }

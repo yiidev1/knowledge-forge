@@ -26,7 +26,7 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var Yiisoft\Yii\View\Renderer\Csrf $csrf
  * @var TrainingSurface $surface
  * @var TrainingOrderQuery $query
- * @var list<array{order: TrainingOrder, link: Readiness, date: string}> $rows
+ * @var list<array{order: TrainingOrder, link: Readiness, date: string|null}> $rows month and day, null when the order has none
  * @var int $total
  * @var int $pageCount
  * @var list<TrainingStore> $stores
@@ -34,6 +34,7 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var string $today
  * @var list<array{id: int, store: int}> $activeJobs syncs running now, so the dialog can show one again
  * @var array<string, int> $attemptCounts training attempts per order on this page, as the reader may see them
+ * @var array<string, float> $latestScores the reader's own latest scored attempt per order (agent mount only)
  * @var string|null $caseOrderSyncUrl
  * @var string|null $caseOrderStatusUrl
  * @var mixed $caseOrderRun
@@ -60,6 +61,8 @@ $pageUrl = static function (int $page) use ($indexUrl, $query): string {
 $here = $pageUrl($query->page);
 $first = $total === 0 ? 0 : $query->offset() + 1;
 $last = min($total, $query->offset() + $query->perPage);
+// The Score column is the agent mount's only: there the list is the reader's own training.
+$showScore = $surface->agentScope;
 ?>
 <div class="aot" data-aot>
 <div class="page-header">
@@ -155,28 +158,31 @@ $last = min($total, $query->offset() + $query->perPage);
         <?php endif; ?>
     </p>
     <div class="table-wrap aot-table-wrap">
-        <table class="table aot-table">
+        <table class="table aot-table<?= $showScore ? ' aot-table--scored' : '' ?>">
             <colgroup>
                 <col class="aot-col-order"><col class="aot-col-store"><col class="aot-col-type">
-                <col class="aot-col-date"><col class="aot-col-status"><col class="aot-col-action">
-                <col class="aot-col-action"><col class="aot-col-results">
+                <col class="aot-col-status"><col class="aot-col-action"><col class="aot-col-action">
+                <?php if ($showScore): ?><col class="aot-col-score"><?php endif; ?>
+                <col class="aot-col-results">
             </colgroup>
             <thead>
                 <tr>
                     <th scope="col">Order No.</th>
                     <th scope="col">Store</th>
                     <th scope="col">Order Type</th>
-                    <th scope="col">Order Date</th>
                     <th scope="col">Practice Status</th>
                     <th scope="col">Practice Order</th>
                     <th scope="col">Training</th>
+                    <?php if ($showScore): ?>
+                        <th scope="col">Score</th>
+                    <?php endif; ?>
                     <th scope="col">Results</th>
                 </tr>
             </thead>
             <tbody>
                 <?php if ($rows === []): ?>
                     <tr>
-                        <td colspan="8" class="aot-empty">
+                        <td colspan="<?= $showScore ? 8 : 7 ?>" class="aot-empty">
                             <?php if ($query->source === OrderSource::Original && $query->store === null && $query->orderNumber === null && $query->dateFrom === null && $query->dateTo === null && $query->type === null): ?>
                                 No Original Orders have been synchronised yet.<?= $surface->canSync ? ' Use “Sync Order58 Original Orders” to fetch a store\'s orders.' : '' ?>
                             <?php else: ?>
@@ -195,14 +201,17 @@ $last = min($total, $query->offset() + $query->perPage);
                         'sourceId' => $order->accountId,
                         'orderId' => $order->sourceOrderId,
                     ];
+                    $orderKey = $order->source->value . '|' . $order->accountId . '|' . $order->sourceOrderId;
                     ?>
                     <tr>
                         <td class="aot-strong">
                             #<?= Html::encode((string) $order->sourceOrderId) ?>
+                            <?php if ($row['date'] !== null): ?>
+                                <span class="aot-order-date"><?= Html::encode($row['date']) ?></span>
+                            <?php endif; ?>
                         </td>
                         <td><?= Html::encode($order->storeName !== '' ? $order->storeName : 'Store #' . $order->accountId) ?></td>
                         <td><?= Html::encode(OrderTypeLabel::label($order->type)) ?></td>
-                        <td class="aot-nowrap"><?= Html::encode($row['date']) ?></td>
                         <td>
                             <?php if ($ready): ?>
                                 <span class="badge badge--success">Ready</span>
@@ -233,8 +242,14 @@ $last = min($total, $query->offset() + $query->perPage);
                                       title="<?= Html::encodeAttribute('Not ready: ' . $link->reason) ?>">Start Training</span>
                             <?php endif; ?>
                         </td>
+                        <?php if ($showScore): ?>
+                            <?php $latest = $latestScores[$orderKey] ?? null; ?>
+                            <td class="aot-strong" data-aot-score>
+                                <?= $latest === null ? '—' : Html::encode(rtrim(rtrim(number_format($latest, 1), '0'), '.')) . '%' ?>
+                            </td>
+                        <?php endif; ?>
                         <td>
-                            <?php $n = $attemptCounts[$order->source->value . '|' . $order->accountId . '|' . $order->sourceOrderId] ?? 0; ?>
+                            <?php $n = $attemptCounts[$orderKey] ?? 0; ?>
                             <?php if ($n > 0): ?>
                                 <a class="btn btn--secondary btn--sm" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultsRoute, $orderArgs)) ?>">View (<?= $n ?>)</a>
                             <?php else: ?>

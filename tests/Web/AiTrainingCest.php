@@ -104,9 +104,13 @@ final class AiTrainingCest
         $I->see('Sync Order58 Original Orders');
         $I->see('Sync Order58 Case Orders');
         $I->see('Sync Demo Orders');
-        foreach (['Order No.', 'Store', 'Order Type', 'Order Date', 'Practice Status', 'Practice Order', 'Training', 'Results'] as $heading) {
+        foreach (['Order No.', 'Store', 'Order Type', 'Practice Status', 'Practice Order', 'Training', 'Results'] as $heading) {
             $I->see($heading, 'th');
         }
+        // No separate Order Date column, and no Score column on the staff mount.
+        $I->dontSee('Order Date', 'th');
+        $I->dontSee('Score', 'th');
+        $I->seeNumberOfElements('.aot-table thead th', 7);
 
         $I->see('#' . self::READY);
         $I->see('#' . self::NOT_READY);
@@ -144,6 +148,18 @@ final class AiTrainingCest
         $I->dontSee('Original + Case');
     }
 
+    /** The order's month and day, in its own timezone, under the number: no year, time or timezone. */
+    public function theOrderDateSitsUnderTheNumber(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training?store=' . self::STORE);
+
+        $I->see('Jan 1', 'td.aot-strong .aot-order-date');
+        $I->dontSee('2100', '.aot-table');
+        $I->dontSee('12:00', '.aot-table');
+        $I->dontSee('EST', '.aot-order-date');
+    }
+
     public function filtersNarrowTheList(WebTester $I): void
     {
         $this->signIn($I);
@@ -158,6 +174,9 @@ final class AiTrainingCest
 
         $I->amOnPage('/ai-training?store=' . self::STORE . '&date_from=2099-12-30&date_to=2099-12-31');
         $I->see('No orders match these filters');
+
+        $I->amOnPage('/ai-training?store=' . self::STORE . '&date_from=2100-01-01&date_to=2100-01-01');
+        $I->see('#' . self::READY);
 
         $I->amOnPage('/ai-training?per_page=50');
         $I->seeOptionIsSelected('#aot-filter-size', '50');

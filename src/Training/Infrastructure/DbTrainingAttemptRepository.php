@@ -224,6 +224,50 @@ final readonly class DbTrainingAttemptRepository
         return $counts;
     }
 
+    /**
+     * One person's latest completed, scored attempt per order for a page of orders, in ONE query — never one
+     * per row, and never re-scored: the score saved when the attempt was completed. "Latest" is the attempt
+     * completed last; an open, awaiting or cancelled attempt, or a completed one without a score, never
+     * replaces it.
+     *
+     * @param list<array{0: string, 1: int, 2: int}> $orders    source, account, order
+     * @param string|list<string>                $actorType one recorded type, or several that belong to one person
+     *
+     * @return array<string, float> "source|account|order" => score; an order with no such attempt is absent
+     */
+    public function latestScoresFor(array $orders, string|array $actorType, int $actorId): array
+    {
+        if ($orders === []) {
+            return [];
+        }
+
+        $or = ['or'];
+
+        foreach ($orders as [$source, $account, $order]) {
+            $or[] = ['source' => $source, 'account_id' => $account, 'source_order_id' => $order];
+        }
+
+        $rows = (new Query($this->connection))
+            ->select(['source', 'account_id', 'source_order_id', 'score'])
+            ->from(self::TABLE)
+            ->where($or)
+            ->andWhere(['actor_type' => $actorType, 'actor_id' => $actorId, 'status' => 'COMPLETED'])
+            ->andWhere(['not', ['score' => null]])
+            ->orderBy(['finished_at' => SORT_DESC, 'id' => SORT_DESC])
+            ->all();
+
+        $scores = [];
+
+        foreach ($rows as $row) {
+            if (is_array($row)) {
+                // Newest first, so the first row of each order is its latest.
+                $scores[(string) $row['source'] . '|' . (string) $row['account_id'] . '|' . (string) $row['source_order_id']] ??= (float) $row['score'];
+            }
+        }
+
+        return $scores;
+    }
+
     private function openFor(string $source, int $accountId, int $sourceOrderId, string $actorType, int $actorId): ?TrainingAttempt
     {
         $row = (new Query($this->connection))

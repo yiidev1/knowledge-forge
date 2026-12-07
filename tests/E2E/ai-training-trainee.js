@@ -9,6 +9,7 @@
  * username, an account Order58 does not know, and staying shut when Order58 cannot be asked; the original
  * Practice Orders / Order Testing gates still revoking on their local-table checks; the trainee sidebar, landing
  * page and every refused address; the whole training workflow with TRAINEE attribution; own-results-only; the
+ * listing's month and day and its own-latest Score column (agent mount only); the
  * trainee → agent transition keeping access to (and the TRAINEE label of) earlier attempts; login tracking;
  * logout; and the administrator, agent and operation areas unchanged.
  *
@@ -78,6 +79,33 @@ const startTraining = async (p) => {
     return (pathOf(p).match(/session\/([0-9a-f]{32})$/) || [])[1];
 };
 const HOME = { agent: '/agent', trainee: '/agent/ai-training', operation: '/order-testing' };
+// The AI Order Training listing as one reader sees it: the headings, and the fixture order's cells.
+const listing = async (p, mount) => {
+    await go(p, mount + '?store=' + S);
+    return p.evaluate((o) => {
+        const heads = [...document.querySelectorAll('.aot-table thead th')].map((th) => th.textContent.trim());
+        const row = [...document.querySelectorAll('.aot-table tbody tr')].find((tr) => (tr.querySelector('td') || { textContent: '' }).textContent.includes('#' + o));
+        const cells = row ? [...row.querySelectorAll('td')] : [];
+        const at = heads.indexOf('Score');
+        return {
+            heads: heads.join('|'),
+            number: cells.length ? cells[0].innerText.replace(/\s+/g, ' ').trim() : '',
+            date: row && row.querySelector('.aot-order-date') ? row.querySelector('.aot-order-date').textContent.trim() : null,
+            score: at >= 0 && cells[at] ? cells[at].textContent.trim() : null,
+            results: cells.length ? cells[cells.length - 1].textContent.replace(/\s+/g, ' ').trim() : '',
+        };
+    }, O);
+};
+const DAY = new Date(fx.demoTemplate.created_at * 1000).toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric' });
+const AGENT_HEADS = 'Order No.|Store|Order Type|Practice Status|Practice Order|Training|Score|Results';
+const STAFF_HEADS = 'Order No.|Store|Order Type|Practice Status|Practice Order|Training|Results';
+// Extra attempts on the fixture order, written straight to the test database (finishing `minutes` from now)
+// to play several tries without several calls; removed again by dropAdded().
+const MARK = '__kf_e2e_score__';
+const addAttempt = (type, actor, status, score, minutes) => sql('INSERT INTO ai_training_attempts (public_id, source, account_id, source_order_id, actor_type, actor_id, actor_name, status, expected_json, scenario_json, state_json, transcript_json, score, finished_at, created_at, updated_at) '
+    + "VALUES (REPLACE(UUID(),'-',''), 'original', " + S + ', ' + O + ", '" + type + "', " + actor + ", '" + MARK + "', '" + status + "', '{}', '{}', '{}', '[]', "
+    + (score === null ? 'NULL' : score) + ', ' + (minutes === null ? 'NULL' : 'UTC_TIMESTAMP() + INTERVAL ' + minutes + ' MINUTE') + ', UTC_TIMESTAMP(), UTC_TIMESTAMP())');
+const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='" + MARK + "'");
 
 (async () => {
     writeMockUsers();
@@ -212,6 +240,31 @@ const HOME = { agent: '/agent', trainee: '/agent/ai-training', operation: '/orde
     check('…nor the Manage Orders comparison or receipt of the same Practice Order', (await go(p, '/order-testing/store/' + S + '/order/' + O + '/demo/' + fx.demoId)).path === '/agent/ai-training' && (await go(p, '/order-testing/store/' + S + '/order/' + O + '/demo/' + fx.demoId + '/receipt')).path === '/agent/ai-training');
     const own = await go(agent.p, '/agent/ai-training/attempt/' + agentAttempt + '/receipt');
     check('an incomplete attempt\'s receipt says it is not available yet', own.status === 200 && (await text(agent.p)).includes('available once this training is completed'));
+    console.log('4b. The listing — month and day under the number, and the reader\'s own latest score:');
+    let L = await listing(p, '/agent/ai-training');
+    check('trainee listing: no Order Date column; Score sits right before Results', L.heads === AGENT_HEADS, L.heads);
+    check('…the order\'s month and day under its number — no year, time or timezone', L.date === DAY && L.number === '#' + O + ' ' + DAY && !/\d{4}|:|\b[A-Z]{3}\b/.test(L.date), L.number);
+    check('…a single completed attempt shows its stored score; Results unchanged', L.score === stored + '%' && L.results === 'View (1)', L.score + ' vs ' + stored + ', ' + L.results);
+    L = await listing(agent.p, '/agent/ai-training');
+    check('an agent whose only attempt is unfinished sees — (never the trainee\'s score)', L.heads === AGENT_HEADS && L.score === '—', L.score);
+    const T = id('__kf_e2e_tr_trainee__');
+    addAttempt('TRAINEE', T, 'COMPLETED', 99.5, -60);
+    L = await listing(p, '/agent/ai-training');
+    check('an older, higher score does not replace the latest one', L.score === stored + '%', L.score);
+    addAttempt('TRAINEE', T, 'COMPLETED', 12.5, 1);
+    L = await listing(p, '/agent/ai-training');
+    check('several completed attempts: the latest score, not the highest', L.score === '12.5%', L.score);
+    addAttempt('TRAINEE', T, 'OPEN', null, null);
+    addAttempt('TRAINEE', T, 'CANCELLED', 77, 3);
+    addAttempt('TRAINEE', T, 'COMPLETED', null, 4);
+    L = await listing(p, '/agent/ai-training');
+    check('a newer open, cancelled or unscored attempt does not replace it', L.score === '12.5%', L.score);
+    addAttempt('TRAINEE', T, 'COMPLETED', 0, 5);
+    L = await listing(p, '/agent/ai-training');
+    check('a valid zero score shows as 0%', L.score === '0%', L.score);
+    L = await listing(agent.p, '/agent/ai-training');
+    check('the agent still sees only their own: —', L.score === '—', L.score);
+    dropAdded();
     await go(p, '/agent/ai-training');
     await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle0' }), p.click('.sidebar__logout button')]);
     check('sign-out lands on the login page and the session is gone', pathOf(p) === '/login' && (await go(p, '/agent/ai-training')).path === '/login');
@@ -261,6 +314,18 @@ const HOME = { agent: '/agent', trainee: '/agent/ai-training', operation: '/orde
         await go(s.p, '/agent/ai-training/order/original/' + S + '/' + O + '/results');
         const theirs = await s.p.evaluate(() => [...document.querySelectorAll('a[href*="/attempt/"]')].map((a) => a.getAttribute('href')).join(' '));
         check('their trainee-era attempt is still listed as theirs', theirs.includes(traineeEra));
+        const P = id('__kf_e2e_tr_promoted__');
+        L = await listing(s.p, '/agent/ai-training');
+        check('the Score column: — while their only attempt is unfinished', L.heads === AGENT_HEADS && L.score === '—', L.score);
+        addAttempt('TRAINEE', P, 'COMPLETED', 42.5, 1);
+        L = await listing(s.p, '/agent/ai-training');
+        check('…a trainee-era score is still theirs after becoming an agent', L.score === '42.5%', L.score);
+        addAttempt('AGENT', P, 'COMPLETED', 88, 2);
+        L = await listing(s.p, '/agent/ai-training');
+        check('…and a later agent-era score replaces it', L.score === '88%', L.score);
+        L = await listing(agent.p, '/agent/ai-training');
+        check('…while another agent still sees —', L.score === '—', L.score);
+        dropAdded();
         check('…and still opens, receipt page included', (await go(s.p, '/agent/ai-training/attempt/' + traineeEra + '/result')).status === 200 && (await go(s.p, '/agent/ai-training/attempt/' + traineeEra + '/receipt')).status === 200 && (await go(s.p, '/agent/ai-training/session/' + traineeEra)).status === 200);
         check('…and is still recorded as TRAINEE', sql("SELECT actor_type FROM ai_training_attempts WHERE public_id='" + traineeEra + "'") === 'TRAINEE');
         check('another agent still cannot open it', (await go(agent.p, '/agent/ai-training/attempt/' + traineeEra + '/result')).status === 404);
@@ -277,10 +342,14 @@ const HOME = { agent: '/agent', trainee: '/agent/ai-training', operation: '/orde
         const op = await signIn(browser, '__kf_e2e_tr_operation__');
         const traineeAttempt = sql("SELECT public_id FROM ai_training_attempts WHERE actor_type='TRAINEE' AND status='COMPLETED' AND actor_id=" + id('__kf_e2e_tr_trainee__') + ' LIMIT 1');
         check('operation: the trainee\'s comparison and receipt open on the staff mount', (await go(op.p, '/ai-training/attempt/' + traineeAttempt + '/result')).status === 200 && !!(await op.p.$('.ot-books')) && (await go(op.p, '/ai-training/attempt/' + traineeAttempt + '/receipt')).status === 200 && !!(await op.p.$('.rc-pair')));
+        L = await listing(op.p, '/ai-training');
+        check('operation listing: no Order Date and no Score column; month and day under the number', L.heads === STAFF_HEADS && L.date === DAY && L.score === null, L.heads + ' / ' + L.number);
         check('operation: Manage Orders and staff AI Order Training open; the agent area is refused', (await go(op.p, '/order-testing')).status === 200 && (await go(op.p, '/ai-training')).path === '/ai-training' && (await go(op.p, '/agent')).path === '/order-testing' && (await go(op.p, '/agent/ai-training')).path === '/order-testing');
         await op.ctx.close();
         const admin = await signIn(browser, fx.admin, fx.adminPassword);
         check('administrator lands on the dashboard', pathOf(admin.p) === '/');
+        L = await listing(admin.p, '/ai-training');
+        check('administrator listing: no Order Date and no Score column; month and day under the number', L.heads === STAFF_HEADS && L.date === DAY && L.score === null, L.heads + ' / ' + L.number);
         await go(admin.p, '/ai-training/order/original/' + S + '/' + O + '/results');
         const rows = await admin.p.evaluate(() => [...document.querySelectorAll('table tbody tr')].map((tr) => [...tr.querySelectorAll('td')].map((td) => td.innerText.trim())));
         check('staff results label each person by their realm: Trainee and Agent', rows.some((c) => c[1] === 'E2E Trainee' && c[2] === 'Trainee') && rows.some((c) => c[1] === 'E2E Agent' && c[2] === 'Agent'), JSON.stringify(rows.map((c) => c.slice(1, 3))));
