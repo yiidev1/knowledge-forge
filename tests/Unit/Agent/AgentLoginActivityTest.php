@@ -11,7 +11,6 @@ use App\Order58\Contract\Dto\Order58AuthResult;
 use App\Order58\Contract\Dto\Order58ErrorDetails;
 use App\Order58\Contract\Exception\Order58TransportFailed;
 use App\Tests\Support\Fake\Agent\InMemoryAgentIdentityStore;
-use App\Tests\Support\Fake\Agent\InMemoryTrustedAgentDirectory;
 use App\Tests\Support\Fake\Agent\InMemoryAgentLoginActivityRepository;
 use App\Tests\Support\Fake\Auth\InMemoryLoginThrottle;
 use App\Tests\Support\Fake\Order58\FakeOrder58Client;
@@ -42,7 +41,6 @@ final class AgentLoginActivityTest extends Unit
     private InMemoryAgentLoginActivityRepository $activity;
     private MutableClock $clock;
     private FakeOrder58CredentialValidator $fallbackValidator;
-    private InMemoryTrustedAgentDirectory $trustedAgents;
     private AgentLoginService $service;
 
     protected function _before(): void
@@ -53,7 +51,6 @@ final class AgentLoginActivityTest extends Unit
         $this->clock = new MutableClock();
         $this->activity = new InMemoryAgentLoginActivityRepository($this->clock);
         $this->fallbackValidator = new FakeOrder58CredentialValidator();
-        $this->trustedAgents = new InMemoryTrustedAgentDirectory();
         $this->service = new AgentLoginService(
             $this->client,
             $this->identityStore,
@@ -238,13 +235,7 @@ final class AgentLoginActivityTest extends Unit
      */
     private function fallbackAuthenticator(): FallbackAgentAuthenticator
     {
-        return new FallbackAgentAuthenticator(
-            $this->fallbackValidator,
-            $this->trustedAgents,
-            new MutableClock(),
-            new NullLogger(),
-            72,
-        );
+        return new FallbackAgentAuthenticator($this->fallbackValidator, $this->client, new NullLogger());
     }
 
     private function succeedWith(Order58Agent $agent): void

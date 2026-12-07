@@ -14,10 +14,10 @@ use App\Auth\Infrastructure\NativePasswordHasher;
 use App\Order58\Contract\Dto\Order58Agent;
 use App\Order58\Contract\Dto\Order58AuthResult;
 use App\Order58\Contract\Dto\Order58ErrorDetails;
+use App\Order58\Contract\Exception\Order58Timeout;
 use App\Order58\Contract\Exception\Order58TransportFailed;
 use App\Tests\Support\Fake\Agent\InMemoryAgentIdentityStore;
 use App\Tests\Support\Fake\Agent\InMemoryAgentLoginActivityRepository;
-use App\Tests\Support\Fake\Agent\InMemoryTrustedAgentDirectory;
 use App\Tests\Support\Fake\Auth\InMemoryAdminUserRepository;
 use App\Tests\Support\Fake\Auth\InMemoryIdentityStore;
 use App\Tests\Support\Fake\Order58\FakeOrder58Client;
@@ -52,7 +52,6 @@ final class SignInServiceTest extends Unit
     private InMemoryIdentityStore $adminSession;
     private InMemoryAgentIdentityStore $order58Session;
     private FakeOrder58Client $order58;
-    private InMemoryTrustedAgentDirectory $order58Accounts;
     private KeyedThrottle $adminThrottle;
     private KeyedThrottle $order58Throttle;
     private NativePasswordHasher $hasher;
@@ -64,7 +63,6 @@ final class SignInServiceTest extends Unit
         $this->adminSession = new InMemoryIdentityStore();
         $this->order58Session = new InMemoryAgentIdentityStore();
         $this->order58 = new FakeOrder58Client();
-        $this->order58Accounts = new InMemoryTrustedAgentDirectory();
         $this->adminThrottle = new KeyedThrottle();
         $this->order58Throttle = new KeyedThrottle();
         $this->hasher = new NativePasswordHasher();
@@ -78,16 +76,11 @@ final class SignInServiceTest extends Unit
                 $this->order58Throttle,
                 new InMemoryAgentLoginActivityRepository(new MutableClock()),
                 new NullLogger(),
-                new FallbackAgentAuthenticator(
-                    new FakeOrder58CredentialValidator(),
-                    // The fallback's own directory: empty, so the fallback never admits anybody here.
-                    new InMemoryTrustedAgentDirectory(),
-                    new MutableClock(),
-                    new NullLogger(),
-                    72,
-                ),
+                // The fallback's validator rejects by default, so it never admits anybody here.
+                new FallbackAgentAuthenticator(new FakeOrder58CredentialValidator(), $this->order58, new NullLogger()),
             ),
-            $this->order58Accounts,
+            // The admin-collision check asks Order58's account search — the same fake, empty by default.
+            $this->order58,
             $this->adminSession,
             $this->order58Session,
         );
@@ -163,6 +156,17 @@ final class SignInServiceTest extends Unit
         assertSame('order-testing', $this->signIn->signIn('ops', 'their password', self::IP)->homeRoute);
     }
 
+    public function testATraineeSignsInToAiOrderTraining(): void
+    {
+        $this->order58->authResult = Order58AuthResult::success($this->order58User('trainee1', 'trainee'));
+
+        $result = $this->signIn->signIn('trainee1', 'their password', self::IP);
+
+        assertSame('agent.ai-training', $result->homeRoute);
+        assertSame('trainee', $this->order58Session->stored?->userType);
+        assertSame([], $this->adminThrottle->failures);
+    }
+
     /** Order58's own allow-list still applies: a merchant is refused exactly as on the agent page. */
     public function testAnOrder58AccountOfAnotherTypeIsRefused(): void
     {
@@ -197,7 +201,7 @@ final class SignInServiceTest extends Unit
     public function testASharedUsernameWithTheAdministratorPasswordIsTheAdministrator(): void
     {
         $this->admins->add('shared', $this->hasher->hash(self::ADMIN_PASSWORD));
-        $this->order58Accounts->willFind(139, 'shared');
+        $this->order58->agents = [$this->order58User('shared', 'agent')];
 
         assertSame('dashboard', $this->signIn->signIn('shared', self::ADMIN_PASSWORD, self::IP)->homeRoute);
         assertSame([], $this->order58->authenticatedUsernames);
@@ -207,7 +211,7 @@ final class SignInServiceTest extends Unit
     public function testASharedUsernameWithTheOrder58PasswordIsTheOrder58User(): void
     {
         $this->admins->add('shared', $this->hasher->hash(self::ADMIN_PASSWORD));
-        $this->order58Accounts->willFind(139, 'shared');
+        $this->order58->agents = [$this->order58User('shared', 'agent')];
         $this->order58->authResult = Order58AuthResult::success($this->order58User('shared', 'agent'));
 
         $result = $this->signIn->signIn('shared', 'the order58 password', self::IP);
@@ -217,10 +221,35 @@ final class SignInServiceTest extends Unit
         assertSame(['shared'], $this->order58->authenticatedUsernames);
     }
 
+    /**
+     * The collision check asks Order58, not the local mirror: an administrator-only name — one Order58 does not
+     * hold as an active, admitted account — never has its mistyped password posted to Order58's sign-in.
+     */
+    public function testAnAdministratorOnlyNameIsNotSentToOrder58EvenIfADisabledAccountSharesIt(): void
+    {
+        $this->admins->add('shared', $this->hasher->hash(self::ADMIN_PASSWORD));
+        $this->order58->agents = [new Order58Agent(139, 'shared', 'shared', null, null, null, null, 'disable', 'agent', 2, null, '', [])];
+
+        $result = $this->signIn->signIn('shared', 'a near miss', self::IP);
+
+        assertFalse($result->isSuccess());
+        assertSame([], $this->order58->authenticatedUsernames);
+    }
+
+    /** If Order58 cannot be asked, an administrator's wrong password is still never posted to it. */
+    public function testAnUnreachableOrder58NeverReceivesAnAdministratorsWrongPassword(): void
+    {
+        $this->admins->add('shared', $this->hasher->hash(self::ADMIN_PASSWORD));
+        $this->order58->searchException = new Order58Timeout(Order58ErrorDetails::of(code: 'network_error', safeMessage: 'down', transient: true));
+
+        assertFalse($this->signIn->signIn('shared', 'a near miss', self::IP)->isSuccess());
+        assertSame([], $this->order58->authenticatedUsernames);
+    }
+
     public function testASharedUsernameWithNeitherPasswordIsInvalid(): void
     {
         $this->admins->add('shared', $this->hasher->hash(self::ADMIN_PASSWORD));
-        $this->order58Accounts->willFind(139, 'shared');
+        $this->order58->agents = [$this->order58User('shared', 'agent')];
 
         $result = $this->signIn->signIn('shared', 'neither', self::IP);
 

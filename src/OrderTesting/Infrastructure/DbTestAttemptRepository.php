@@ -77,6 +77,7 @@ final readonly class DbTestAttemptRepository implements TestAttemptRepositoryInt
         $admin = InitiatorType::Admin->value;
         $operation = InitiatorType::Operation->value;
         $agent = InitiatorType::Agent->value;
+        $trainee = InitiatorType::Trainee->value;
 
         return $query
             ->select(['a.*', 'admin_username' => new Expression('COALESCE(u.username, oa.username)')])
@@ -87,7 +88,7 @@ final readonly class DbTestAttemptRepository implements TestAttemptRepositoryInt
             ->leftJoin(
                 ['oa' => self::OPERATORS],
                 "oa.admin_id = a.initiated_by_id AND a.initiated_by_type IN ('"
-                    . $operation . "', '" . $agent . "')",
+                    . $operation . "', '" . $agent . "', '" . $trainee . "')",
             );
     }
 

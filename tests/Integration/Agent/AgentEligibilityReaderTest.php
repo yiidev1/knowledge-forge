@@ -55,6 +55,20 @@ final class AgentEligibilityReaderTest extends Unit
         assertSame(Order58Role::Agent, $this->reader->currentRoleFor(self::BASE_ID));
     }
 
+    public function testAnActiveTraineeIsEntitledAsATrainee(): void
+    {
+        $this->insert('trainee', 'active');
+
+        assertSame(Order58Role::Trainee, $this->reader->currentRoleFor(self::BASE_ID));
+    }
+
+    public function testADisabledTraineeIsRefused(): void
+    {
+        $this->insert('trainee', 'disable');
+
+        assertNull($this->reader->currentRoleFor(self::BASE_ID));
+    }
+
     /**
      * The revocation cases. Each one is a user who signed in legitimately and whose mirror row then
      * changed — the gate must refuse them on the very next request.
@@ -77,7 +91,7 @@ final class AgentEligibilityReaderTest extends Unit
             'agent disabled' => ['agent', 'disable'],
             // The role change case: still active, but no longer something this login admits.
             'demoted to merchant' => ['merchant', 'active'],
-            'demoted to trainee' => ['trainee', 'active'],
+            'demoted to trainer' => ['trainer', 'active'],
             'promoted to admin' => ['admin', 'active'],
             // Real mixed-case value; a case-insensitive comparison would wrongly admit it.
             'pre-training' => ['PreTraining', 'active'],

@@ -12,6 +12,7 @@ use RuntimeException;
 use Throwable;
 
 use function array_values;
+use function strtoupper;
 use function usort;
 
 /**
@@ -53,6 +54,8 @@ final class InMemoryAgentLoginActivityRepository implements AgentLoginActivityRe
             firstLoginAt: $existing?->firstLoginAt ?? $now,
             lastLoginAt: $now,
             loginCount: ($existing?->loginCount ?? 0) + 1,
+            // Rewritten on every sign-in from the identity's role, like the real column.
+            userType: strtoupper($identity->userType),
         );
 
         $this->writes[] = $identity->adminId;

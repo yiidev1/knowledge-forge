@@ -45,6 +45,13 @@ final class OrderTestingBoundariesTest extends TestCase
         // AI Order Training (Phase 1), added on purpose: its sync jobs record who asked, and its CHECK
         // admits exactly ADMIN and OPERATION — the two realms that may synchronise. No AGENT literal.
         'M261204120000CreateAiTrainingTables',
+        // The TRAINEE realm, admitted on purpose for Order58 trainees on AI Order Training. Like the AGENT
+        // migration it restates the whole list in its CHECK.
+        'M261207120000AllowTraineeInitiator',
+        // Not an attempt table: `agent_login_activity.user_type` labels which kind of Order58 user signed
+        // in (AGENT, OPERATION, TRAINEE). Same spellings, a different column, approved with the trainee
+        // sign-in.
+        'M261207120100AddAgentLoginActivityUserType',
     ];
 
     private function root(): string
@@ -115,7 +122,8 @@ final class OrderTestingBoundariesTest extends TestCase
     /**
      * ADMIN, OPERATION and AGENT — the whole list, and no fourth.
      *
-     * **This case was amended on purpose when the practice surface opened to agents**, and the
+     * **This case was amended on purpose when the practice surface opened to agents**, and again when
+     * Order58 trainees could sign in for AI Order Training (TRAINEE), and the
      * amendment is the point: each realm was added with its own migration widening the CHECK to match,
      * and each had to change this line to land. What the guard still catches is a realm appearing
      * without that deliberate step — the failure mode it was written for, since agents authenticate
@@ -128,9 +136,9 @@ final class OrderTestingBoundariesTest extends TestCase
      * Asserted as an exact list rather than a `contains`, so adding any realm fails until somebody
      * changes this line on purpose.
      */
-    public function testOnlyTheThreeApprovedRealmsExist(): void
+    public function testOnlyTheFourApprovedRealmsExist(): void
     {
-        self::assertSame(['ADMIN', 'OPERATION', 'AGENT'], array_map(
+        self::assertSame(['ADMIN', 'OPERATION', 'AGENT', 'TRAINEE'], array_map(
             static fn(InitiatorType $case): string => $case->value,
             InitiatorType::cases(),
         ));
@@ -156,7 +164,7 @@ final class OrderTestingBoundariesTest extends TestCase
             // The quoted VALUE, not the English word. `AiOperations`, "operation" in a docblock and
             // `integration_sync_runs` are all ordinary prose; what must not exist is a role literal a
             // row could be written with.
-            if (preg_match('/[\'"](OPERATION|AGENT)[\'"]/', $source) !== 1) {
+            if (preg_match('/[\'"](OPERATION|AGENT|TRAINEE)[\'"]/', $source) !== 1) {
                 continue;
             }
 

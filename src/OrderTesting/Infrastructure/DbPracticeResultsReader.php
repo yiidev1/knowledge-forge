@@ -243,6 +243,7 @@ final readonly class DbPracticeResultsReader implements PracticeResultsReaderInt
         $admin = InitiatorType::Admin->value;
         $operation = InitiatorType::Operation->value;
         $agent = InitiatorType::Agent->value;
+        $trainee = InitiatorType::Trainee->value;
 
         $q = (new Query($this->connection))
             ->from(['a' => self::ATTEMPTS])
@@ -254,7 +255,7 @@ final readonly class DbPracticeResultsReader implements PracticeResultsReaderInt
             ->leftJoin(
                 ['oa' => self::OPERATORS],
                 "oa.admin_id = a.initiated_by_id AND a.initiated_by_type IN ('"
-                    . $operation . "', '" . $agent . "')",
+                    . $operation . "', '" . $agent . "', '" . $trainee . "')",
             )
             ->where([
                 'a.store_source_id' => $storeSourceId,

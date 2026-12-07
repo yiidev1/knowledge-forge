@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Agent\Domain\AgentIdentity;
+use App\Agent\Domain\Order58Role;
 use Yiisoft\Html\Html;
 use Yiisoft\Router\UrlGeneratorInterface;
 use Yiisoft\Yii\View\Renderer\Csrf;
@@ -51,6 +52,16 @@ $items = [
     ],
 ];
 
+// A trainee's whole application is AI Order Training, so that is the only entry they see. Presentation
+// only: every other address here is refused to them server-side (RequireAgentMiddleware and the practice
+// gate send them back to AI Order Training), whether or not it is linked.
+$role = $agent !== null ? Order58Role::fromUserType($agent->userType) : null;
+$isTrainee = $role === Order58Role::Trainee;
+
+if ($isTrainee) {
+    $items = array_values(array_filter($items, static fn(array $item): bool => $item['route'] === 'agent.ai-training'));
+}
+
 $navItems = [];
 foreach ($items as $item) {
     try {
@@ -84,10 +95,10 @@ $csrfInput = $agent !== null ? (string) $csrf->hiddenInput() : '';
 <aside class="sidebar">
     <div class="sidebar__brand">
         <span class="sidebar__brand-mark">KF</span>
-        <span>Agent Panel</span>
+        <span><?= $isTrainee ? 'Trainee Panel' : 'Agent Panel' ?></span>
     </div>
 
-    <div class="sidebar__section">Chat</div>
+    <div class="sidebar__section"><?= $isTrainee ? 'Training' : 'Chat' ?></div>
     <nav class="sidebar__nav">
         <?php foreach ($navItems as $navItem): ?>
             <a
@@ -104,7 +115,7 @@ $csrfInput = $agent !== null ? (string) $csrf->hiddenInput() : '';
     <?php if ($agentName !== null && $logoutUrl !== null): ?>
         <div class="sidebar__user">
             <div class="sidebar__user-name"><?= Html::encode($agentName) ?></div>
-            <div class="sidebar__user-role">Agent</div>
+            <div class="sidebar__user-role"><?= $isTrainee ? 'Trainee' : 'Agent' ?></div>
             <form class="sidebar__logout" method="post" action="<?= Html::encode($logoutUrl) ?>">
                 <?= $csrfInput ?>
                 <button type="submit" class="btn btn--secondary btn--sm btn--block">Sign out</button>

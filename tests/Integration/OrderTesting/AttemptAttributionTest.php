@@ -52,6 +52,7 @@ final class AttemptAttributionTest extends Unit
     private string $adminUsername;
     private string $operationUsername;
     private string $agentUsername;
+    private string $traineeUsername;
 
     protected function _before(): void
     {
@@ -62,6 +63,7 @@ final class AttemptAttributionTest extends Unit
         $this->adminUsername = 'kf-attr-admin-' . $suffix;
         $this->operationUsername = 'kf-attr-operation-' . $suffix;
         $this->agentUsername = 'kf-attr-agent-' . $suffix;
+        $this->traineeUsername = 'kf-attr-trainee-' . $suffix;
 
         // The administrator first, because its id is what the other two realms will deliberately reuse.
         $this->sharedId = (new DbAdminUserRepository($this->connection, new SystemClock()))
@@ -73,13 +75,16 @@ final class AttemptAttributionTest extends Unit
         // And an agent. Agents and operation users share one sequence, so this one needs its own
         // number — the realm column is what tells those two apart, not the id.
         $this->mirrorUser($this->sharedId + 1, $this->agentUsername, 'agent');
+
+        // And a trainee, another row of the same Order58 sequence with its own number.
+        $this->mirrorUser($this->sharedId + 2, $this->traineeUsername, 'trainee');
     }
 
     protected function _after(): void
     {
         IntegrationDb::cleanup($this->connection, '{{%order_testing_attempts}}', ['store_source_id' => self::STORE]);
 
-        foreach ([$this->operationUsername, $this->agentUsername] as $username) {
+        foreach ([$this->operationUsername, $this->agentUsername, $this->traineeUsername] as $username) {
             IntegrationDb::cleanup($this->connection, '{{%order58_agents}}', ['username' => $username]);
         }
 
@@ -118,6 +123,18 @@ final class AttemptAttributionTest extends Unit
             $this->agentUsername,
             $this->startAs(InitiatorType::Agent, $this->sharedId + 1, 16900004),
         );
+    }
+
+    /** A trainee's attempt reports the trainee — by name, and as TRAINEE, never as an agent. */
+    public function testATraineeAttemptReportsTheTrainee(): void
+    {
+        self::assertSame(
+            $this->traineeUsername,
+            $this->startAs(InitiatorType::Trainee, $this->sharedId + 2, 16900008),
+        );
+
+        $attempt = $this->attempts->openFor(self::STORE, 16900008, new DateTimeImmutable('now', new DateTimeZone('UTC')));
+        self::assertSame(InitiatorType::Trainee, $attempt?->initiatedByType);
     }
 
     /** All three at once, each on its own order, each reporting itself. */

@@ -325,7 +325,6 @@ return [
         'validateToken' => Environment::string('ORDER58_VALIDATE_API_TOKEN'),
         'validateConnectTimeoutSeconds' => Environment::int('ORDER58_VALIDATE_CONNECT_TIMEOUT_SECONDS'),
         'validateTimeoutSeconds' => Environment::int('ORDER58_VALIDATE_TIMEOUT_SECONDS'),
-        'validateMaxMirrorAgeHours' => Environment::int('ORDER58_VALIDATE_MAX_MIRROR_AGE_HOURS'),
     ],
 
     'app/usage' => [

@@ -11,6 +11,7 @@ use App\OrderTesting\Infrastructure\DbDemoOrderRepository;
 use App\Shared\Domain\Clock\ClockInterface;
 use App\Shared\Infrastructure\Db\DbDateTime;
 use App\Shared\Web\Actor\CurrentActor;
+use App\Training\Application\AttemptOwnership;
 use App\Shared\Web\Actor\PracticeStoreScope;
 use App\Shared\Web\Support\FormData;
 use App\Shared\Web\Support\Redirect;
@@ -429,9 +430,10 @@ final readonly class SessionController
         $id = (string) $this->currentRoute->getArgument('attemptId');
         $attempt = $id === '' ? null : $this->attempts->find($id);
 
+        // Own = the same person. For agents and trainees that is the same Order58 account in either role
+        // (see AttemptOwnership); the attempt's stored type is left as it was.
         if ($attempt === null
-            || $attempt->actorType !== $this->testActor->initiatorType()->value
-            || $attempt->actorId !== $this->testActor->initiatorId()
+            || !AttemptOwnership::owns($this->testActor->initiatorType(), $this->testActor->initiatorId(), $attempt->actorType, $attempt->actorId)
             || ($this->surface()->agentScope && !$this->scope->admitsStore($attempt->accountId))
             || ($mustBeOpen && !$attempt->isOpen())) {
             return null;

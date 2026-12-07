@@ -20,9 +20,9 @@ use Throwable;
  * Authenticates an Order58 agent, entirely server-side.
  *
  * The password is posted to Order58 `POST /authenticate` and is never stored, hashed locally, or logged.
- * Two roles are admitted — `agent` and `operation` — and each must also be `status === 'active'`. The
- * allowlist lives in {@see Order58Role::fromUserType()} and is matched **case-sensitively**, so
- * merchant, trainee, trainer, PreTraining, admin and employee accounts are refused with the same generic
+ * Three roles are admitted — `agent`, `operation` and `trainee` — and each must also be `status === 'active'`.
+ * The allowlist lives in {@see Order58Role::fromUserType()} and is matched **case-sensitively**, so
+ * merchant, trainer, PreTraining, admin and employee accounts are refused with the same generic
  * result as a wrong password, as is any type the provider adds later. On success only the safe identity
  * is placed in the session; what that identity may then *do* is decided by the middleware, not here.
  *
@@ -77,8 +77,8 @@ final readonly class AgentLoginService
             // The primary identified the user, so authorization is settled here and is final. A refusal at
             // this point is about who they are, not about what they typed, and the fallback must not see it.
             //
-            // `Order58Role::fromUserType()` is an allowlist matched case-sensitively: `agent` and
-            // `operation` are admitted, every other type the provider sends — `merchant`, `trainee`,
+            // `Order58Role::fromUserType()` is an allowlist matched case-sensitively: `agent`,
+            // `operation` and `trainee` are admitted, every other type the provider sends — `merchant`,
             // `trainer`, `PreTraining`, `admin`, `employee`, and anything added later — returns null and
             // is refused by default.
             if (

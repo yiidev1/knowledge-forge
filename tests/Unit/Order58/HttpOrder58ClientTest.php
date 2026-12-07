@@ -211,6 +211,42 @@ final class HttpOrder58ClientTest extends Unit
         assertStringNotContainsString('HunterTwo-Secret-99', $this->logger->everything());
     }
 
+    /** The fallback's identity lookup: Order58's own account search, by the entered login, one big page. */
+    public function testSearchAgentsAsksOrder58ByLoginAndParsesTheAccounts(): void
+    {
+        $this->http->queueResponse(200, '{"success":true,"data":[{"admin_id":193,"username":"test_agent_3","first_name":"T","last_name":"A","email_address":null,"contact_number":null,"role":"1","status":"active","user_type":"trainee","account_id":21,"_sync_hash":"h"}],"pagination":{"page":1,"per_page":500,"total":1,"total_pages":1}}');
+
+        $page = $this->client()->searchAgents('test_agent_3', 500);
+
+        $request = $this->http->lastRequest();
+        assertSame('GET', $request?->getMethod());
+        $target = (string) $request?->getUri();
+        assertTrue(str_contains($target, '/agents?search=test_agent_3') && str_contains($target, 'per_page=500'), $target);
+        assertSame(193, $page->items[0]->adminId);
+        assertSame('trainee', $page->items[0]->userType);
+        assertSame('active', $page->items[0]->status);
+        assertSame(1, $page->pagination->totalPages);
+    }
+
+    /** The account read back by id, with its current status and type; a 404 is an exception carrying 404. */
+    public function testGetAgentReadsOneAccountAndA404IsAnException(): void
+    {
+        $this->http->queueResponse(200, '{"success":true,"data":{"admin_id":191,"username":"test_agent_1","first_name":null,"last_name":null,"email_address":null,"contact_number":null,"role":"1","status":"disable","user_type":"trainee","account_id":21,"_sync_hash":"h"}}');
+
+        $agent = $this->client()->getAgent(191);
+
+        assertTrue(str_ends_with((string) $this->http->lastRequest()?->getUri(), '/agents/191'));
+        assertSame('disable', $agent->status);
+
+        $this->http->queueResponse(404, '{"success":false,"error":{"code":"NOT_FOUND","message":"No agent exists with that admin id."}}');
+        try {
+            $this->client()->getAgent(999);
+            self::fail('a 404 must not read as an account');
+        } catch (\App\Order58\Contract\Exception\Order58Exception $e) {
+            assertSame(404, $e->details()->httpStatus);
+        }
+    }
+
     public function testStoreScopedKnowledgeQueryCarriesStoreId(): void
     {
         $this->http->queueResponse(200, '{"success":true,"data":[],"pagination":{"page":1,"per_page":100,"total":0,"total_pages":1}}');

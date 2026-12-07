@@ -253,6 +253,19 @@ final class OrderVerificationTest extends Unit
         );
     }
 
+    /** A trainee is refused exactly as an agent is: verification is never theirs. */
+    public function testATraineeIsRefusedToo(): void
+    {
+        $this->expectException(ValidationException::class);
+        $this->service->apply(
+            self::STORE,
+            self::ORDER_A,
+            VerificationAction::Verified,
+            $this->actor(InitiatorType::Trainee, 99),
+            0,
+        );
+    }
+
     // ---------------------------------------------------------------- concurrency
 
     public function testRepeatingADecisionIsNotAnError(): void

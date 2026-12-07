@@ -17,6 +17,7 @@ interface AgentLoginActivityRepositoryInterface
      * Notes one successful sign-in for this agent, creating the row on first sight and updating it after.
      *
      * `first_login_at` is written once and never again; `last_login_at` moves and `login_count` increments.
+     * `user_type` (`AGENT`, `OPERATION` or `TRAINEE`) is rewritten on every sign-in from the identity's role.
      * Must be safe when the same agent signs in twice concurrently — the implementation resolves that in a
      * single statement rather than a read-modify-write.
      *

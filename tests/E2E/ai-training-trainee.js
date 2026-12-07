@@ -1,0 +1,278 @@
+/*
+ * Order58 sign-in, roles and AI Order Training access — trainees especially — in real Chrome, through the real
+ * /login form, against a local stand-in for the Order58 sign-in APIs. Test database only; no OpenAI call
+ * (the voice endpoint is exercised only up to its own validation) and no request to the real Order58.
+ *
+ * Covers: active / disabled / inactive agents, trainees and operation users on BOTH sign-in paths; a wrong
+ * password; sign-in following Order58 when the local order58_agents table disagrees or has no row (the table is
+ * never read at sign-in); the fallback refusing a disabled account the local table calls active, an ambiguous
+ * username, an account Order58 does not know, and staying shut when Order58 cannot be asked; the original
+ * Practice Orders / Order Testing gates still revoking on their local-table checks; the trainee sidebar, landing
+ * page and every refused address; the whole training workflow with TRAINEE attribution; own-results-only; the
+ * trainee → agent transition keeping access to (and the TRAINEE label of) earlier attempts; login tracking;
+ * logout; and the administrator, agent and operation areas unchanged.
+ *
+ *   KF_FIXTURES=/tmp/kf-trainee.json KF_MOCK_USERS=/tmp/kf-trainee-users.json KF_DEMO_DIR=/tmp/kf-trainee-demo
+ *   DB_NAME=knowledge_forge_test php tests/E2E/seed-ai-training-trainee.php > "$KF_FIXTURES"
+ *   KF_MOCK_USERS=$KF_MOCK_USERS php -S 127.0.0.1:8099 tests/E2E/mock-order58-auth.php &
+ *   DB_NAME=knowledge_forge_test ORDER_TESTING_DEMO_ORDERS_DIR=$KF_DEMO_DIR \
+ *     ORDER58_API_BASE_URL=http://127.0.0.1:8099 ORDER58_API_TOKEN=e2e-dummy-token ORDER58_API_MAX_RETRIES=0 \
+ *     ORDER58_VALIDATE_API_URL=http://127.0.0.1:8099/validate ORDER58_VALIDATE_API_TOKEN=e2e-dummy-token \
+ *     php -S 127.0.0.1:8080 -t public public/index.php &
+ *   (cd tests/E2E && KF_FIXTURES=... KF_MOCK_USERS=... KF_DEMO_DIR=... node ai-training-trainee.js)
+ *   DB_NAME=knowledge_forge_test php tests/E2E/seed-ai-training-trainee.php --cleanup
+ *
+ * The env overrides point Knowledge Forge at the stand-in with a dummy token for that process only; the
+ * stand-in refuses any other token, so a real credential can never be sent and pass.
+ */
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const puppeteer = require('puppeteer-core');
+
+const BASE = process.env.KF_BASE || 'http://127.0.0.1:8080';
+const fx = JSON.parse(fs.readFileSync(process.env.KF_FIXTURES, 'utf8'));
+const USERS_FILE = process.env.KF_MOCK_USERS;
+const DEMO_DIR = process.env.KF_DEMO_DIR;
+const DB = process.env.KF_TEST_DB || 'knowledge_forge_test';
+const PW = fx.mock.password;
+const U = fx.mock.users;
+const S = fx.store;
+const O = fx.order;
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const sql = (q) => execFileSync('mysql', [DB, '-N', '-e', q]).toString().trim();
+const id = (u) => U[u].admin_id;
+const activity = (u) => { const r = sql('SELECT user_type, login_count, first_login_at, last_login_at FROM agent_login_activity WHERE agent_admin_id=' + id(u)); return r === '' ? null : (([t, c, f, l]) => ({ type: t, count: +c, first: f, last: l }))(r.split('\t')); };
+const writeMockUsers = () => fs.writeFileSync(USERS_FILE, JSON.stringify(fx.mock));
+let failures = 0;
+const check = (name, ok, detail) => { console.log((ok ? '  PASS  ' : '  FAIL  ') + name + (detail === undefined ? '' : '   [' + detail + ']')); if (!ok) failures++; };
+const pathOf = (p) => new URL(p.url()).pathname;
+
+async function signIn(browser, username, password = PW) {
+    const ctx = await browser.createBrowserContext();
+    const p = await ctx.newPage();
+    p.on('dialog', (d) => d.accept());
+    await p.goto(BASE + '/login', { waitUntil: 'networkidle0' });
+    await p.type('input[name="username"]', username);
+    await p.type('input[name="password"]', password);
+    await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle0' }), p.click('form button[type="submit"]')]);
+    return { ctx, p };
+}
+async function go(p, url) { const r = await p.goto(BASE + url, { waitUntil: 'networkidle0' }); return { path: pathOf(p), status: r ? r.status() : 0 }; }
+const text = (p) => p.evaluate(() => document.body.innerText);
+const sidebar = (p) => p.evaluate(() => ({
+    items: [...document.querySelectorAll('.sidebar__nav .sidebar__link span:last-child')].map((e) => e.textContent.trim()).join('|'),
+    brand: (document.querySelector('.sidebar__brand span:last-child') || {}).textContent,
+    role: (document.querySelector('.sidebar__user-role') || {}).textContent,
+    name: (document.querySelector('.sidebar__user-name') || {}).textContent,
+}));
+const postFrom = (p, url, fields) => p.evaluate(async (url, fields) => {
+    const f = document.querySelector('input[name="_csrf"]');
+    const r = await fetch(url, { method: 'POST', body: new URLSearchParams(Object.assign({ _csrf: f ? f.value : '' }, fields || {})), credentials: 'same-origin' });
+    return { status: r.status, path: new URL(r.url).pathname };
+}, url, fields);
+const startTraining = async (p) => {
+    await go(p, '/agent/ai-training?store=' + S);
+    await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle0' }), p.click('form[action$="/' + O + '/train"] button')]);
+    return (pathOf(p).match(/session\/([0-9a-f]{32})$/) || [])[1];
+};
+const HOME = { agent: '/agent', trainee: '/agent/ai-training', operation: '/order-testing' };
+
+(async () => {
+    writeMockUsers();
+    const browser = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', headless: 'new', args: ['--no-sandbox', '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1'] });
+
+    console.log('1. Sign-in matrix — both Order58 paths, every role and status:');
+    for (const [u, info] of Object.entries(U)) {
+        if (!/^__kf_e2e_tr_(fb_)?(agent|trainee|operation)(_disabled|_inactive)?__$/.test(u)) continue;
+        const { ctx, p } = await signIn(browser, u);
+        const label = u.replace(/__kf_e2e_tr_|__/g, '') + ' (' + info.path + ')';
+        if (info.status === 'active') {
+            const a = activity(u);
+            check(label + ' signs in to their own area, login recorded as ' + info.user_type.toUpperCase(), pathOf(p) === HOME[info.user_type] && a && a.type === info.user_type.toUpperCase() && a.count === 1, pathOf(p) + ' ' + JSON.stringify(a));
+        } else {
+            const msg = (await text(p)).includes('Invalid username or password.');
+            const r = await go(p, HOME[info.user_type]);
+            check(label + ' is refused: no session, no login record', msg && r.path === '/login' && activity(u) === null, r.path);
+        }
+        await ctx.close();
+    }
+    {
+        const { ctx, p } = await signIn(browser, '__kf_e2e_tr_agent__', 'wrong-password');
+        check('a wrong password is refused and not recorded', pathOf(p) === '/login' && activity('__kf_e2e_tr_agent__').count === 1);
+        await ctx.close();
+    }
+
+    console.log('2. Order58 decides — the local order58_agents table never overrides it, and is not needed:');
+    {
+        let s = await signIn(browser, '__kf_e2e_tr_mirror_conflict_role__');
+        let sb = await sidebar(s.p);
+        check('Order58 says active trainee, local table says disabled agent → signs in as a Trainee', pathOf(s.p) === '/agent/ai-training' && sb.role === 'Trainee' && sb.items === 'AI Order Training' && sb.brand === 'Trainee Panel', pathOf(s.p) + ' ' + JSON.stringify(sb));
+        await go(s.p, '/agent/ai-training?store=' + S);
+        check('…and AI Order Training works for them — the gate does not read the local table', !!(await s.p.$('form[action$="/' + O + '/train"]')));
+        check('…recorded as TRAINEE', (activity('__kf_e2e_tr_mirror_conflict_role__') || {}).type === 'TRAINEE');
+        await s.ctx.close();
+        s = await signIn(browser, '__kf_e2e_tr_mirror_conflict_status__');
+        sb = await sidebar(s.p);
+        check('Order58 says active agent, local table says disabled → signs in as an Agent; Store Chat and Rule Chat work', pathOf(s.p) === '/agent' && sb.role === 'Agent' && (await go(s.p, '/agent/rule-chat')).path === '/agent/rule-chat', pathOf(s.p));
+        check('…the original Practice Orders gate keeps its own local-table check (unchanged)', (await go(s.p, '/agent/practice-orders')).path === '/login');
+        await s.ctx.close();
+        s = await signIn(browser, '__kf_e2e_tr_not_in_mirror__');
+        check('a trainee with no local-table row signs in (primary) and can start training', pathOf(s.p) === '/agent/ai-training' && !!(await startTraining(s.p)) && (activity('__kf_e2e_tr_not_in_mirror__') || {}).type === 'TRAINEE');
+        await s.ctx.close();
+        s = await signIn(browser, '__kf_e2e_tr_fb_not_in_mirror__');
+        check('an agent with no local-table row signs in through the fallback (identity from Order58)', pathOf(s.p) === '/agent' && (activity('__kf_e2e_tr_fb_not_in_mirror__') || {}).type === 'AGENT', pathOf(s.p));
+        await s.ctx.close();
+        for (const [u, label] of [
+            ['__kf_e2e_tr_fb_mirror_says_active__', 'fallback: Order58 says disabled, local table says active'],
+            ['__kf_e2e_tr_fb_ambiguous__', 'fallback: two Order58 accounts share the name, one disabled'],
+            ['__kf_e2e_tr_fb_unknown__', 'fallback: the validate API accepts the password, Order58 has no such account'],
+        ]) {
+            s = await signIn(browser, u);
+            check(label + ' → refused, no session, nothing recorded', pathOf(s.p) === '/login' && (await text(s.p)).includes('Invalid username or password.') && (!U[u] || activity(u) === null) && (await go(s.p, '/agent')).path === '/login');
+            await s.ctx.close();
+        }
+        s = await signIn(browser, '__kf_e2e_tr_fb_identity_down__');
+        check('fallback: Order58 cannot be asked who the account is → "temporarily unavailable", no session, nothing recorded', pathOf(s.p) === '/login' && /temporarily unavailable/i.test(await text(s.p)) && activity('__kf_e2e_tr_fb_identity_down__') === null);
+        await s.ctx.close();
+    }
+
+    console.log('3. The trainee area — sidebar, refused pages and refused writes:');
+    const trainee = await signIn(browser, '__kf_e2e_tr_trainee__');
+    let p = trainee.p;
+    let sb = await sidebar(p);
+    check('trainee sidebar: only AI Order Training, Trainee Panel, their name, role Trainee', sb.items === 'AI Order Training' && sb.brand === 'Trainee Panel' && sb.role === 'Trainee' && sb.name === 'E2E Trainee', JSON.stringify(sb));
+    const refused = ['/', '/knowledge-bases', '/admin/order58/stores', '/admin/order58/store-chat', '/admin/rule-chat', '/admin/order58/rules/readiness', '/admin/reports/chat',
+        '/admin/openai-usage', '/admin/order58/agents', '/admin/order58/call-recordings', '/admin/order58/recent-calls', '/audio-to-text', '/order-testing', '/order-testing/store/' + S,
+        '/practice-orders', '/admin/topics', '/ai-training', '/agent', '/agent/rule-chat', '/agent/rule-chat/rules', '/agent/practice-orders', '/agent/practice-orders/store/' + S];
+    const leaks = [];
+    for (const u of refused) { const r = await go(p, u); if (r.path !== '/agent/ai-training') leaks.push(u + '→' + r.path); }
+    check(refused.length + ' restricted pages all refused', leaks.length === 0, leaks.join(', ') || 'none reachable');
+    const jobs = sql('SELECT COUNT(*) FROM ai_training_sync_jobs');
+    const writes = [['/ai-training/sync', { dates: '2026-12-01' }], ['/order-testing/sync-demo-orders', {}], ['/admin/order58/sync', {}], ['/admin/openai-usage/sync', {}],
+        ['/agent/rule-chat', { question: 'x' }], ['/order-testing/settings/default-provider', { provider: 'whisper' }]];
+    const wleaks = [];
+    for (const [u, f] of writes) { const x = await postFrom(p, u, f); if (x.path !== '/agent/ai-training') wleaks.push(u + '→' + x.path); }
+    check(writes.length + ' restricted POSTs refused, nothing executed', wleaks.length === 0 && sql('SELECT COUNT(*) FROM ai_training_sync_jobs') === jobs && sql('SELECT COUNT(*) FROM conversations WHERE agent_admin_id=' + id('__kf_e2e_tr_trainee__')) === '0', wleaks.join(', '));
+    check('a store outside the practice scope is a 404', (await go(p, '/agent/ai-training/order/original/987655900/1')).status === 404);
+
+    console.log('4. AI Order Training as a trainee — the whole workflow, recorded as TRAINEE:');
+    const agent = await signIn(browser, '__kf_e2e_tr_agent__');
+    const agentAttempt = await startTraining(agent.p);
+    check('(an agent starts one too, recorded as AGENT)', sql("SELECT actor_type FROM ai_training_attempts WHERE public_id='" + agentAttempt + "'") === 'AGENT');
+    const mine = await startTraining(p);
+    check('trainee starts a session, recorded as TRAINEE with their name', !!mine && sql("SELECT CONCAT(actor_type,'|',actor_id,'|',actor_name) FROM ai_training_attempts WHERE public_id='" + mine + "'") === 'TRAINEE|' + id('__kf_e2e_tr_trainee__') + '|E2E Trainee');
+    const policy = ((await p.goto(p.url(), { waitUntil: 'networkidle0' })).headers()['permissions-policy']) || '';
+    check('the session page allows the microphone', policy.includes('microphone=(self)'));
+    const urls = await p.evaluate(() => JSON.parse(document.querySelector('[data-urls]').getAttribute('data-urls')));
+    const call = (u, body, type) => p.evaluate(async (u, body, type) => {
+        const f = document.querySelector('input[name="_csrf"]');
+        const init = { method: 'POST', headers: { 'X-CSRF-Token': f.value, Accept: 'application/json' } };
+        if (type) { init.body = body; init.headers['Content-Type'] = type; } else { init.body = new FormData(); Object.entries(body).forEach(([k, v]) => init.body.append(k, v)); }
+        const r = await fetch(u, init);
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+    }, u, body, type);
+    const tool = await call(urls.tool, { name: 'next_order_item' });
+    check('the AI customer\'s item tool answers (local, not OpenAI)', tool.status === 200 && !!(tool.body.output || {}).item, JSON.stringify(tool.body.output || {}).slice(0, 80));
+    const connect = await call(urls.connect, 'not-an-offer', 'application/sdp');
+    check('the voice endpoint is reached and stops at its own validation (no paid call)', connect.status === 422, connect.status);
+    const tab = new Promise((res) => browser.once('targetcreated', (t) => res(t)));
+    await p.click('[data-session-practice]');
+    const t = await Promise.race([tab, wait(6000)]);
+    if (t) { const tp = await t.page(); if (tp) await tp.close(); }
+    await wait(1200);
+    check('the Practice Order is recorded as TRAINEE', sql('SELECT COUNT(*) FROM order_testing_attempts WHERE store_source_id=' + S + " AND initiated_by_type='TRAINEE' AND initiated_by_id=" + id('__kf_e2e_tr_trainee__')) === '1');
+    const demo = Object.assign({}, fx.demoTemplate, { id: fx.demoId, is_test: 1, created_at: Math.floor(Date.now() / 1000), updated_at: Math.floor(Date.now() / 1000) });
+    demo.items = fx.demoTemplate.items.slice(0, -1).map((i) => Object.assign({}, i, { order_id: fx.demoId }));
+    fs.mkdirSync(DEMO_DIR, { recursive: true });
+    fs.writeFileSync(path.join(DEMO_DIR, O + '-' + fx.demoId + '.json'), JSON.stringify(demo));
+    const done = p.waitForNavigation({ waitUntil: 'networkidle0', timeout: 25000 }).then(() => true, () => false);
+    await p.click('[data-session-finish]');
+    check('Finish scores it and opens the result', (await done) && /\/agent\/ai-training\/attempt\/[0-9a-f]{32}\/result$/.test(pathOf(p)) && /\d+%/.test(await p.$eval('.aot-score__value', (e) => e.textContent).catch(() => '')), pathOf(p));
+    await go(p, '/agent/ai-training/order/original/' + S + '/' + O + '/results');
+    const links = await p.evaluate(() => [...document.querySelectorAll('a[href*="/attempt/"]')].map((a) => a.getAttribute('href')).join(' '));
+    check('their results list shows their attempt and not the agent\'s', links.includes(mine) && !links.includes(agentAttempt));
+    check('another user\'s result and session are 404', (await go(p, '/agent/ai-training/attempt/' + agentAttempt + '/result')).status === 404 && (await go(p, '/agent/ai-training/session/' + agentAttempt)).status === 404);
+    check('and the agent cannot open the trainee\'s attempt either', (await go(agent.p, '/agent/ai-training/attempt/' + mine + '/result')).status === 404);
+    await go(p, '/agent/ai-training');
+    await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle0' }), p.click('.sidebar__logout button')]);
+    check('sign-out lands on the login page and the session is gone', pathOf(p) === '/login' && (await go(p, '/agent/ai-training')).path === '/login');
+    await trainee.ctx.close();
+    {
+        const before = activity('__kf_e2e_tr_trainee__');
+        await wait(1100);
+        const again = await signIn(browser, '__kf_e2e_tr_trainee__');
+        const a = activity('__kf_e2e_tr_trainee__');
+        check('another sign-in updates the same login row (count +1, first kept, last moved)', a.count === before.count + 1 && a.first === before.first && a.last > before.last && a.type === 'TRAINEE' && +sql('SELECT COUNT(*) FROM agent_login_activity WHERE agent_admin_id=' + id('__kf_e2e_tr_trainee__')) === 1, JSON.stringify(before) + ' → ' + JSON.stringify(a));
+        await again.ctx.close();
+    }
+
+    console.log('5. Disabled in the local table after sign-in — only the original gates react:');
+    {
+        let s = await signIn(browser, '__kf_e2e_tr_revoked_agent__');
+        sql("UPDATE order58_agents SET status='disable' WHERE admin_id=" + id('__kf_e2e_tr_revoked_agent__'));
+        check('agent: Store Chat keeps the Order58-authenticated session (original behaviour)', (await go(s.p, '/agent')).path === '/agent');
+        check('agent: the original Practice Orders gate still revokes on its local-table check', (await go(s.p, '/agent/practice-orders')).path === '/login' && (await go(s.p, '/agent')).path === '/login');
+        await s.ctx.close();
+        s = await signIn(browser, '__kf_e2e_tr_revoked_trainee__');
+        await startTraining(s.p);
+        sql("UPDATE order58_agents SET status='disable' WHERE admin_id=" + id('__kf_e2e_tr_revoked_trainee__'));
+        check('trainee: AI Order Training follows the Order58 session, not the local table (revocation waits for the session to end — documented)', (await go(s.p, '/agent/ai-training')).path === '/agent/ai-training');
+        await s.ctx.close();
+        s = await signIn(browser, '__kf_e2e_tr_revoked_operation__');
+        sql("UPDATE order58_agents SET status='disable' WHERE admin_id=" + id('__kf_e2e_tr_revoked_operation__'));
+        const imports = sql('SELECT COUNT(*) FROM order_testing_demo_orders');
+        const x = await postFrom(s.p, '/order-testing/sync-demo-orders', {});
+        check('operation: the original Order Testing gate still revokes — the POST executes nothing, the next page asks for sign-in', x.path === '/login' && sql('SELECT COUNT(*) FROM order_testing_demo_orders') === imports && (await go(s.p, '/order-testing')).path === '/login', x.path);
+        await s.ctx.close();
+    }
+
+    console.log('6. Trainee → agent on the same Order58 account:');
+    {
+        let s = await signIn(browser, '__kf_e2e_tr_promoted__');
+        const traineeEra = await startTraining(s.p);
+        fx.mock.users.__kf_e2e_tr_promoted__.user_type = 'agent';
+        writeMockUsers();
+        await go(s.p, '/agent/ai-training');
+        check('the open session keeps the role Order58 gave at sign-in until it ends (documented)', (await sidebar(s.p)).role === 'Trainee');
+        await Promise.all([s.p.waitForNavigation({ waitUntil: 'networkidle0' }), s.p.click('.sidebar__logout button')]);
+        await s.ctx.close();
+        s = await signIn(browser, '__kf_e2e_tr_promoted__');
+        sb = await sidebar(s.p);
+        check('signing in again, Order58 now says agent: the agent sidebar', pathOf(s.p) === '/agent' && sb.role === 'Agent' && sb.items.split('|').length === 5, pathOf(s.p) + ' ' + sb.items);
+        await go(s.p, '/agent/ai-training/order/original/' + S + '/' + O + '/results');
+        const theirs = await s.p.evaluate(() => [...document.querySelectorAll('a[href*="/attempt/"]')].map((a) => a.getAttribute('href')).join(' '));
+        check('their trainee-era attempt is still listed as theirs', theirs.includes(traineeEra));
+        check('…and still opens', (await go(s.p, '/agent/ai-training/attempt/' + traineeEra + '/result')).status === 200 && (await go(s.p, '/agent/ai-training/session/' + traineeEra)).status === 200);
+        check('…and is still recorded as TRAINEE', sql("SELECT actor_type FROM ai_training_attempts WHERE public_id='" + traineeEra + "'") === 'TRAINEE');
+        check('another agent still cannot open it', (await go(agent.p, '/agent/ai-training/attempt/' + traineeEra + '/result')).status === 404);
+        check('the promoted login is recorded as AGENT on the same row', (activity('__kf_e2e_tr_promoted__') || {}).type === 'AGENT' && activity('__kf_e2e_tr_promoted__').count === 2);
+        await s.ctx.close();
+    }
+
+    console.log('7. Administrator, agent and operation areas — unchanged:');
+    sb = await sidebar(await (async () => { await go(agent.p, '/agent'); return agent.p; })());
+    check('agent: Store Chat with the full 5-entry Agent sidebar', pathOf(agent.p) === '/agent' && sb.items === 'Store Chat|Rule Chat|Rule list|Practice Orders|AI Order Training' && sb.role === 'Agent' && sb.brand === 'Agent Panel', sb.items);
+    check('agent: Practice Orders and the Rule list still open; Manage Orders still refused', (await go(agent.p, '/agent/practice-orders')).path === '/agent/practice-orders' && (await go(agent.p, '/agent/rule-chat/rules')).path === '/agent/rule-chat/rules' && (await go(agent.p, '/order-testing')).path === '/agent');
+    await agent.ctx.close();
+    {
+        const op = await signIn(browser, '__kf_e2e_tr_operation__');
+        check('operation: Manage Orders and staff AI Order Training open; the agent area is refused', (await go(op.p, '/order-testing')).status === 200 && (await go(op.p, '/ai-training')).path === '/ai-training' && (await go(op.p, '/agent')).path === '/order-testing' && (await go(op.p, '/agent/ai-training')).path === '/order-testing');
+        await op.ctx.close();
+        const admin = await signIn(browser, fx.admin, fx.adminPassword);
+        check('administrator lands on the dashboard', pathOf(admin.p) === '/');
+        await go(admin.p, '/ai-training/order/original/' + S + '/' + O + '/results');
+        const rows = await admin.p.evaluate(() => [...document.querySelectorAll('table tbody tr')].map((tr) => [...tr.querySelectorAll('td')].map((td) => td.innerText.trim())));
+        check('staff results label each person by their realm: Trainee and Agent', rows.some((c) => c[1] === 'E2E Trainee' && c[2] === 'Trainee') && rows.some((c) => c[1] === 'E2E Agent' && c[2] === 'Agent'), JSON.stringify(rows.map((c) => c.slice(1, 3))));
+        await go(admin.p, '/order-testing/store/' + S + '/order/' + O + '/demo-orders/all');
+        check('staff demo orders name the practitioner "Trainee <username>"', (await text(admin.p)).includes('Trainee __kf_e2e_tr_trainee__'));
+        await Promise.all([admin.p.waitForNavigation({ waitUntil: 'networkidle0' }), admin.p.click('.sidebar__logout button')]);
+        check('administrator sign-out still works', pathOf(admin.p) === '/login');
+        await admin.ctx.close();
+    }
+
+    await browser.close();
+    console.log(failures ? failures + ' FAILURE(S)' : 'ALL PASS');
+    process.exit(failures ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(2); });

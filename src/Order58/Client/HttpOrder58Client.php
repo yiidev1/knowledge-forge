@@ -6,6 +6,7 @@ namespace App\Order58\Client;
 
 use App\Ai\OpenAi\Client\SleeperInterface;
 use App\Order58\Contract\Dto\Order58Account;
+use App\Order58\Contract\Dto\Order58Agent;
 use App\Order58\Contract\Dto\Order58AuthResult;
 use App\Order58\Contract\Dto\Order58Health;
 use App\Order58\Contract\Dto\Order58KnowledgeRecord;
@@ -85,6 +86,20 @@ final readonly class HttpOrder58Client implements Order58ClientInterface
         $request = $this->request('GET', '/agents?' . http_build_query(['page' => $page, 'per_page' => $perPage]));
 
         return $this->parser->parseAgentsPage($this->send($request, 'agents.list'));
+    }
+
+    public function searchAgents(string $term, int $perPage): Order58Page
+    {
+        $request = $this->request('GET', '/agents?' . http_build_query(['search' => $term, 'page' => 1, 'per_page' => $perPage]));
+
+        return $this->parser->parseAgentsPage($this->send($request, 'agents.search'));
+    }
+
+    public function getAgent(int $adminId): Order58Agent
+    {
+        $request = $this->request('GET', '/agents/' . rawurlencode((string) $adminId));
+
+        return $this->parser->parseAgent($this->send($request, 'agents.get'));
     }
 
     public function listKnowledge(?int $storeId, int $page, int $perPage): Order58Page

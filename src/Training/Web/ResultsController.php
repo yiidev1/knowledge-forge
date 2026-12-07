@@ -7,6 +7,7 @@ namespace App\Training\Web;
 use App\OrderTesting\Domain\TestActorInterface;
 use App\OrderTesting\Infrastructure\DbDemoOrderRepository;
 use App\Shared\Web\Actor\PracticeStoreScope;
+use App\Training\Application\AttemptOwnership;
 use App\Training\Application\Session\TrainingScorer;
 use App\Training\Domain\OrderSource;
 use App\Training\Domain\TrainingAttempt;
@@ -24,7 +25,8 @@ use function str_starts_with;
 /**
  * Training results: every attempt on one order, and one attempt's receipt comparison.
  *
- * Administrators and operation users see every attempt; an agent sees only their own — enforced in the
+ * Administrators and operation users see every attempt; an agent or trainee sees only their own (the same
+ * Order58 account, in either role — see AttemptOwnership) — enforced in the
  * query and again on the single-attempt page, never by hiding links. The expected receipt is shown only
  * for a COMPLETED attempt, so an attempt in progress cannot be used to read the answer.
  */
@@ -59,7 +61,7 @@ final readonly class ResultsController
             $source->value,
             $accountId,
             $orderId,
-            $mine ? $this->testActor->initiatorType()->value : null,
+            $mine ? AttemptOwnership::typesFor($this->testActor->initiatorType()) : null,
             $mine ? $this->testActor->initiatorId() : null,
         );
 
@@ -106,7 +108,7 @@ final readonly class ResultsController
         }
 
         if ($this->surface()->agentScope) {
-            $own = $attempt->actorType === $this->testActor->initiatorType()->value && $attempt->actorId === $this->testActor->initiatorId();
+            $own = AttemptOwnership::owns($this->testActor->initiatorType(), $this->testActor->initiatorId(), $attempt->actorType, $attempt->actorId);
 
             return $own && $this->scope->admitsStore($attempt->accountId) ? $attempt : null;
         }

@@ -9,8 +9,9 @@ namespace App\Agent\Domain;
  *
  * ## Why this exists rather than `$userType === 'operation'` scattered about
  *
- * Two realms authenticate through `/agent/login` — agents, who get the agent area, and operation users,
- * who get Order Testing and nothing else. Both arrive as an {@see AgentIdentity} carrying a `user_type`
+ * Three realms authenticate through `/agent/login` — agents, who get the agent area, operation users,
+ * who get Order Testing and nothing else, and trainees, who get AI Order Training and nothing else. All
+ * arrive as an {@see AgentIdentity} carrying a `user_type`
  * string straight from Order58. Comparing that string at each call site is how one page ends up admitting
  * a role another page refuses; the answer lives here instead, once.
  *
@@ -30,20 +31,23 @@ enum Order58Role: string
 {
     case Agent = 'agent';
     case Operation = 'operation';
+    /** Order58 trainees: AI Order Training and nothing else. */
+    case Trainee = 'trainee';
 
     /**
      * The role for an Order58 `user_type`, or null when that type may not sign in at all.
      *
-     * Every type absent from this match is refused: `merchant`, `trainee`, `trainer`, `PreTraining`,
-     * `admin`, `employee` and anything the provider adds later. A new type is therefore rejected by
-     * default and has to be admitted deliberately, which is the safe direction for a list that grows
-     * outside this codebase.
+     * Every type absent from this match is refused: `merchant`, `trainer`, `PreTraining`, `admin`,
+     * `employee` and anything the provider adds later. A new type is therefore rejected by default and
+     * has to be admitted deliberately, which is the safe direction for a list that grows outside this
+     * codebase.
      */
     public static function fromUserType(string $userType): ?self
     {
         return match ($userType) {
             self::Agent->value => self::Agent,
             self::Operation->value => self::Operation,
+            self::Trainee->value => self::Trainee,
             default => null,
         };
     }
@@ -66,6 +70,17 @@ enum Order58Role: string
         return $this === self::Agent;
     }
 
+    /**
+     * May this role use the agent mount of AI Order Training (`/agent/ai-training/…`)?
+     *
+     * Agents, as before, and trainees, for whom it is the whole application. Operation users train
+     * through the staff mount behind the Order Testing gate instead.
+     */
+    public function canAccessAiTraining(): bool
+    {
+        return $this === self::Agent || $this === self::Trainee;
+    }
+
     /** Where this role belongs immediately after signing in. A route name, not a URL. */
     public function homeRoute(): string
     {
@@ -74,6 +89,7 @@ enum Order58Role: string
             // The literal name rather than the route constant: that constant lives inside the audio
             // module, which nothing outside it may name.
             self::Operation => 'order-testing',
+            self::Trainee => 'agent.ai-training',
         };
     }
 
@@ -82,6 +98,7 @@ enum Order58Role: string
         return match ($this) {
             self::Agent => 'Agent',
             self::Operation => 'Operation',
+            self::Trainee => 'Trainee',
         };
     }
 }

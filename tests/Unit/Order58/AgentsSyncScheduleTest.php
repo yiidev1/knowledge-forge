@@ -24,9 +24,9 @@ use function PHPUnit\Framework\assertSame;
 /**
  * The daily agents schedule — the 01:00 New York slot that keeps `order58_agents` fresh.
  *
- * This one carries more weight than the other two schedules: the fallback agent login refuses a mirror row
- * last synced more than `ORDER58_VALIDATE_MAX_MIRROR_AGE_HOURS` (72h) ago, so a missing agents cadence turns
- * into refused logins rather than merely stale reporting data. Before this schedule existed the mirror was
+ * This one carries more weight than the other two schedules: the Order Testing and agent Practice Orders
+ * gates re-read the mirror on every request, so a missing agents cadence leaves Order58 revocations unenforced
+ * there rather than merely stale reporting data. Before this schedule existed the mirror was
  * refreshed only when an admin pressed a button, and it had gone ten days without a run.
  *
  * The mechanism itself is the existing {@see DailySyncScheduler}; what is asserted here is that agents is

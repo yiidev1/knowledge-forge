@@ -17,10 +17,10 @@ use Yiisoft\Yii\Console\ExitCode;
  * `integration_sync_runs(type=agents)` per NY calendar day (idempotent, failure-safe, catch-up-aware) and
  * returns; the worker performs the actual paginated API sync into the `order58_agents` mirror.
  *
- * It runs FIRST, ahead of Knowledge (02:00) and Rules (03:00), because the agent mirror is what the fallback
- * agent login resolves an entered username against: that path refuses a row last synced more than
- * `ORDER58_VALIDATE_MAX_MIRROR_AGE_HOURS` ago, so a missing cadence here would turn into refused logins
- * rather than into merely stale reporting data. A separate schedule from the other two, with its own run
+ * It runs FIRST, ahead of Knowledge (02:00) and Rules (03:00), because the agent mirror is what the Order
+ * Testing and agent Practice Orders gates re-read on every request: a missing cadence here leaves revocations
+ * and role changes made in Order58 unenforced there. (Signing in no longer reads the mirror — both sign-in
+ * paths take identity, status and type from Order58 itself.) A separate schedule from the other two, with its own run
  * record and freshness — an agents failure never affects knowledge or rules, and vice versa.
  *
  * Run it from cron under `CRON_TZ=America/New_York` at `0 1 * * *`, or hourly: the scheduler only acts once

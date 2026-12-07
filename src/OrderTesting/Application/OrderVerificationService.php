@@ -69,7 +69,7 @@ final readonly class OrderVerificationService
 
         $type = $actor->initiatorType();
 
-        if ($type === InitiatorType::Agent) {
+        if ($type === InitiatorType::Agent || $type === InitiatorType::Trainee) {
             throw ValidationException::forField(
                 'actor',
                 'Verification is for administrators and operation users. Nothing was changed.',

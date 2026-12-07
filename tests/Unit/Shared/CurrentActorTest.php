@@ -93,6 +93,66 @@ final class CurrentActorTest extends TestCase
     }
 
     /**
+     * A trainee is its own realm: recorded as TRAINEE with their Order58 id, never as an agent or an
+     * administrator, and no other realm's id is left set.
+     */
+    public function testATraineeIsReadAsATrainee(): void
+    {
+        $holder = new CurrentActor();
+        $holder->setAgent(472, 'Agent');
+        $holder->setTrainee(472, 'Trainee User');
+
+        self::assertTrue($holder->isTrainee());
+        self::assertFalse($holder->isAgent());
+        self::assertFalse($holder->isAdmin());
+        self::assertSame(472, $holder->traineeId());
+        self::assertNull($holder->agentId());
+        self::assertNull($holder->adminId());
+        self::assertNull($holder->operationId());
+
+        $testing = new CurrentActorTestActor($holder);
+        self::assertSame(InitiatorType::Trainee, $testing->initiatorType());
+        self::assertSame(472, $testing->initiatorId());
+        self::assertSame('Trainee User', $testing->displayName());
+    }
+
+    /** Every other realm clears the trainee id it replaces. */
+    public function testSwitchingAwayFromATraineeClearsTheTraineeId(): void
+    {
+        $holder = new CurrentActor();
+
+        foreach (['setAdmin', 'setOperation', 'setAgent'] as $setter) {
+            $holder->setTrainee(472, 'Trainee User');
+            $holder->{$setter}(9, 'Somebody');
+
+            self::assertFalse($holder->isTrainee(), $setter);
+            self::assertNull($holder->traineeId(), $setter);
+        }
+    }
+
+    /** No adapter falls back to "administrator" for a trainee: the audio side refuses outright. */
+    public function testATraineeIsNeverAnAudioActor(): void
+    {
+        $holder = new CurrentActor();
+        $holder->setTrainee(472, 'Trainee User');
+
+        $this->expectException(LogicException::class);
+        (new CurrentActorAudioActor($holder))->actorType();
+    }
+
+    /** An agent is still recorded exactly as before. */
+    public function testAnAgentIsStillReadAsAnAgent(): void
+    {
+        $holder = new CurrentActor();
+        $holder->setAgent(472, 'Agent');
+
+        $testing = new CurrentActorTestActor($holder);
+        self::assertSame(InitiatorType::Agent, $testing->initiatorType());
+        self::assertSame(472, $testing->initiatorId());
+        self::assertNull($holder->traineeId());
+    }
+
+    /**
      * Reading an actor that no gate established is a wiring mistake, not a state to tolerate.
      *
      * It means a route was registered outside the middleware that resolves the actor — returning a

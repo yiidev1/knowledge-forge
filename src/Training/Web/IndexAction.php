@@ -7,6 +7,7 @@ namespace App\Training\Web;
 use App\Order58\Web\CaseOrders\CaseOrderSyncControl;
 use App\Shared\Application\Time\AppTimeZone;
 use App\Shared\Domain\Clock\ClockInterface;
+use App\Training\Application\AttemptOwnership;
 use App\Training\Application\PracticeReadiness;
 use App\Training\Application\SyncSettings;
 use App\Training\Domain\SyncJobRepositoryInterface;
@@ -74,7 +75,7 @@ readonly class IndexAction
         // One query for the whole page; an agent counts only their own attempts.
         $attemptCounts = $this->attempts->countsFor(
             $keys,
-            $surface->agentScope ? $this->testActor->initiatorType()->value : null,
+            $surface->agentScope ? AttemptOwnership::typesFor($this->testActor->initiatorType()) : null,
             $surface->agentScope ? $this->testActor->initiatorId() : null,
         );
 

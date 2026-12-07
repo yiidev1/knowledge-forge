@@ -11,6 +11,8 @@ use function file_get_contents;
 use function preg_match_all;
 use function sort;
 use function strpos;
+use function substr;
+use function substr_count;
 
 /**
  * Where AI Order Training's addresses are mounted, read from the route file.
@@ -87,18 +89,36 @@ final class AiTrainingRouteTableTest extends TestCase
         }
     }
 
-    public function testAgentAddressesSitBehindThePracticeGate(): void
+    /**
+     * The agent mount sits in its own group behind RequireAiTrainingAccessMiddleware — the gate that admits
+     * agents and trainees and nobody else — and every one of its addresses is inside that group.
+     */
+    public function testAgentAddressesSitBehindTheAiTrainingGate(): void
     {
         $source = self::source();
-        $start = strpos($source, '->middleware(RequirePracticeOrdersMiddleware::class)');
+        $start = strpos($source, '->middleware(RequireAiTrainingAccessMiddleware::class)');
 
         self::assertNotFalse($start);
+        self::assertSame(1, substr_count($source, '->middleware(RequireAiTrainingAccessMiddleware::class)'));
+
+        // The group ends where the next one begins.
+        $end = strpos($source, 'Group::create()', $start);
+        self::assertNotFalse($end);
 
         foreach (self::AGENT as $name) {
             $at = strpos($source, "->name('" . $name . "')");
             self::assertNotFalse($at, $name);
-            self::assertGreaterThan($start, $at, $name . ' is mounted outside the agent practice group');
+            self::assertGreaterThan($start, $at, $name . ' is mounted before the AI training gate');
+            self::assertLessThan($end, $at, $name . ' is mounted outside the AI training group');
         }
+
+        // And nothing else is: the group holds exactly the agent AI training addresses.
+        preg_match_all("/->name\\('([^']+)'\\)/", substr($source, $start, $end - $start), $matches);
+        $inGroup = $matches[1];
+        sort($inGroup);
+        $expected = self::AGENT;
+        sort($expected);
+        self::assertSame($expected, $inGroup);
     }
 
     /** The administrator-only Case Order addresses are still where they were, ahead of the shared gate. */

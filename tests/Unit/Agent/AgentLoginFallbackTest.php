@@ -7,18 +7,17 @@ namespace App\Tests\Unit\Agent;
 use App\Agent\Application\AgentLoginService;
 use App\Agent\Application\FallbackAgentAuthenticator;
 use App\Agent\Domain\AgentIdentity;
-use App\Agent\Domain\TrustedAgentLookupResult;
 use App\Order58\Contract\Dto\Order58Agent;
 use App\Order58\Contract\Dto\Order58AuthResult;
 use App\Order58\Contract\Dto\Order58ErrorDetails;
 use App\Order58\Contract\Dto\Order58ValidationOutcome;
 use App\Order58\Contract\Exception\Order58AuthenticationFailed;
 use App\Order58\Contract\Exception\Order58InvalidResponse;
+use App\Order58\Contract\Exception\Order58RequestFailed;
 use App\Order58\Contract\Exception\Order58Timeout;
 use App\Order58\Contract\Exception\Order58TransportFailed;
 use App\Tests\Support\Fake\Agent\InMemoryAgentIdentityStore;
 use App\Tests\Support\Fake\Agent\InMemoryAgentLoginActivityRepository;
-use App\Tests\Support\Fake\Agent\InMemoryTrustedAgentDirectory;
 use App\Tests\Support\Fake\Auth\InMemoryLoginThrottle;
 use App\Tests\Support\Fake\Order58\FakeOrder58Client;
 use App\Tests\Support\Fake\Order58\FakeOrder58CredentialValidator;
@@ -26,6 +25,10 @@ use App\Tests\Support\MutableClock;
 use Codeception\Test\Unit;
 use Psr\Log\NullLogger;
 
+use function array_combine;
+use function array_keys;
+use function array_map;
+use function array_values;
 use function PHPUnit\Framework\assertArrayNotHasKey;
 use function PHPUnit\Framework\assertFalse;
 use function PHPUnit\Framework\assertNotNull;
@@ -40,8 +43,10 @@ use function PHPUnit\Framework\assertTrue;
  *
  * 1. **The fallback is unreachable except from an explicit credential rejection.** A non-agent, an inactive
  *    account and every transport fault must never be given a second chance to answer differently.
- * 2. **A valid password is not an identity.** The validate API confirms credentials for admins and merchants
- *    too; only a single fresh `user_type=agent`/`status=active` row may be admitted.
+ * 2. **A valid password is not an identity — and Order58 alone says whose it is.** The validate API confirms
+ *    credentials for admins and merchants too. The account is resolved by Order58's own account search (one
+ *    exact username, of any status) and read back by id; only an `active` agent, operation user or trainee
+ *    is admitted. The local `order58_agents` mirror plays no part.
  * 3. **A failure to ask is not a wrong password.** An outage must cost the sender nothing on the throttle,
  *    or a broken integration would lock legitimate agents out of their own accounts.
  */
@@ -51,7 +56,6 @@ final class AgentLoginFallbackTest extends Unit
 
     private FakeOrder58Client $client;
     private FakeOrder58CredentialValidator $validator;
-    private InMemoryTrustedAgentDirectory $trustedAgents;
     private InMemoryAgentIdentityStore $identityStore;
     private InMemoryLoginThrottle $throttle;
     private InMemoryAgentLoginActivityRepository $activity;
@@ -62,7 +66,6 @@ final class AgentLoginFallbackTest extends Unit
     {
         $this->client = new FakeOrder58Client();
         $this->validator = new FakeOrder58CredentialValidator();
-        $this->trustedAgents = new InMemoryTrustedAgentDirectory();
         $this->identityStore = new InMemoryAgentIdentityStore();
         $this->throttle = new InMemoryLoginThrottle();
         $this->clock = new MutableClock();
@@ -74,13 +77,7 @@ final class AgentLoginFallbackTest extends Unit
             $this->throttle,
             $this->activity,
             new NullLogger(),
-            new FallbackAgentAuthenticator(
-                $this->validator,
-                $this->trustedAgents,
-                $this->clock,
-                new NullLogger(),
-                72,
-            ),
+            new FallbackAgentAuthenticator($this->validator, $this->client, new NullLogger()),
         );
     }
 
@@ -94,7 +91,7 @@ final class AgentLoginFallbackTest extends Unit
 
         assertTrue($result->success);
         assertSame(0, $this->validator->calls(), 'a working primary login must not touch the fallback');
-        assertSame([], $this->trustedAgents->lookups);
+        assertSame([], $this->client->searches);
         assertSame(self::AGENT_ID, $result->agent?->adminId);
         assertSame(1, $this->activity->count());
     }
@@ -103,7 +100,7 @@ final class AgentLoginFallbackTest extends Unit
     {
         // The primary identified them. That decision is final — a second opinion could only weaken it.
         $this->client->authResult = Order58AuthResult::success($this->agent(userType: 'merchant'));
-        $this->trustedAgents->willFind();
+        $this->order58Knows($this->agent());
 
         $result = $this->service->login('boss', 'secret', 'key');
 
@@ -116,7 +113,7 @@ final class AgentLoginFallbackTest extends Unit
     public function testInactiveAgentIsRejectedWithoutConsultingTheFallback(): void
     {
         $this->client->authResult = Order58AuthResult::success($this->agent(status: 'disable'));
-        $this->trustedAgents->willFind();
+        $this->order58Knows($this->agent());
 
         $result = $this->service->login('agent', 'secret', 'key');
 
@@ -165,15 +162,17 @@ final class AgentLoginFallbackTest extends Unit
     {
         $this->primaryRejects();
         $this->validator->outcome = Order58ValidationOutcome::Valid;
-        $identity = $this->trustedAgents->willFind(self::AGENT_ID, 'agent');
+        $this->order58Knows($this->agent());
 
         $result = $this->service->login('agent', 'secret', 'key');
 
         assertTrue($result->success);
-        assertSame($identity, $result->agent);
-        assertSame($identity, $this->identityStore->stored, 'the ordinary session identity, not a new shape');
+        assertSame(self::AGENT_ID, $result->agent?->adminId);
+        assertSame('agent', $result->agent?->userType);
+        assertSame($result->agent, $this->identityStore->stored, 'the ordinary session identity, not a new shape');
         assertSame(['agent'], $this->validator->logins);
-        assertSame(['agent'], $this->trustedAgents->lookups, 'resolution keys on the entered username');
+        assertSame(['agent'], $this->client->searches, 'Order58\'s account search on the entered username');
+        assertSame([self::AGENT_ID], $this->client->lookups, 'then Order58\'s own record, by id');
         assertSame(1, $this->throttle->clearCalls);
         assertSame(0, $this->throttle->failureCalls);
     }
@@ -182,7 +181,7 @@ final class AgentLoginFallbackTest extends Unit
     {
         $this->primaryRejects();
         $this->validator->outcome = Order58ValidationOutcome::Valid;
-        $this->trustedAgents->willFind(self::AGENT_ID, 'agent');
+        $this->order58Knows($this->agent());
 
         $this->service->login('agent', 'secret', 'key');
 
@@ -196,7 +195,7 @@ final class AgentLoginFallbackTest extends Unit
     {
         $this->primaryRejects();
         $this->validator->outcome = Order58ValidationOutcome::Valid;
-        $this->trustedAgents->willFind();
+        $this->order58Knows($this->agent());
         $this->activity->failWith = InMemoryAgentLoginActivityRepository::unavailable();
 
         $result = $this->service->login('agent', 'secret', 'key');
@@ -210,7 +209,7 @@ final class AgentLoginFallbackTest extends Unit
     {
         $this->primaryRejects();
         $this->validator->outcome = Order58ValidationOutcome::Valid;
-        $this->trustedAgents->willFind();
+        $this->order58Knows($this->agent());
 
         $this->service->login('agent', 'SuperSecret', 'key');
 
@@ -225,51 +224,123 @@ final class AgentLoginFallbackTest extends Unit
         assertArrayNotHasKey('message', $data);
     }
 
-    public function testTheFreshnessWindowComesFromTheConfiguredAge(): void
+    /** The role is Order58's: a trainee is admitted as a trainee, from Order58's record. */
+    public function testTheRoleComesFromOrder58sRecord(): void
     {
         $this->primaryRejects();
         $this->validator->outcome = Order58ValidationOutcome::Valid;
-        $this->trustedAgents->willFind();
+        $this->order58Knows($this->agent(userType: 'trainee'));
 
-        $this->service->login('agent', 'secret', 'key');
+        $result = $this->service->login('agent', 'secret', 'key');
 
-        assertSame(
-            $this->clock->now()->modify('-72 hours')->format('Y-m-d H:i:s'),
-            $this->trustedAgents->lastNotSyncedBefore?->format('Y-m-d H:i:s'),
-        );
+        assertTrue($result->success);
+        assertSame('trainee', $result->agent?->userType);
+        assertSame('TRAINEE', $this->activity->findByAgent(self::AGENT_ID)?->userType);
+    }
+
+    /** The typed name is matched as Order58 matches it: exactly, ignoring case — never a mere substring. */
+    public function testAContainsMatchIsNotAnIdentity(): void
+    {
+        $this->primaryRejects();
+        $this->validator->outcome = Order58ValidationOutcome::Valid;
+        $this->order58Knows($this->account(201, 'agent_two', 'agent', 'active'));
+
+        $result = $this->service->login('agent', 'secret', 'key');
+
+        assertFalse($result->success);
+        assertSame([], $this->client->lookups, 'no exact match, so nothing is read by id');
     }
 
     // ---------------------------------------------------------------- a valid password is not an identity
 
     /**
-     * The judy case, from real mirror data: valid credentials belonging to a `user_type = 'admin'` account.
-     * The validate API confirms her password; the agent realm must still refuse her.
+     * The validate API accepted the password, but Order58 does not vouch for an admitted, active account of that
+     * name — so nobody signs in. Each is a verdict (one throttle failure, the generic message), not an outage.
      *
-     * @dataProvider unresolvableIdentities
+     * @dataProvider order58Refusals
      */
-    public function testValidCredentialsWithNoResolvableAgentAreRejected(TrustedAgentLookupResult $lookup): void
+    public function testValidCredentialsOrder58DoesNotVouchForAreRejected(string $case): void
     {
         $this->primaryRejects();
         $this->validator->outcome = Order58ValidationOutcome::Valid;
-        $this->trustedAgents->willReturn($lookup);
+
+        match ($case) {
+            'unknown to Order58' => null,
+            'an admin account (the judy case)' => $this->order58Knows($this->account(139, 'judy', 'admin', 'active')),
+            'a merchant' => $this->order58Knows($this->account(139, 'judy', 'merchant', 'active')),
+            'a disabled agent' => $this->order58Knows($this->account(139, 'judy', 'agent', 'disable')),
+            'an inactive trainee' => $this->order58Knows($this->account(139, 'judy', 'trainee', 'inactive')),
+            'a disabled operation user' => $this->order58Knows($this->account(139, 'judy', 'operation', 'disable')),
+            'two accounts share the name, one disabled' => $this->order58Knows(
+                $this->account(139, 'judy', 'agent', 'active'),
+                $this->account(140, 'Judy', 'agent', 'disable'),
+            ),
+            'more matches than one page can prove unique' => (function (): void {
+                $this->order58Knows($this->account(139, 'judy', 'agent', 'active'));
+                $this->client->searchTotalPages = 2;
+            })(),
+            'the record by id names somebody else' => (function (): void {
+                $this->order58Knows($this->account(139, 'judy', 'agent', 'active'));
+                $this->client->getAgentOverride[139] = $this->account(139, 'mallory', 'agent', 'active');
+            })(),
+            'gone between the two calls (404)' => (function (): void {
+                $this->order58Knows($this->account(139, 'judy', 'agent', 'active'));
+                $this->client->getAgentException = new Order58RequestFailed(Order58ErrorDetails::of('request_rejected', 'not found', 404));
+            })(),
+        };
 
         $result = $this->service->login('judy', 'correct-password', 'key');
 
         assertFalse($result->success);
-        assertFalse($result->unavailable, 'a resolvable-identity failure is a credential verdict, not an outage');
+        assertFalse($result->unavailable, 'Order58 answered — this is a verdict, not an outage');
         assertNull($this->identityStore->stored);
         assertNull($result->message);
         assertSame(1, $this->throttle->failureCalls);
         assertSame(0, $this->activity->count());
     }
 
-    public function unresolvableIdentities(): array
+    /** @return array<string, array{0: string}> */
+    public function order58Refusals(): array
     {
-        return [
-            'no active agent (admin, merchant, unsynced)' => [TrustedAgentLookupResult::notFound()],
-            'two agents share the username' => [TrustedAgentLookupResult::ambiguous()],
-            'mirror row too old to trust' => [TrustedAgentLookupResult::stale()],
-        ];
+        $cases = ['unknown to Order58', 'an admin account (the judy case)', 'a merchant', 'a disabled agent', 'an inactive trainee',
+            'a disabled operation user', 'two accounts share the name, one disabled', 'more matches than one page can prove unique',
+            'the record by id names somebody else', 'gone between the two calls (404)'];
+
+        return array_combine($cases, array_map(static fn(string $c): array => [$c], $cases));
+    }
+
+    /**
+     * Order58 could not be asked who the account is: nobody signs in, and — because no verdict was obtained —
+     * nothing is charged to the throttle.
+     *
+     * @dataProvider order58LookupOutages
+     */
+    public function testAnOrder58LookupOutageAdmitsNobodyAndCostsNothing(string $which): void
+    {
+        $this->primaryRejects();
+        $this->validator->outcome = Order58ValidationOutcome::Valid;
+        $this->order58Knows($this->agent());
+        $down = new Order58Timeout(Order58ErrorDetails::of('network_error', 'down', null, true));
+
+        if ($which === 'search') {
+            $this->client->searchException = $down;
+        } else {
+            $this->client->getAgentException = $down;
+        }
+
+        $result = $this->service->login('agent', 'secret', 'key');
+
+        assertFalse($result->success);
+        assertTrue($result->unavailable);
+        assertNull($this->identityStore->stored);
+        assertSame(0, $this->throttle->failureCalls);
+        assertSame(0, $this->activity->count());
+    }
+
+    /** @return array<string, array{0: string}> */
+    public function order58LookupOutages(): array
+    {
+        return ['account search unreachable' => ['search'], 'account record unreachable' => ['record']];
     }
 
     // ---------------------------------------------------------------- rejection vs outage
@@ -286,7 +357,7 @@ final class AgentLoginFallbackTest extends Unit
         assertNull($result->message, 'a wrong password never surfaces provider wording');
         assertNull($this->identityStore->stored);
         assertSame(1, $this->throttle->failureCalls, 'exactly one failure per submitted password');
-        assertSame([], $this->trustedAgents->lookups, 'a rejected password is never looked up locally');
+        assertSame([], $this->client->searches, 'a rejected password is never looked up at all');
     }
 
     /** @dataProvider fallbackInfrastructureFailures */
@@ -302,7 +373,7 @@ final class AgentLoginFallbackTest extends Unit
         assertTrue($result->unavailable);
         assertNull($this->identityStore->stored);
         assertSame(0, $this->throttle->failureCalls, 'we never got a verdict, so nothing may be charged');
-        assertSame([], $this->trustedAgents->lookups, 'no identity lookup without a valid credential');
+        assertSame([], $this->client->searches, 'no identity lookup without a valid credential');
     }
 
     public function fallbackInfrastructureFailures(): array
@@ -359,7 +430,7 @@ final class AgentLoginFallbackTest extends Unit
         $this->primaryRejects();
         $this->validator->outcome = Order58ValidationOutcome::Valid;
         $this->validator->safeMessage = 'SUCCESS';
-        $this->trustedAgents->willFind();
+        $this->order58Knows($this->agent());
 
         $result = $this->service->login('agent', 'secret', 'key');
 
@@ -372,6 +443,17 @@ final class AgentLoginFallbackTest extends Unit
     private function primaryRejects(): void
     {
         $this->client->authResult = Order58AuthResult::invalid();
+    }
+
+    /** The accounts Order58's account endpoints know about. */
+    private function order58Knows(Order58Agent ...$accounts): void
+    {
+        $this->client->agents = array_values($accounts);
+    }
+
+    private function account(int $id, string $username, string $userType, string $status): Order58Agent
+    {
+        return new Order58Agent($id, $username, 'E2E', 'Person', null, null, null, $status, $userType, 21, null, 'h', []);
     }
 
     private function agent(string $userType = 'agent', string $status = 'active'): Order58Agent
@@ -398,7 +480,7 @@ final class AgentLoginFallbackTest extends Unit
     {
         $this->primaryRejects();
         $this->validator->outcome = Order58ValidationOutcome::Valid;
-        $this->trustedAgents->willFind();
+        $this->order58Knows($this->agent());
 
         $result = $this->service->login('agent', 'secret', 'key');
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Order58\Contract;
 
 use App\Order58\Contract\Dto\Order58Account;
+use App\Order58\Contract\Dto\Order58Agent;
 use App\Order58\Contract\Dto\Order58AuthResult;
 use App\Order58\Contract\Dto\Order58Health;
 use App\Order58\Contract\Dto\Order58KnowledgeRecord;
@@ -87,4 +88,23 @@ interface Order58ClientInterface
      *                          wrong username/password, which returns an unauthenticated result).
      */
     public function authenticate(string $username, #[SensitiveParameter] string $password): Order58AuthResult;
+
+    /**
+     * Order58 accounts whose username, name or email CONTAINS the term (`GET /agents?search=`), every status
+     * and type — the provider's own answer to "who has this login", used where no password is involved.
+     * One page of up to `$perPage` rows; the page's pagination says whether there were more.
+     *
+     * @return Order58Page<Order58Agent>
+     *
+     * @throws Order58Exception on a transport failure, a rejected Bearer token or a malformed response
+     */
+    public function searchAgents(string $term, int $perPage): Order58Page;
+
+    /**
+     * One Order58 account by its `admin_id` (`GET /agents/{admin_id}`), with its current status and type.
+     *
+     * @throws Order58Exception on any failure, including 404 for an id Order58 does not know (its details
+     *                          carry the HTTP status)
+     */
+    public function getAgent(int $adminId): Order58Agent;
 }

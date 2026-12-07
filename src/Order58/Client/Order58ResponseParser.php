@@ -90,6 +90,16 @@ final readonly class Order58ResponseParser
     }
 
     /**
+     * One agent record (`GET /agents/{admin_id}`).
+     *
+     * @param array<array-key, mixed> $body
+     */
+    public function parseAgent(array $body): Order58Agent
+    {
+        return $this->agent($this->dataObject($body));
+    }
+
+    /**
      * @param array<array-key, mixed> $body
      *
      * @return Order58Page<Order58KnowledgeRecord>

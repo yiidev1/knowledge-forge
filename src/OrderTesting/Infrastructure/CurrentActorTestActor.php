@@ -17,10 +17,11 @@ use LogicException;
  * operation session — is not, and does not need to be. This file is the whole of what Order Testing
  * knows about who is signed in.
  *
- * Three realms reach it now — administrator, operation user and, on the practice surface only, an
- * Order58 agent. Which of them is acting is read from the holder's realm rather than inferred from
- * which id happens to be set, so a realm added without a branch here fails loudly instead of being
- * attributed to an administrator.
+ * Four realms reach it now — administrator, operation user, an Order58 agent on the practice surface,
+ * and an Order58 trainee on AI Order Training. Which of them is acting is read from the holder's realm
+ * rather than inferred from which id happens to be set, and every realm has its own branch: there is no
+ * default, so a realm added without a branch here fails loudly instead of being attributed to an
+ * administrator (or to anybody else).
  *
  * The vocabularies differ by table and both are pre-existing: `order_testing_attempts` spells its
  * realms in UPPER case, the audio tables in lower. The translation happens here rather than anywhere a
@@ -32,12 +33,14 @@ final readonly class CurrentActorTestActor implements TestActorInterface
 
     public function initiatorType(): InitiatorType
     {
-        // A match on the realm, not a chain of ternaries: a third realm added to the holder without a
-        // branch here would otherwise be silently recorded as an administrator.
+        // One branch per realm and no catch-all: a realm added to the holder without a branch here must
+        // fail, never be silently recorded as an administrator.
         return match ($this->actor->realm()) {
+            CurrentActor::REALM_ADMIN => InitiatorType::Admin,
             CurrentActor::REALM_OPERATION => InitiatorType::Operation,
             CurrentActor::REALM_AGENT => InitiatorType::Agent,
-            default => InitiatorType::Admin,
+            CurrentActor::REALM_TRAINEE => InitiatorType::Trainee,
+            default => throw self::unknownRealm($this->actor->realm()),
         };
     }
 
@@ -45,9 +48,11 @@ final readonly class CurrentActorTestActor implements TestActorInterface
     {
         // Whichever id the realm populated. Never two, never another realm's — see CurrentActor.
         $id = match ($this->actor->realm()) {
+            CurrentActor::REALM_ADMIN => $this->actor->adminId(),
             CurrentActor::REALM_OPERATION => $this->actor->operationId(),
             CurrentActor::REALM_AGENT => $this->actor->agentId(),
-            default => $this->actor->adminId(),
+            CurrentActor::REALM_TRAINEE => $this->actor->traineeId(),
+            default => throw self::unknownRealm($this->actor->realm()),
         };
 
         if ($id === null) {
@@ -62,5 +67,10 @@ final readonly class CurrentActorTestActor implements TestActorInterface
     public function displayName(): string
     {
         return $this->actor->displayName();
+    }
+
+    private static function unknownRealm(string $realm): LogicException
+    {
+        return new LogicException('No Order Testing realm is defined for the actor realm "' . $realm . '".');
     }
 }

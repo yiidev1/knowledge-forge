@@ -155,7 +155,11 @@ final readonly class DbTrainingAttemptRepository
      *
      * @return list<TrainingAttempt>
      */
-    public function forOrder(string $source, int $accountId, int $sourceOrderId, ?string $actorType = null, ?int $actorId = null): array
+    /**
+     * @param string|list<string>|null $actorType one recorded type, or several that belong to one person
+     *                                            (agent and trainee — see AttemptOwnership)
+     */
+    public function forOrder(string $source, int $accountId, int $sourceOrderId, string|array|null $actorType = null, ?int $actorId = null): array
     {
         $query = (new Query($this->connection))
             ->from(self::TABLE)
@@ -181,11 +185,12 @@ final readonly class DbTrainingAttemptRepository
     /**
      * Attempt counts for a page of orders in ONE query — never one per row.
      *
-     * @param list<array{0: string, 1: int, 2: int}> $orders source, account, order
+     * @param list<array{0: string, 1: int, 2: int}> $orders    source, account, order
+     * @param string|list<string>|null           $actorType one recorded type, or several that belong to one person
      *
      * @return array<string, int> "source|account|order" => attempts
      */
-    public function countsFor(array $orders, ?string $actorType = null, ?int $actorId = null): array
+    public function countsFor(array $orders, string|array|null $actorType = null, ?int $actorId = null): array
     {
         if ($orders === []) {
             return [];

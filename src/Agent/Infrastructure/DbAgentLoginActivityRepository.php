@@ -7,6 +7,7 @@ namespace App\Agent\Infrastructure;
 use App\Agent\Domain\AgentIdentity;
 use App\Agent\Domain\AgentLoginActivity;
 use App\Agent\Domain\AgentLoginActivityRepositoryInterface;
+use App\Agent\Domain\Order58Role;
 use App\Shared\Domain\Clock\ClockInterface;
 use App\Shared\Infrastructure\Db\DbDateTime;
 use Yiisoft\Db\Connection\ConnectionInterface;
@@ -39,21 +40,26 @@ final readonly class DbAgentLoginActivityRepository implements AgentLoginActivit
         // `first_login_at` is deliberately absent from the UPDATE list — it is written once, on the very
         // first sign-in, and every later login leaves it alone. The name fields ARE refreshed, so a renamed
         // agent reads correctly without joining the Order58 mirror.
+        //
+        // `user_type` is refreshed on every sign-in too, so a user whose role changed in Order58 is
+        // re-labelled by their next successful sign-in.
         $this->connection->createCommand(
             'INSERT INTO ' . self::TABLE
-            . ' ([[agent_admin_id]], [[username]], [[display_name]],'
+            . ' ([[agent_admin_id]], [[username]], [[display_name]], [[user_type]],'
             . ' [[first_login_at]], [[last_login_at]], [[login_count]], [[created_at]], [[updated_at]])'
-            . ' VALUES (:adminId, :username, :displayName, :now, :now, 1, :now, :now)'
+            . ' VALUES (:adminId, :username, :displayName, :userType, :now, :now, 1, :now, :now)'
             . ' ON DUPLICATE KEY UPDATE'
             . ' [[last_login_at]] = VALUES([[last_login_at]]),'
             . ' [[login_count]] = [[login_count]] + 1,'
             . ' [[username]] = VALUES([[username]]),'
             . ' [[display_name]] = VALUES([[display_name]]),'
+            . ' [[user_type]] = VALUES([[user_type]]),'
             . ' [[updated_at]] = VALUES([[updated_at]])',
             [
                 ':adminId' => $identity->adminId,
                 ':username' => $identity->username,
                 ':displayName' => $identity->displayName,
+                ':userType' => self::userType($identity),
                 ':now' => $now,
             ],
         )->execute();
@@ -86,6 +92,23 @@ final readonly class DbAgentLoginActivityRepository implements AgentLoginActivit
     }
 
     /**
+     * The stored label for the signed-in role: `AGENT`, `OPERATION` or `TRAINEE`.
+     *
+     * One explicit branch per role and no catch-all, so a role admitted later cannot be written under
+     * another role's label; it fails instead, and the login service logs that without blocking sign-in.
+     * Null only for a type that is not an admitted role at all, which the sign-in itself never lets through.
+     */
+    private static function userType(AgentIdentity $identity): ?string
+    {
+        return match (Order58Role::fromUserType($identity->userType)) {
+            Order58Role::Agent => 'AGENT',
+            Order58Role::Operation => 'OPERATION',
+            Order58Role::Trainee => 'TRAINEE',
+            null => null,
+        };
+    }
+
+    /**
      * @param array<array-key, mixed> $row
      */
     private function hydrate(array $row): AgentLoginActivity
@@ -97,6 +120,7 @@ final readonly class DbAgentLoginActivityRepository implements AgentLoginActivit
             firstLoginAt: DbDateTime::parse((string) $row['first_login_at']),
             lastLoginAt: DbDateTime::parse((string) $row['last_login_at']),
             loginCount: (int) $row['login_count'],
+            userType: isset($row['user_type']) ? (string) $row['user_type'] : null,
         );
     }
 

@@ -7,14 +7,11 @@ namespace App\Agent\Domain;
 /**
  * What an already-signed-in Order58 user is entitled to **right now**.
  *
- * ## Why this is not {@see TrustedAgentDirectoryInterface}
+ * ## Not used for signing in
  *
- * That one answers a question about *authentication*: "the weaker API says this password is right — who,
- * if anyone, does this username belong to?" It is keyed on the typed username, rejects ambiguity, and
- * refuses a mirror older than the configured window, because a password verdict without an identity is
- * worth nothing.
- *
- * This answers a question about *authorization*: "the person in this session was already identified —
+ * Signing in is decided by Order58 alone — the Integration API, or the fallback validate API with the
+ * identity, status and type read back from the Integration API (see FallbackAgentAuthenticator). This
+ * answers a question about *authorization*: "the person in this session was already identified —
  * are they still allowed in?" It is keyed on Order58's `admin_id`, which the session carries and which
  * is UNIQUE in the mirror, so ambiguity cannot arise and no username is involved.
  *

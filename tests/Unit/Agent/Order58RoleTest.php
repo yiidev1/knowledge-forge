@@ -11,8 +11,8 @@ use PHPUnit\Framework\TestCase;
  * The allowlist that decides who may sign in at `/agent/login`, and what they get.
  *
  * Every value here is a real `user_type` from the mirrored Order58 directory, including the mixed-case
- * `PreTraining`. The point of the test is less that the two admitted roles work than that **the other
- * six are refused**, and that a type nobody has seen yet is refused by default.
+ * `PreTraining`. The point of the test is less that the three admitted roles work than that **the other
+ * five are refused**, and that a type nobody has seen yet is refused by default.
  */
 final class Order58RoleTest extends TestCase
 {
@@ -28,11 +28,12 @@ final class Order58RoleTest extends TestCase
         return [
             'agent' => ['agent', Order58Role::Agent],
             'operation' => ['operation', Order58Role::Operation],
+            'trainee' => ['trainee', Order58Role::Trainee],
         ];
     }
 
     /**
-     * The six types the live mirror holds that may not sign in, plus two that do not exist at all.
+     * The five types the live mirror holds that may not sign in, plus two that do not exist at all.
      *
      * @dataProvider refusedTypes
      */
@@ -45,7 +46,7 @@ final class Order58RoleTest extends TestCase
     public static function refusedTypes(): array
     {
         return [
-            ['admin'], ['merchant'], ['trainee'], ['trainer'], ['employee'], ['PreTraining'],
+            ['admin'], ['merchant'], ['trainer'], ['employee'], ['PreTraining'],
             // Not in the mirror today. A type the provider adds later must be refused until somebody
             // admits it deliberately, which is why the match is an allowlist and not a denylist.
             ['supervisor'], [''],
@@ -69,13 +70,14 @@ final class Order58RoleTest extends TestCase
     /** @return list<array{0: string}> */
     public static function wrongCasings(): array
     {
-        return [['Agent'], ['AGENT'], ['Operation'], ['OPERATION'], ['pretraining']];
+        return [['Agent'], ['AGENT'], ['Operation'], ['OPERATION'], ['Trainee'], ['TRAINEE'], ['pretraining']];
     }
 
     public function testOnlyOperationReachesOrderTesting(): void
     {
         self::assertTrue(Order58Role::Operation->canAccessOrderTesting());
         self::assertFalse(Order58Role::Agent->canAccessOrderTesting());
+        self::assertFalse(Order58Role::Trainee->canAccessOrderTesting());
     }
 
     /** The mirror image: Order Testing is not a second agent area, and the agent app is not an operation one. */
@@ -83,6 +85,15 @@ final class Order58RoleTest extends TestCase
     {
         self::assertTrue(Order58Role::Agent->canAccessAgentArea());
         self::assertFalse(Order58Role::Operation->canAccessAgentArea());
+        self::assertFalse(Order58Role::Trainee->canAccessAgentArea());
+    }
+
+    /** AI Order Training's agent mount: agents as before, and trainees, for whom it is everything. */
+    public function testAgentsAndTraineesReachAiTraining(): void
+    {
+        self::assertTrue(Order58Role::Agent->canAccessAiTraining());
+        self::assertTrue(Order58Role::Trainee->canAccessAiTraining());
+        self::assertFalse(Order58Role::Operation->canAccessAiTraining());
     }
 
     /** Each role lands somewhere it is actually allowed to be. */
@@ -90,18 +101,19 @@ final class Order58RoleTest extends TestCase
     {
         self::assertSame('agent.home', Order58Role::Agent->homeRoute());
         self::assertSame('order-testing', Order58Role::Operation->homeRoute());
+        self::assertSame('agent.ai-training', Order58Role::Trainee->homeRoute());
     }
 
     /**
-     * Two roles, and that is the whole list.
+     * Three roles, and that is the whole list.
      *
-     * Asserted exactly so that admitting a third — which would widen who can sign in at `/agent/login` —
+     * Asserted exactly so that admitting a fourth — which would widen who can sign in at `/agent/login` —
      * cannot happen without this line changing too.
      */
-    public function testTheAllowlistIsExactlyTwoRoles(): void
+    public function testTheAllowlistIsExactlyThreeRoles(): void
     {
         self::assertSame(
-            ['agent', 'operation'],
+            ['agent', 'operation', 'trainee'],
             array_map(static fn(Order58Role $r): string => $r->value, Order58Role::cases()),
         );
     }

@@ -7,6 +7,7 @@ namespace App\AudioToText\Infrastructure;
 use App\AudioToText\Domain\AudioActorInterface;
 use App\AudioToText\Domain\AudioActorType;
 use App\Shared\Web\Actor\CurrentActor;
+use LogicException;
 
 /**
  * Adapts the request's resolved actor to the shape this module asked for.
@@ -35,6 +36,12 @@ final readonly class CurrentActorAudioActor implements AudioActorInterface
      */
     public function actorType(): AudioActorType
     {
+        // Trainees have no audio realm and reach no audio route; were one ever wired to a trainee, it
+        // must fail here rather than be recorded as an administrator.
+        if ($this->actor->realm() === CurrentActor::REALM_TRAINEE) {
+            throw new LogicException('A trainee is not an audio actor; no audio action is open to trainees.');
+        }
+
         return $this->actor->realm() === CurrentActor::REALM_OPERATION
             ? AudioActorType::Operation
             : AudioActorType::Admin;

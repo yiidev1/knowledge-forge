@@ -6,6 +6,7 @@ use App\Agent\Web\Chat as AgentChat;
 use App\Agent\Web\Home as AgentHome;
 use App\Agent\Web\Login as AgentLogin;
 use App\Agent\Web\Logout as AgentLogout;
+use App\Agent\Web\Middleware\RequireAiTrainingAccessMiddleware;
 use App\Agent\Web\Middleware\RequireAgentMiddleware;
 use App\Agent\Web\Middleware\RequireOrder58SessionMiddleware;
 use App\Agent\Web\Middleware\RequireOrderTestingAccessMiddleware;
@@ -1020,6 +1021,65 @@ return [
                 ->name('agent.logout'),
         ),
 
+    // AI Order Training, agent mount: the listing, a training session with its voice call, Practice Order,
+    // Finish and the person's own results. Eligible stores only (the listing filters with the same
+    // predicate this group's gate applies to `sourceId`), and no sync routes at all.
+    //
+    // Its own group so that two Order58 roles can reach it — agents, as before, and trainees, for whom
+    // it is the whole application. RequireAiTrainingAccessMiddleware re-reads the role from the mirror on
+    // every request, scopes the store and sets the actor, exactly as the practice gate did for these
+    // routes. Trainees are refused by every other gate: the agent group, the practice group, Order
+    // Testing and the administrator group all send them back here.
+    // DomainExceptionMiddleware first, so it wraps the gate: the gate's out-of-scope 404 must be answered
+    // as a 404, exactly as when these routes sat inside the agent group.
+    Group::create()
+        ->middleware(DomainExceptionMiddleware::class)
+        ->middleware(RequireAiTrainingAccessMiddleware::class)
+        ->routes(
+            Route::get('/agent/ai-training')
+                ->action(Training\AgentIndexAction::class)
+                ->name('agent.ai-training'),
+            Route::get('/agent/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}')
+                ->action(Training\AgentPrepareAction::class)
+                ->name('agent.ai-training.order'),
+            Route::post(
+                '/agent/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}/practice',
+            )
+                ->action(Training\AgentPracticeOrderAction::class)
+                ->name('agent.ai-training.order.practice'),
+            // AI Order Training (Phase 2): the training session, its voice call, Practice Order, Finish and results.
+            Route::post('/agent/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}/train')
+                ->action([Training\SessionController::class, 'start'])
+                ->name('agent.ai-training.order.train'),
+            Route::get('/agent/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}/results')
+                ->action([Training\ResultsController::class, 'list'])
+                ->name('agent.ai-training.results'),
+            Route::get('/agent/ai-training/attempt/{attemptId:[0-9a-f]{32}}/result')
+                ->action([Training\ResultsController::class, 'detail'])
+                ->name('agent.ai-training.result'),
+            Route::get('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}')
+                ->action([Training\SessionController::class, 'page'])
+                ->name('agent.ai-training.session'),
+            Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/connect')
+                ->action([Training\SessionController::class, 'connect'])
+                ->name('agent.ai-training.session.connect'),
+            Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/tool')
+                ->action([Training\SessionController::class, 'tool'])
+                ->name('agent.ai-training.session.tool'),
+            Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/call-done')
+                ->action([Training\SessionController::class, 'callDone'])
+                ->name('agent.ai-training.session.call-done'),
+            Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/practice')
+                ->action([Training\SessionController::class, 'practice'])
+                ->name('agent.ai-training.session.practice'),
+            Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/finish')
+                ->action([Training\SessionController::class, 'finish'])
+                ->name('agent.ai-training.session.finish'),
+            Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/cancel')
+                ->action([Training\SessionController::class, 'cancel'])
+                ->name('agent.ai-training.session.cancel'),
+        ),
+
     // Order58 agents: a separate authenticated realm behind RequireAgentMiddleware. Agents can select any
     // active/ready store and chat with it; they never reach an admin route, and account_id plays no part.
     Group::create()
@@ -1129,51 +1189,6 @@ return [
                     Route::get('/agent/practice-orders')
                         ->action(AgentPracticeOrders\Action::class)
                         ->name('agent.practice-orders'),
-
-                    // AI Order Training, agent mount: eligible stores only (the listing filters with the
-                    // same predicate this group's gate applies to `sourceId`), no sync routes at all.
-                    Route::get('/agent/ai-training')
-                        ->action(Training\AgentIndexAction::class)
-                        ->name('agent.ai-training'),
-                    Route::get('/agent/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}')
-                        ->action(Training\AgentPrepareAction::class)
-                        ->name('agent.ai-training.order'),
-                    Route::post(
-                        '/agent/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}/practice',
-                    )
-                        ->action(Training\AgentPracticeOrderAction::class)
-                        ->name('agent.ai-training.order.practice'),
-                    // AI Order Training (Phase 2): the training session, its voice call, Practice Order, Finish and results.
-                    Route::post('/agent/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}/train')
-                        ->action([Training\SessionController::class, 'start'])
-                        ->name('agent.ai-training.order.train'),
-                    Route::get('/agent/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}/results')
-                        ->action([Training\ResultsController::class, 'list'])
-                        ->name('agent.ai-training.results'),
-                    Route::get('/agent/ai-training/attempt/{attemptId:[0-9a-f]{32}}/result')
-                        ->action([Training\ResultsController::class, 'detail'])
-                        ->name('agent.ai-training.result'),
-                    Route::get('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}')
-                        ->action([Training\SessionController::class, 'page'])
-                        ->name('agent.ai-training.session'),
-                    Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/connect')
-                        ->action([Training\SessionController::class, 'connect'])
-                        ->name('agent.ai-training.session.connect'),
-                    Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/tool')
-                        ->action([Training\SessionController::class, 'tool'])
-                        ->name('agent.ai-training.session.tool'),
-                    Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/call-done')
-                        ->action([Training\SessionController::class, 'callDone'])
-                        ->name('agent.ai-training.session.call-done'),
-                    Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/practice')
-                        ->action([Training\SessionController::class, 'practice'])
-                        ->name('agent.ai-training.session.practice'),
-                    Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/finish')
-                        ->action([Training\SessionController::class, 'finish'])
-                        ->name('agent.ai-training.session.finish'),
-                    Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/cancel')
-                        ->action([Training\SessionController::class, 'cancel'])
-                        ->name('agent.ai-training.session.cancel'),
 
                     // GET only. The administrator route accepts POST because that is where an upload
                     // lands; there is no upload here, so there is no POST.

@@ -11,7 +11,6 @@ use App\Order58\Contract\Dto\Order58AuthResult;
 use App\Order58\Contract\Dto\Order58ErrorDetails;
 use App\Order58\Contract\Exception\Order58TransportFailed;
 use App\Tests\Support\Fake\Agent\InMemoryAgentIdentityStore;
-use App\Tests\Support\Fake\Agent\InMemoryTrustedAgentDirectory;
 use App\Tests\Support\Fake\Agent\InMemoryAgentLoginActivityRepository;
 use App\Tests\Support\Fake\Auth\InMemoryLoginThrottle;
 use App\Tests\Support\Fake\Order58\FakeOrder58Client;
@@ -37,7 +36,6 @@ final class AgentLoginServiceTest extends Unit
     private InMemoryLoginThrottle $throttle;
     private InMemoryAgentLoginActivityRepository $loginActivity;
     private FakeOrder58CredentialValidator $fallbackValidator;
-    private InMemoryTrustedAgentDirectory $trustedAgents;
     private AgentLoginService $service;
 
     protected function _before(): void
@@ -47,7 +45,6 @@ final class AgentLoginServiceTest extends Unit
         $this->throttle = new InMemoryLoginThrottle();
         $this->loginActivity = new InMemoryAgentLoginActivityRepository(new MutableClock());
         $this->fallbackValidator = new FakeOrder58CredentialValidator();
-        $this->trustedAgents = new InMemoryTrustedAgentDirectory();
         $this->service = new AgentLoginService(
             $this->client,
             $this->identityStore,
@@ -64,13 +61,7 @@ final class AgentLoginServiceTest extends Unit
      */
     private function fallbackAuthenticator(): FallbackAgentAuthenticator
     {
-        return new FallbackAgentAuthenticator(
-            $this->fallbackValidator,
-            $this->trustedAgents,
-            new MutableClock(),
-            new NullLogger(),
-            72,
-        );
+        return new FallbackAgentAuthenticator($this->fallbackValidator, $this->client, new NullLogger());
     }
 
     private function agent(string $userType = 'agent', string $status = 'active'): Order58Agent
@@ -112,6 +103,57 @@ final class AgentLoginServiceTest extends Unit
         assertFalse($result->success);
         assertNull($this->identityStore->stored);
         assertSame(1, $this->throttle->failureCalls);
+    }
+
+    /** An active Order58 trainee signs in through the same login, session and throttle as an agent. */
+    public function testAdmitsAnActiveTrainee(): void
+    {
+        $this->client->authResult = Order58AuthResult::success($this->agent(userType: 'trainee'));
+
+        $result = $this->service->login('agent', 'secret', 'key');
+
+        assertTrue($result->success);
+        assertSame('trainee', $this->identityStore->stored?->userType);
+        assertSame(1, $this->throttle->clearCalls);
+        assertSame(0, $this->throttle->failureCalls);
+    }
+
+    /**
+     * An inactive or disabled trainee is refused exactly as an inactive agent is.
+     *
+     * @dataProvider notActive
+     */
+    public function testRejectsATraineeWhoIsNotActive(string $status): void
+    {
+        $this->client->authResult = Order58AuthResult::success($this->agent(userType: 'trainee', status: $status));
+
+        $result = $this->service->login('agent', 'secret', 'key');
+
+        assertFalse($result->success);
+        assertFalse($result->unavailable);
+        assertNull($this->identityStore->stored);
+        assertSame(1, $this->throttle->failureCalls);
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function notActive(): array
+    {
+        return ['inactive' => ['inactive'], 'disable' => ['disable']];
+    }
+
+    /**
+     * Order58 decides the role at sign-in: whatever the local mirror holds, the API's answer is the session.
+     * (The service never reads the mirror; this pins that a trainee is a trainee because Order58 says so.)
+     */
+    public function testTheApisRoleIsTheSessionsRole(): void
+    {
+        $this->client->authResult = Order58AuthResult::success($this->agent(userType: 'trainee'));
+
+        $result = $this->service->login('agent', 'secret', 'key');
+
+        assertTrue($result->success);
+        assertSame('trainee', $this->identityStore->stored?->userType);
+        assertSame('TRAINEE', $this->loginActivity->findByAgent(139)?->userType);
     }
 
     public function testRejectsInactiveAgent(): void

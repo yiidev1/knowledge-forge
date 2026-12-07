@@ -7,6 +7,7 @@ namespace App\Practice\Web\Assign;
 use App\Practice\Domain\AssignedBy;
 use App\Practice\Domain\AssignedByType;
 use App\Shared\Web\Actor\CurrentActor;
+use LogicException;
 
 /**
  * Who is assigning, taken from the signed-in actor and never from the request body.
@@ -25,6 +26,12 @@ final readonly class ActorFromRequest
 
     public function assignedBy(): AssignedBy
     {
+        // Trainees cannot reach these routes; were one wired to a trainee, fail rather than credit an
+        // administrator.
+        if ($this->actor->isTrainee()) {
+            throw new LogicException('Trainees cannot assign topics.');
+        }
+
         return $this->actor->isOperation()
             ? new AssignedBy(AssignedByType::Operation, (int) $this->actor->operationId())
             : new AssignedBy(AssignedByType::Admin, (int) $this->actor->adminId());

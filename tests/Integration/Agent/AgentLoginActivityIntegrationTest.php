@@ -131,6 +131,71 @@ final class AgentLoginActivityIntegrationTest extends Unit
         assertSame(self::AGENT_B, $all[0]->agentAdminId, 'most recent login first');
     }
 
+    /**
+     * Each Order58 role is recorded under its own label.
+     *
+     * @dataProvider roles
+     */
+    public function testTheUserTypeIsRecordedFromTheRole(string $order58Type, string $stored): void
+    {
+        $this->repository->recordSuccessfulLogin($this->identity(self::AGENT_A, userType: $order58Type));
+
+        assertSame($stored, $this->repository->findByAgent(self::AGENT_A)?->userType);
+    }
+
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function roles(): array
+    {
+        return [
+            'agent' => ['agent', 'AGENT'],
+            'operation' => ['operation', 'OPERATION'],
+            'trainee' => ['trainee', 'TRAINEE'],
+        ];
+    }
+
+    /**
+     * A role change in Order58 relabels the row at the next sign-in — still one row, the count still
+     * counting, the first sign-in time untouched.
+     */
+    public function testARoleChangeIsRecordedAtTheNextSignInOnTheSameRow(): void
+    {
+        $this->repository->recordSuccessfulLogin($this->identity(self::AGENT_A, userType: 'trainee'));
+        $first = $this->repository->findByAgent(self::AGENT_A)?->firstLoginAt;
+
+        $this->clock->advance('+3 days');
+        $this->repository->recordSuccessfulLogin($this->identity(self::AGENT_A, userType: 'agent'));
+
+        $row = $this->repository->findByAgent(self::AGENT_A);
+        assertNotNull($row);
+        assertSame('AGENT', $row->userType);
+        assertSame(2, $row->loginCount);
+        assertSame($first?->format('Y-m-d H:i:s'), $row->firstLoginAt->format('Y-m-d H:i:s'));
+        assertSame(1, $this->countRows(self::AGENT_A));
+    }
+
+    /** The column admits only the three labels (or NULL for an old row nobody could label). */
+    public function testDatabaseRefusesAnUnknownUserType(): void
+    {
+        $rejected = false;
+        try {
+            $this->connection->createCommand()->insert('{{%agent_login_activity}}', [
+                'agent_admin_id' => self::AGENT_A,
+                'username' => 'agent-a',
+                'display_name' => 'Agent A',
+                'user_type' => 'merchant',
+                'first_login_at' => '2026-01-01 00:00:00',
+                'last_login_at' => '2026-01-01 00:00:00',
+                'login_count' => 1,
+                'created_at' => '2026-01-01 00:00:00',
+                'updated_at' => '2026-01-01 00:00:00',
+            ])->execute();
+        } catch (Throwable) {
+            $rejected = true;
+        }
+
+        assertTrue($rejected);
+    }
+
     public function testUnknownAgentHasNoActivity(): void
     {
         assertNull($this->repository->findByAgent(self::AGENT_A));
@@ -176,9 +241,13 @@ final class AgentLoginActivityIntegrationTest extends Unit
 
     // ------------------------------------------------------------------ helpers
 
-    private function identity(int $adminId, string $username = 'agent-a', string $display = 'Agent A'): AgentIdentity
-    {
-        return new AgentIdentity($adminId, $username, $display, null, 'active', 'agent');
+    private function identity(
+        int $adminId,
+        string $username = 'agent-a',
+        string $display = 'Agent A',
+        string $userType = 'agent',
+    ): AgentIdentity {
+        return new AgentIdentity($adminId, $username, $display, null, 'active', $userType);
     }
 
     private function countRows(int $agentAdminId): int

@@ -43,11 +43,13 @@ final class CurrentActor
     public const REALM_ADMIN = 'admin';
     public const REALM_OPERATION = 'operation';
     public const REALM_AGENT = 'agent';
+    public const REALM_TRAINEE = 'trainee';
 
     private ?string $realm = null;
     private ?int $adminId = null;
     private ?int $operationId = null;
     private ?int $agentId = null;
+    private ?int $traineeId = null;
     private string $displayName = '';
 
     /** @param int $adminId `admin_users.id` */
@@ -59,6 +61,7 @@ final class CurrentActor
         // claiming to be two realms at once.
         $this->operationId = null;
         $this->agentId = null;
+        $this->traineeId = null;
         $this->displayName = $displayName;
     }
 
@@ -72,6 +75,7 @@ final class CurrentActor
         $this->operationId = $order58AdminId;
         $this->adminId = null;
         $this->agentId = null;
+        $this->traineeId = null;
         $this->displayName = $displayName;
     }
 
@@ -91,6 +95,27 @@ final class CurrentActor
         $this->agentId = $order58AdminId;
         $this->adminId = null;
         $this->operationId = null;
+        $this->traineeId = null;
+        $this->displayName = $displayName;
+    }
+
+    /**
+     * An Order58 trainee, on the one surface that admits them: AI Order Training.
+     *
+     * Written by the AI Order Training gate after re-reading the trainee's role from the mirror. A realm
+     * of its own rather than the agent one, so that a trainee's work is recorded and shown as a trainee's
+     * and can never be read as an agent's or an administrator's.
+     *
+     * @param int $order58AdminId Order58's own `admin_id`, as the session identity carries it — the
+     *                            same id space agents and operation users use, in a different realm
+     */
+    public function setTrainee(int $order58AdminId, string $displayName): void
+    {
+        $this->realm = self::REALM_TRAINEE;
+        $this->traineeId = $order58AdminId;
+        $this->adminId = null;
+        $this->operationId = null;
+        $this->agentId = null;
         $this->displayName = $displayName;
     }
 
@@ -114,6 +139,11 @@ final class CurrentActor
         return $this->realm === self::REALM_AGENT;
     }
 
+    public function isTrainee(): bool
+    {
+        return $this->realm === self::REALM_TRAINEE;
+    }
+
     /** `admin_users.id`, or null when an operation user is acting. */
     public function adminId(): ?int
     {
@@ -130,6 +160,12 @@ final class CurrentActor
     public function agentId(): ?int
     {
         return $this->agentId;
+    }
+
+    /** Order58's `admin_id`, or null when anyone but a trainee is acting. */
+    public function traineeId(): ?int
+    {
+        return $this->traineeId;
     }
 
     public function displayName(): string

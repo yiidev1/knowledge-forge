@@ -23,6 +23,8 @@ final readonly class AgentLoginActivity
         public DateTimeImmutable $firstLoginAt,
         public DateTimeImmutable $lastLoginAt,
         public int $loginCount,
+        /** `AGENT`, `OPERATION` or `TRAINEE` as of the last sign-in; null for an old row nobody could label. */
+        public ?string $userType = null,
     ) {}
 
     /**

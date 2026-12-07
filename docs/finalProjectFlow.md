@@ -568,7 +568,7 @@ Order58 ↔ Agent). Nothing tests against cycles; only the specific isolation ru
 
 ### 4.1 Who can sign in
 
-There are **two account sources and three realms**. There is no role or permission table: what a person
+There are **two account sources and four realms**. There is no role or permission table: what a person
 may do is decided entirely by which realm they belong to and which route group a URL is in.
 
 | Realm | Account source | How identified | Session key | Lands on after sign-in |
@@ -576,10 +576,16 @@ may do is decided entirely by which realm they belong to and which route group a
 | **Administrator** | Local table [admin_users](#tbl-admin_users) (`username`, `password_hash`, `is_active`, `last_login_at`). No role column: every active administrator has the same rights. | Local password check (`App\Auth\Application\LoginService`) | `kf.admin_id` (int) | `dashboard` (`GET /`) |
 | **Agent** | Order58 user with `user_type === 'agent'` and `status === 'active'` | Password checked by the Order58 Integration API (`POST /authenticate`, via `App\Order58\Contract\Order58ClientInterface`), with a fallback validator (§4.2) | `kf.agent` (array: `admin_id`, `username`, `display_name`, `email`, `status`, `user_type`) | `agent.home` (`GET /agent`) |
 | **Operation** | Order58 user with `user_type === 'operation'` and `status === 'active'` | Same as agent | `kf.agent` (same key, `user_type = operation`) | `order-testing` (`GET /order-testing`) |
+| **Trainee** (added 2026-12-07) | Order58 user with `user_type === 'trainee'` and `status === 'active'` | Same as agent | `kf.agent` (same key, `user_type = trainee`) | `agent.ai-training` (`GET /agent/ai-training`) — AI Order Training is the whole of a trainee's application ([§4.13](#sec-trainee)) |
 
 The mapping from Order58 `user_type` to a realm is `App\Agent\Domain\Order58Role::fromUserType()`. It is an
-**allow-list matched case-sensitively**: only `agent` and `operation` are admitted; `merchant`, `trainee`,
-`trainer`, `PreTraining`, `admin`, `employee` and any future type return `null` and cannot sign in. Live
+**allow-list matched case-sensitively**: only `agent`, `operation` and `trainee` are admitted; `merchant`,
+`trainer`, `PreTraining`, `admin`, `employee` and any future type return `null` and cannot sign in.
+
+**Order58 alone decides who signs in, and as what** (both paths): the Integration API's `/authenticate`
+response — or, on the fallback, Order58's own account record read back from the Integration API — supplies the
+identity, `status` and `user_type`. The local `order58_agents` mirror is **not** read at sign-in, so it can neither
+admit, refuse, nor re-type anybody there (§4.2, [§4.13](#sec-trainee)). Live
 mirror counts (`order58_agents`, grouped by `user_type`/`status`): 122 active agents and 5 active operation
 users at analysis time; the remaining 600 rows are other types or inactive/disabled.
 
@@ -604,10 +610,11 @@ There is **one sign-in form** at `GET /login` (`auth.login.show`) for all three 
    - If `AdminUserRepositoryInterface::findByUsername()` finds a local administrator, it calls
      `LoginService::login()` with throttle key `ThrottleKey::for(username, ip)`.
      - On success it clears any Order58 identity from the session and returns home route `dashboard`.
-     - On failure it checks whether the Order58 mirror has an active agent/operation account with the same
-       username (`TrustedAgentDirectoryInterface::findActiveAgentByUsername()` with no freshness limit). If
-       not, it returns *invalid* (or *locked*). Only if such an account exists does the password also go to
-       Order58 — an administrator's mistyped password is never posted to a third party for an
+     - On failure it asks Order58 itself whether it holds an active agent, operation or trainee account with
+       the same username — the Integration API's account search (`Order58ClientInterface::searchAgents()`,
+       `GET /agents?search=`, exact case-insensitive match), no password sent. If not, or if Order58 cannot be
+       asked, it returns *invalid* (or *locked*). Only if such an account exists does the password also go to
+       Order58's sign-in — an administrator's mistyped password is never posted to a third party for an
        administrator-only name.
    - Otherwise (or in the shared-name case) it calls `App\Agent\Application\AgentLoginService::login()`
      with throttle key `ThrottleKey::for('order58-agent:' . username, ip)` (namespace constant
@@ -773,7 +780,8 @@ Every route in `config/common/routes.php` is in exactly one of these groups (det
 | Administrator | `Auth/Web/Middleware/RequireAdminMiddleware` + `Shared/Web/Middleware/DomainExceptionMiddleware` | active administrators | Reads `kf.admin_id`, **re-loads the account from `admin_users` on every request**, requires `is_active`. Publishes `CurrentAdmin` (full `AdminUser`) and `CurrentActor::setAdmin()`. | No session → 302 `/login`. Deleted/deactivated → clears `kf.admin_id`, 302 `/login`. |
 | Order Testing (shared) | `Agent/Web/Middleware/RequireOrderTestingAccessMiddleware` + `DomainExceptionMiddleware` | administrators **and** operation users | Admin door: identical to `RequireAdminMiddleware`. Operation door: session `kf.agent`, then role and status **re-read from `order58_agents`** (the local mirror, refreshed by the Order58 agents sync — a change made in Order58 lands after the next sync) by `admin_id` (`DbAgentEligibilityReader::currentRoleFor()`); role must satisfy `canAccessOrderTesting()` (operation only). For routes carrying `{publicId}`, `Shared/Web/Actor/OrderTestingJobScope::admitsJob()` must prove the audio job belongs to a mirrored store **and** a mirrored order of that store (admins skip this). Publishes `CurrentAgent` and `CurrentActor::setOperation()`. | Nobody signed in → 302 `/login`. Revoked/disabled → clears `kf.agent`, 302 `/agent/login`. An agent → 302 to `agent.home`. Out-of-scope job → **302 to `/order-testing`** (the class docblock says "a refusal here is a 404"; the code redirects). |
 | Order58 session | `Agent/Web/Middleware/RequireOrder58SessionMiddleware` + `DomainExceptionMiddleware` | any Order58 identity in the session (agent or operation, even revoked) | Only checks that `kf.agent` exists, so a user whose role was revoked mid-session can still sign out. Only route: `POST /agent/logout`. | 302 `/agent/login`. |
-| Agent | `Agent/Web/Middleware/RequireAgentMiddleware` + `DomainExceptionMiddleware` | agents | Reads `kf.agent`; role must satisfy `canAccessAgentArea()` (agent only). **Trusts the session identity — no database re-check**, so revoking an agent in Order58 takes effect only when the session ends or the agent reaches the practice surface. Store-level access inside chat is decided by `AgentStoreResolver` (see [Agent](#mod-agent)). Publishes `CurrentAgent` only (no `CurrentActor`). | No session → 302 `/agent/login` → `/login`. Operation user → 302 to `order-testing`. |
+| Agent | `Agent/Web/Middleware/RequireAgentMiddleware` + `DomainExceptionMiddleware` | agents | Reads `kf.agent`; role (the one Order58 gave at sign-in) must satisfy `canAccessAgentArea()` (agent only). **Trusts the session identity — no database re-check**, so revoking an agent in Order58 takes effect only when the session ends or the agent reaches the practice surface. Store-level access inside chat is decided by `AgentStoreResolver` (see [Agent](#mod-agent)). Publishes `CurrentAgent` only (no `CurrentActor`). | No session → 302 `/agent/login` → `/login`. Operation user → 302 to `order-testing`; trainee → 302 to `agent.ai-training`. |
+| AI Order Training, agent mount (added 2026-12-07) | `Shared/Web/Middleware/DomainExceptionMiddleware` **listed first** + `Agent/Web/Middleware/RequireAiTrainingAccessMiddleware` | agents **and** trainees with a store in scope | Session `kf.agent`; the role Order58 gave at sign-in (not the mirror) must satisfy `canAccessAiTraining()`; `sourceId` must pass `PracticeStoreScope::admitsStore()`. Publishes `CurrentAgent` and `CurrentActor::setAgent()` or `::setTrainee()` (so attempts are recorded as AGENT or TRAINEE). Attempt-addressed routes are scoped by the training controllers (own attempts only — [§4.13](#sec-trainee)). No per-request mirror check: revocation waits for the session to end (§4.13). | No session → 302 `/agent/login`. A session with a type that may not sign in → cleared, 302 `/agent/login`. Operation user → 302 `order-testing`. Out-of-scope store → **404** (needs `DomainExceptionMiddleware` to be the outer middleware, hence listed first). |
 | Agent practice (nested inside Agent) | `Agent/Web/Middleware/RequirePracticeOrdersMiddleware` | agents with a store in scope | Re-reads role/status from `order58_agents` on every request (unlike the agent gate). Object scope by `Shared/Web/Actor/PracticeStoreScope`: `sourceId` must be a practice store, `publicId` must be a job of such a store, `recordingId` must belong to that store's order. Publishes `CurrentAgent` and `CurrentActor::setAgent()`. | Revoked → clears session, 302 `/agent/login`. Operation user → 302 home. Out of scope → `NotFoundException` → **404** (caught by the outer group's `DomainExceptionMiddleware`). |
 
 Inside a group, actions do their own **object-level checks** (for example "this document belongs to this
@@ -784,12 +792,13 @@ with the **Admin layout** for every realm (§9.7).
 
 Which realm can reach what (summary):
 
-| Surface | Admin | Operation | Agent |
-|---|---|---|---|
-| Dashboard, knowledge bases, documents, admin store chat, rule chat, rules, reports, Order58 data/stores/calls/recordings/case orders, diagnostics, topics, A2T picker/jobs/settings | yes | no | no |
-| Manage Orders (`/order-testing…`), Practice Orders (`/practice-orders…`), A2T job/review/audio endpoints under `/audio-to-text/job/…` | yes | yes (job-scoped) | no |
-| Agent home, agent store chat, agent rule chat, rule list | no | no | yes |
-| Agent practice orders (read-only + Demo URL + playback tracking) | no | no | yes (store-scoped) |
+| Surface | Admin | Operation | Agent | Trainee |
+|---|---|---|---|---|
+| Dashboard, knowledge bases, documents, admin store chat, rule chat, rules, reports, Order58 data/stores/calls/recordings/case orders, diagnostics, topics, A2T picker/jobs/settings | yes | no | no | no |
+| Manage Orders (`/order-testing…`), Practice Orders (`/practice-orders…`), A2T job/review/audio endpoints under `/audio-to-text/job/…`, staff AI Order Training (`/ai-training…`, incl. sync) | yes | yes (job-scoped) | no | no |
+| Agent home, agent store chat, agent rule chat, rule list | no | no | yes | no |
+| Agent practice orders (read-only + Demo URL + playback tracking) | no | no | yes (store-scoped) | no |
+| AI Order Training, agent mount (`/agent/ai-training…`: listing, session, voice call, Practice Order, Finish, own results; no sync) | no | no | yes (store-scoped) | yes (store-scoped) |
 
 ### 4.7 CSRF
 
@@ -907,6 +916,70 @@ Every request also carries a random correlation id (`X-Correlation-Id` response 
 log record), and the web tier logs to `@runtime/logs/app.log` (`config/web/params.php`, `config/common/di/logger.php`).
 
 <a id="sec-modules"></a>
+<a id="sec-trainee"></a>
+### 4.13 Order58 trainees and AI Order Training (added 2026-12-07)
+
+**Who.** Order58 users with `user_type = trainee` and `status = active` sign in at `/login` with their Order58
+username and password, through the same Integration API and fallback as agents (§4.2), the same session key
+`kf.agent`, the same throttle namespace and the same security rules. Inactive and disabled trainees are refused.
+
+**What they reach.** Only the agent mount of AI Order Training, `/agent/ai-training…` (listing of practice-scope
+stores, training session, AI customer voice call, the Practice Order step inside the session, Finish, their own
+results). The 13 `agent.ai-training*` routes sit in their own route group behind
+`RequireAiTrainingAccessMiddleware` (§4.6), shared with agents. Every other gate refuses a trainee and sends them
+back to AI Order Training: the agent group (`RequireAgentMiddleware` — store chat, rule chat, rule list), the
+agent practice group, the Order Testing group and the administrator group; refused POSTs execute nothing. The
+agent layout shows a trainee "Trainee Panel", a single **AI Order Training** entry, their name, the role
+"Trainee" and **Sign out** (`src/Agent/Web/Layout/_sidebar.php` — presentation only; the gates are the control).
+
+**How their work is recorded.** `TRAINEE` is a fourth realm: `App\OrderTesting\Domain\InitiatorType::Trainee`
+and `App\Shared\Web\Actor\CurrentActor::REALM_TRAINEE` (`setTrainee()`, `traineeId()`). Training attempts are
+written with `ai_training_attempts.actor_type = 'TRAINEE'` and Practice Orders opened from a session with
+`order_testing_attempts.initiated_by_type = 'TRAINEE'` (CHECK widened by `M261207120000AllowTraineeInitiator`;
+its `down()` refuses while TRAINEE rows exist). Staff pages label them "Trainee" and show their name; the
+name-resolving joins in `DbTestAttemptRepository` and `DbPracticeResultsReader` include TRAINEE. No adapter falls
+back to "administrator" for a trainee: `CurrentActorTestActor` maps every realm explicitly and throws on an
+unknown one; `CurrentActorAudioActor` and the topic `ActorFromRequest` refuse a trainee; order verification
+refuses trainees as it refuses agents.
+
+**Login tracking.** Every successful Order58 sign-in (agent, operation, trainee) upserts the one row per account in
+[agent_login_activity](#tbl-agent_login_activity), whose `user_type` column (`M261207120100AddAgentLoginActivityUserType`)
+records `AGENT`, `OPERATION` or `TRAINEE` and is rewritten on every sign-in, so a role change is recorded at the
+next sign-in. Refused sign-ins write nothing. Administrators are still tracked only by `admin_users.last_login_at`.
+
+**Trainee → agent (and back).** Agents and trainees are the same Order58 account in two roles: both carry
+Order58's own `admin_id` (the provider's primary key, unique in `order58_agents`), and Order58 changes a role by
+changing `user_type` on that account. On the agent mount, "own attempt" is therefore *the same `admin_id`,
+recorded as AGENT or TRAINEE* (`App\Training\Application\AttemptOwnership`), used by the session, results and
+listing code. A trainee promoted to agent keeps seeing — and opening — the attempts made as a trainee; those rows
+keep `actor_type = 'TRAINEE'` (nothing is rewritten). The id must still match, so nobody sees another person's
+attempts, and administrators/operation users are never mixed in (different numbering / their own realm). A session
+carries the role Order58 gave at sign-in until it ends; signing in again picks up the new role.
+
+**Tests.** `tests/Unit/Agent/Order58RoleTest`, `AgentLoginServiceTest`,
+`tests/Unit/Web/SignInServiceTest`, `tests/Unit/Shared/CurrentActorTest`, `tests/Unit/Training/AttemptOwnershipTest`, `tests/Unit/Agent/AgentLoginFallbackTest` (Order58-only fallback),
+`tests/Unit/Agent/SignInReadsNoMirrorTest`, `AiTrainingRouteTableTest`, `tests/Integration/Agent/*` (eligibility,
+login activity user_type),
+`tests/Integration/OrderTesting/AttemptAttributionTest`, `OrderVerificationTest`,
+`tests/Integration/Training/AttemptOwnershipHistoryTest`, and the browser test `tests/E2E/ai-training-trainee.js`
+(with `seed-ai-training-trainee.php` and the Order58 stand-in `mock-order58-auth.php`).
+
+**Sign-in is Order58's decision.** Both paths take identity, status and type from Order58 (§4.2, §5.6 fallback):
+the Integration API's `/authenticate`, or — after an explicit credential rejection — the validate API for the
+password and the Integration API's account search and account record for everything else. `order58_agents` is not
+read at sign-in, so a local row that disagrees with Order58 (another role, another status) or is missing changes
+nothing; `tests/Unit/Agent/SignInReadsNoMirrorTest` pins that. The live Integration API admits only the
+`user_type` values in its `ORDER58_INTEGRATION_AUTH_USER_TYPES` setting (default `agent` only) and answers every
+other account — including disabled ones — with `401 INVALID_CREDENTIALS`; if `trainee` is not listed, trainees
+reach the fallback, which still admits them when the validate API accepts the password and Order58's record says
+active trainee.
+
+**Session limitation.** After sign-in, the agent area and AI Order Training trust the role Order58 gave at
+sign-in for the life of the session (as the agent area always has): a trainee or agent disabled or re-typed in
+Order58 keeps their open session until it ends. The original Practice Orders and Order Testing gates still re-read
+the mirror on every request and revoke there. A proposal to re-validate open sessions against Order58
+(`GET /agents/{admin_id}` every few minutes, with a grace period during an outage) exists but is not implemented.
+
 ## 5. Module reference
 
 Every module section follows the same layout so you always know where to look:
@@ -1147,7 +1220,7 @@ acting user, one set of security headers, typed configuration, logging redaction
 | [admin_users](#tbl-admin_users) | R/W | `DbAdminUserRepository`: read on every admin request (gate) and at login; `last_login_at` and rehashed `password_hash` written at login; insert by `kf:admin:create`. Also read by name by AudioToText repositories to show who uploaded/corrected. |
 | [auth_login_attempts](#tbl-auth_login_attempts) | R/W | `DbLoginThrottle` on every login attempt (both realms). |
 | [agent_login_activity](#tbl-agent_login_activity) | W | Upserted on each successful Order58 login (`AgentLoginService`, see [Agent](#mod-agent)). |
-| [order58_agents](#tbl-order58_agents) | R | `DbAgentEligibilityReader` (operation and practice gates, every request); `DbTrustedAgentDirectory` (sign-in name check). |
+| [order58_agents](#tbl-order58_agents) | R | `DbAgentEligibilityReader` (operation and practice gates, every request). Not read at sign-in (since 2026-12-07). |
 | [knowledge_bases](#tbl-knowledge_bases) | R | Dashboard count of active, non-system knowledge bases. |
 | rule readiness tables | R | Dashboard rule tile through `RuleReadinessReaderInterface` ([Rules](#mod-rules)). |
 | [audio_transcription_jobs](#tbl-audio_transcription_jobs), [audio_conversations](#tbl-audio_conversations), [order58_orders](#tbl-order58_orders), [order58_stores](#tbl-order58_stores), [order58_call_sessions](#tbl-order58_call_sessions), [order58_call_recordings](#tbl-order58_call_recordings) | R | Scope checks in `OrderTestingJobScope`, `PracticeStoreScope`, `RecordingIdentityReader`. |
@@ -2511,7 +2584,7 @@ Same as Flow 1 with `RuleChatKnowledgeBaseResolver::requireReady()` instead of a
 ### 5.6 Agent realm
 
 **Purpose:** A separate, smaller signed-in area for Order58 call-centre **agents**: pick a store and chat with its knowledge, ask the rule book (Rule Chat), browse the indexed rule list, and practise taking orders. **Problem solved:** agents have no local account; they must sign in with their Order58 credentials, must never reach admin pages, and must only see stores that are actually ready for chat. **Users:** Order58 users whose `user_type` (from the Order58 authenticate response, or from the local `order58_agents` mirror on the fallback path) is exactly `agent` and whose `status` is `active`. The same sign-in also admits `user_type = operation` users, but those are sent to Order Testing and are refused by the agent area (see 5.6.5). **Where in the app:** sign in at `/login` (the shared form) → `/agent` (**Store Chat**), sidebar items **Store Chat**, **Rule Chat**, **Rule list**, **Practice Orders** (`src/Agent/Web/Layout/_sidebar.php`), plus **Sign out**.
-**Status:** Implemented. Tests: `tests/Unit/Agent/*` (AgentLoginService, AgentLoginFallback, AgentLoginActivity, Order58Role, AgentIdentity, AgentChatAvailabilityEnforcement, AgentHomeTemplate, AgentPracticeRouteTable, AgentPracticeResultScoping), `tests/Integration/Agent/*` (AgentConversationIsolation, AgentStoreDirectory, AgentEligibilityReader, AgentLoginActivityIntegration, TrustedAgentDirectory, PracticeStoreScope), `tests/Unit/Web/SignInServiceTest.php`, `tests/Functional/AgentPracticeOrdersGateCest.php`.
+**Status:** Implemented. Tests: `tests/Unit/Agent/*` (AgentLoginService, AgentLoginFallback, AgentLoginActivity, Order58Role, AgentIdentity, AgentChatAvailabilityEnforcement, AgentHomeTemplate, AgentPracticeRouteTable, AgentPracticeResultScoping), `tests/Integration/Agent/*` (AgentConversationIsolation, AgentStoreDirectory, AgentEligibilityReader, AgentLoginActivityIntegration, PracticeStoreScope), `tests/Unit/Web/SignInServiceTest.php`, `tests/Functional/AgentPracticeOrdersGateCest.php`.
 
 #### 5.6.1 How it works (step-by-step user workflow)
 
@@ -2533,8 +2606,7 @@ Same as Flow 1 with `RuleChatKnowledgeBaseResolver::requireReady()` instead of a
 | Domain | `src/Agent/Domain/AgentAuthenticationResult.php` | `success/invalidCredentials/locked/unavailable…` | Login outcome; one generic "invalid" for every refusal (no account enumeration). |
 | Domain | `src/Agent/Domain/AgentLoginActivity.php` | `isReturning()` | First/last login and count for one agent. |
 | Domain | `src/Agent/Domain/AgentStore.php` | `location()` | Card projection for the store picker. |
-| Domain | `src/Agent/Domain/TrustedAgentLookupResult.php` | `found/notFound/ambiguous/stale` | Fallback-login identity resolution outcome with a fixed log reason. |
-| Domain (ports) | `src/Agent/Domain/*Interface.php` | `AgentIdentityStoreInterface`, `AgentStoreDirectoryInterface`, `AgentConversationRepositoryInterface`, `AgentLoginActivityRepositoryInterface`, `AgentEligibilityReaderInterface`, `TrustedAgentDirectoryInterface`, `PracticeStoreDirectoryInterface` | Bound in `config/common/di/agent.php` (identity store: web DI). |
+| Domain (ports) | `src/Agent/Domain/*Interface.php` | `AgentIdentityStoreInterface`, `AgentStoreDirectoryInterface`, `AgentConversationRepositoryInterface`, `AgentLoginActivityRepositoryInterface`, `AgentEligibilityReaderInterface`, `PracticeStoreDirectoryInterface` | Bound in `config/common/di/agent.php` (identity store: web DI). |
 | Application | `src/Agent/Application/AgentLoginService.php` | `login(username, password, throttleKey)` → `AgentAuthenticationResult` | Primary + fallback authentication, throttle, session write, activity write (`admit()`). |
 | Application | `src/Agent/Application/FallbackAgentAuthenticator.php` | `authenticate()` → `FallbackAgentAuthentication` | Second-opinion password check + local identity resolution. |
 | Application | `src/Agent/Application/AgentLogoutService.php` | `logout()` | Clears `kf.agent`. |
@@ -2542,7 +2614,6 @@ Same as Flow 1 with `RuleChatKnowledgeBaseResolver::requireReady()` instead of a
 | Infrastructure | `src/Agent/Infrastructure/SessionAgentIdentityStore.php` | `store()/current()/clear()` | Session key `kf.agent` (admin uses `kf.admin_id`). |
 | Infrastructure | `src/Agent/Infrastructure/DbAgentStoreDirectory.php` | `findAvailable()`, `findAvailableBySlug()`, `countAvailable()` | `knowledge_bases` ⋈ `order58_stores`, predicate = `agent_enabled = 1 AND KnowledgeBaseChatEligibilitySql::isEligible()`. |
 | Infrastructure | `src/Agent/Infrastructure/DbAgentLoginActivityRepository.php` | `recordSuccessfulLogin()`, `findByAgent()`, `findAll()` | Single-statement upsert into `agent_login_activity`. |
-| Infrastructure | `src/Agent/Infrastructure/DbTrustedAgentDirectory.php` | `findActiveAgentByUsername(username, notSyncedBefore)` | `order58_agents` lookup, `LIMIT 2` to detect ambiguity. |
 | Infrastructure | `src/Agent/Infrastructure/DbAgentEligibilityReader.php` | `currentRoleFor(adminId)` → `?Order58Role` | Per-request role/status re-read (fails closed). Used by the Practice and Order Testing gates. |
 | Infrastructure | `src/Agent/Infrastructure/DbAgentConversationRepository.php` | `findForAgent()`, `findThread()`, `create()` | Agent facade over the typed conversation repository. |
 | Infrastructure | `src/Agent/Infrastructure/DbPracticeStoreDirectory.php` | `findAvailable()` | Practice store list ([Practice](#mod-practice)). |
@@ -2578,7 +2649,7 @@ In total 41 named routes sit behind `RequireAgentMiddleware`: `agent.home`, 12 s
 |---|---|---|
 | [agent_login_activity](#tbl-agent_login_activity) | W (R by reports) | `DbAgentLoginActivityRepository::recordSuccessfulLogin()` on every successful Order58 sign-in (agents **and** operation users, because both pass through `admit()`): insert with `login_count=1`, or update `last_login_at`, `login_count+1`, refresh `username`/`display_name`; `first_login_at` is never updated. Unique `ux_agent_login_activity_admin (agent_admin_id)`. Read only by the [Chat reports](#mod-reports) "Last login" column. |
 | [auth_login_attempts](#tbl-auth_login_attempts) | R/W | `DbLoginThrottle` (shared with admin login) under key `order58-agent:<username>` + client IP ([Security](#sec-security)). |
-| [order58_agents](#tbl-order58_agents) | R | Fallback login identity (`DbTrustedAgentDirectory`) and per-request role re-read (`DbAgentEligibilityReader`, unique `admin_id`). Filled by the agents sync ([Order58 sync](#mod-order58-sync)). |
+| [order58_agents](#tbl-order58_agents) | R | Per-request role re-read by the practice gate (`DbAgentEligibilityReader`, unique `admin_id`). Not read at sign-in (since 2026-12-07 the fallback reads the account from the Integration API). Filled by the agents sync ([Order58 sync](#mod-order58-sync)). |
 | [knowledge_bases](#tbl-knowledge_bases), [documents](#tbl-documents), [document_index_files](#tbl-document_index_files), [order58_stores](#tbl-order58_stores) | R | Agent store directory (eligibility SQL, location JSON fields `$.fields.Address/City/State` from `order58_stores.snapshot_json`, ready document count). |
 | [conversations](#tbl-conversations), [messages](#tbl-messages), [message_revisions](#tbl-message_revisions), [chat_answer_scores](#tbl-chat_answer_scores) | R/W | Agent threads use `participant_type='agent'`, `participant_id = Order58 admin_id` (and legacy `agent_admin_id`). |
 
@@ -2598,7 +2669,7 @@ In total 41 named routes sit behind `RequireAgentMiddleware`: `agent.home`, 12 s
 | Authenticated and admitted | `admit()` | cleared |
 | Explicit wrong credentials | consult fallback ↓ | |
 
-Fallback (only after an explicit primary rejection): `Order58CredentialValidatorInterface::validate()` calls the separate validate API (`ORDER58_VALIDATE_API_URL`, `ORDER58_VALIDATE_API_TOKEN`, timeouts `ORDER58_VALIDATE_CONNECT_TIMEOUT_SECONDS`/`ORDER58_VALIDATE_TIMEOUT_SECONDS`; client owned by [Order58 sync](#mod-order58-sync)). It only says whether the password is correct; identity then comes from the local mirror: exactly one `order58_agents` row with that `username`, `user_type IN ('agent','operation')`, `status='active'`, and `synced_at` within `ORDER58_VALIDATE_MAX_MIRROR_AGE_HOURS` (default 72). Two rows → `ambiguous` (refused, never guessed; `username` has no unique index), none → `no_active_agent`, old row → `mirror_row_stale`. A fallback "could not ask" is `unavailable` (not charged, optional sanitized upstream message shown); a fallback rejection is charged.
+Fallback (only after an explicit primary rejection): `Order58CredentialValidatorInterface::validate()` calls the separate validate API (`ORDER58_VALIDATE_API_URL`, `ORDER58_VALIDATE_API_TOKEN`, timeouts `ORDER58_VALIDATE_CONNECT_TIMEOUT_SECONDS`/`ORDER58_VALIDATE_TIMEOUT_SECONDS`; client owned by [Order58 sync](#mod-order58-sync)). It only says whether the password is correct; identity, status and type then come from **Order58's Integration API, never the local mirror** (since 2026-12-07, `FallbackAgentAuthenticator`): `GET /agents?search=<username>` (`Order58ClientInterface::searchAgents()`, one page of up to 500) must contain **exactly one** account whose username equals the typed one ignoring case, of any status — two (e.g. an active account and a disabled duplicate) → `fallback_account_ambiguous`, none → `fallback_account_not_found`, more than one page → `fallback_identity_unprovable`, all refused; then `GET /agents/{admin_id}` (`getAgent()`) must return the same id and username, `status = active` and an admitted `user_type` (agent, operation, trainee), else `fallback_account_mismatch` / `fallback_account_not_eligible` (refused; a 404 is "not found"). Order58 unreachable or a malformed answer → `fallback_identity_unavailable` / `fallback_account_unverified`. A fallback "could not ask" is `unavailable` (not charged, optional sanitized upstream message shown); a fallback rejection is charged.
 
 **Store visibility** (`DbAgentStoreDirectory`): `knowledge_bases.agent_enabled = 1` (admin switch `order58.store.agent-access`, see [Order58 sync](#mod-order58-sync)) **and** the canonical chat eligibility SQL (source active, KB active + vector store ready + id, usable qualifying document, and for Order58 KBs a usable store profile). The hidden Global Rules KB has `agent_enabled = 0` and never appears. The same predicate gates the list, the slug lookup used by every agent store-chat route (`AgentStoreResolver`) and the count, so typing a slug cannot bypass it; a refused slug is a 404.
 
@@ -2704,7 +2775,7 @@ Failure behaviour: generic "Invalid username or password." (one throttle failure
 #### 5.6.11 Known limitations, TODO/FIXME, unverified areas
 
 - `RequireAgentMiddleware` never re-checks Order58 status/role after login (by design, but a revoked agent keeps chat access for the session's lifetime). [Unconfirmed] session lifetime — configured by the platform session settings ([Security](#sec-security)).
-- `DbTrustedAgentDirectory` claims its `user_type IN (…)` is case-sensitive "under `utf8mb4_0900_ai_ci`"; that collation is case-**insensitive** (live schema: `order58_agents.user_type` is `utf8mb4_0900_ai_ci`). Impact is limited: a differently-cased type would be admitted by the fallback but then refused by `RequireAgentMiddleware`'s exact PHP match.
+- *(Resolved 2026-12-07: `DbTrustedAgentDirectory`, whose `user_type IN (…)` was case-insensitive under the column collation, was removed when the fallback moved to the Integration API.)*
 - `agent_login_activity` also records operation users (shared `admit()`), despite its name. `AgentLoginActivityRepositoryInterface::findByAgent()`/`findAll()` are used only in tests; the only production reader is the chat report SQL. `docs/PROJECT_GUIDE.md` §5.6 says login activity is "surfaced in the admin agent view" — no such view reads it.
 - The store card's "N documents ready" counts `documents.status='ready' AND is_enabled=1` (includes the store profile and uses `status`, not the usable-snapshot rule), so it can differ from what chat can search.
 - `DbAgentStoreDirectory`'s class docblock still describes the old predicate ("at least one enabled, ready document"); the code uses the canonical eligibility SQL.
@@ -3387,7 +3458,7 @@ Live counts on the dev DB (2026-10-31; aggregate counts only):
 | `ORDER58_SYNC_MAX_ATTEMPTS` | 3 | Transient-failure budget per run. |
 | `ORDER58_SHOW_STORE_PROFILE_DOCUMENTS` | false | Hides store-profile documents on the KB documents list. They are still stored and indexed. |
 | `APP_TIMEZONE` | `America/New_York` | Display, calendar date and daily due time. The database stays UTC. |
-| `ORDER58_VALIDATE_*` | — | Fallback login ([Agent](#mod-agent)). `ORDER58_VALIDATE_MAX_MIRROR_AGE_HOURS=72` refuses an agents-mirror row older than that, which is why the agents schedule matters. |
+| `ORDER58_VALIDATE_*` | — | Fallback login ([Agent](#mod-agent)). `ORDER58_VALIDATE_MAX_MIRROR_AGE_HOURS` is no longer read: since 2026-12-07 the fallback takes the account from the Integration API, not the agents mirror. |
 
 **Change detection (`_sync_hash`).** Every handler compares the stored `sync_hash` with the incoming one.
 - **Unchanged:** only `markSeen()` runs. It stamps `last_seen_sync_run_id` and `synced_at`. Nothing is rewritten
@@ -3753,8 +3824,8 @@ sequenceDiagram
   - [AI](#mod-ai): vector stores are provisioned later by the worker.
   - [Rules](#mod-rules): the rule catalogue, classification and projections.
   - [Chat](#mod-chat): eligibility reads the KB flags.
-  - [Agent](#mod-agent): agent login reads `order58_agents` (72 h freshness limit); the operation role is re-read
-    from `order58_agents` on every request.
+  - [Agent](#mod-agent): sign-in does **not** read `order58_agents` (since 2026-12-07); the operation role and the
+    agent practice role are re-read from it on every request.
   - [Audio transcription](#mod-audio-transcription), [Order testing](#mod-order-testing) and
     [Practice](#mod-practice) read `order58_stores` and the store directory (`StoreDirectoryReaderInterface`).
   - [Reports](#mod-reports) reads `order58_agents`.
@@ -3772,7 +3843,7 @@ sequenceDiagram
 5. `SyncDocumentService` override and disabled rules. `DisabledDocumentSafeguardTest` pins the disabled rule.
 6. `knowledge_bases.source_active` is the flag that the chat policy and the directory read; `order58_stores.active`
    is only the mirror. Keep both written together (sync and reconcile).
-7. The agents cadence. The fallback login refuses mirror rows older than `ORDER58_VALIDATE_MAX_MIRROR_AGE_HOURS`.
+7. The agents cadence. The Order Testing and agent Practice Orders gates re-read the mirror on every request, so a stale mirror leaves Order58 revocations unenforced there (sign-in itself no longer reads it).
 8. Worker drainer order in `config/common/di/worker.php`. The sync drainer must stay before provisioning and
    processing.
 
@@ -8287,7 +8358,7 @@ Details: [5.9.8](#mod-order58-sync) (sync flows), [5.2.8](#mod-knowledge-bases) 
 
 | Step | What happens | Code | Tables |
 |---|---|---|---|
-| Sign in | The agent submits Order58 credentials on the sign-in page. The Order58 authenticate API decides; only `user_type` exactly `agent` or `operation` with status `active` is admitted (an operation user is then sent to Order Testing instead of the agent area). Only when Order58 **explicitly rejects** the credentials does a fallback ask a separate Order58 validate API, taking the identity from the local agents mirror (which must be fresh — 72 h). If Order58 is unreachable, sign-in is refused as "temporarily unavailable". Failures are throttled. | `AgentLoginService`, `FallbackAgentAuthenticator`, `Order58Role`, `DbLoginThrottle`, `SignInService` | reads [`order58_agents`](#tbl-order58_agents); writes [`auth_login_attempts`](#tbl-auth_login_attempts), [`agent_login_activity`](#tbl-agent_login_activity) |
+| Sign in | The agent submits Order58 credentials on the sign-in page. The Order58 authenticate API decides; only `user_type` exactly `agent`, `operation` or `trainee` with status `active` is admitted (an operation user is then sent to Order Testing, a trainee to AI Order Training). Only when Order58 **explicitly rejects** the credentials does a fallback ask a separate Order58 validate API for the password, then Order58's Integration API for the account (one exact username; active; admitted type). If Order58 is unreachable, sign-in is refused as "temporarily unavailable". Failures are throttled. | `AgentLoginService`, `FallbackAgentAuthenticator`, `Order58Role`, `DbLoginThrottle`, `SignInService` | reads [`order58_agents`](#tbl-order58_agents); writes [`auth_login_attempts`](#tbl-auth_login_attempts), [`agent_login_activity`](#tbl-agent_login_activity) |
 | Pick a store | The store directory lists only stores that pass the chat-eligibility SQL and have agent access enabled. | `AgentStoreResolver`, `KnowledgeBaseChatEligibilitySql` | reads [`knowledge_bases`](#tbl-knowledge_bases), [`documents`](#tbl-documents), [`document_index_files`](#tbl-document_index_files) |
 | Ask | `POST` to the agent store-chat start action. The question is validated, the canonical thread is found or created, and the question is stored. | Agent `StartAction` → `AskKnowledgeBaseService::ask()` | writes [`conversations`](#tbl-conversations), [`messages`](#tbl-messages) |
 | Answer | A forced `file_search` call against this KB's vector store; citations are resolved to local documents; the grounding verifier accepts the answer or replaces it with the fixed fallback. Exactly one active answer per question is enforced by a unique index. | `InstructionBuilder`, `OpenAiChatCompletionProvider`, `CitationResolver`, `GroundingVerifier`, `insertActiveAnswer()` | writes [`messages`](#tbl-messages) |
@@ -8442,7 +8513,7 @@ flowchart TD
 
 - **Store Chat** needs: stores synced → KB provisioned (needs `source_active` and `agent_enabled`) → a qualifying
   document indexed. All three steps need `kf:worker:run`.
-- **Agent sign-in fallback** needs a fresh agents mirror (synced within 72 h).
+- **Agent sign-in fallback** needs the Order58 Integration API (account search and account record) as well as the validate API; it no longer reads the agents mirror.
 - **Practice scoring** needs the original order and its lines (Case Order sync), the demo-order file (external
   listener + import) and, for listening, an imported and transcribed call.
 - **AI audio** needs a completed transcription; a correction marks existing renditions stale.
@@ -9201,7 +9272,7 @@ open until it expires (`DbLoginThrottle::windowExpired()`).
 <a id="tbl-agent_login_activity"></a>
 ### 7.6 agent_login_activity
 
-**Purpose:** "who has used this system, and when" for Order58 agents — usage state (first seen, last seen, count), not an
+**Purpose:** "who has used this system, and when" for Order58 agents, operation users and trainees — usage state (first seen, last seen, count), not an
 audit trail. Kept separate from the `order58_agents` mirror so a sync can never overwrite or sweep local truth.
 **Owner:** [Agent](#mod-agent); read by [Reports](#mod-reports). **Created by:** `M260812110000CreateAgentLoginActivity`.
 **Rows:** 8.
@@ -9210,6 +9281,7 @@ audit trail. Kept separate from the `order58_agents` mirror so a sync can never 
 |---|---|
 | `agent_admin_id` BIGINT UNSIGNED | Order58 `admin_id`; UNIQUE `ux_agent_login_activity_admin`; CHECK `> 0`. |
 | `username`, `display_name` | Refreshed on every login so a renamed agent reads correctly without joining the mirror. |
+| `user_type` VARCHAR(16) NULL | `AGENT`, `OPERATION` or `TRAINEE` (CHECK `chk_agent_login_activity_user_type`); rewritten on every successful sign-in from the signed-in role. Added by `M261207120100AddAgentLoginActivityUserType`, which backfilled existing rows from `order58_agents` (exact-case match on `agent`/`operation`/`trainee`); a row with no matching mirror row was left NULL until that person's next sign-in. |
 | `first_login_at` | Written once, on the first login recorded after the table existed — never backfilled, never updated. |
 | `last_login_at`, `login_count` | `login_count` CHECK `> 0`; incremented by the database. |
 
@@ -9270,7 +9342,7 @@ vector store. Three kinds exist: one per Order58 store (`source_system = 'order5
   `recoverStuck()` (provisioning older than a threshold → pending).
 - `src/KnowledgeBase/Infrastructure/KnowledgeBaseChatEligibilitySql.php` — SQL fragments that decide chat availability
   (`reasonCase()`, `isEligible()`), reused by `DbStoreDirectoryReader`, `DbAgentStoreDirectory` and `StoreChatAvailabilityFilter`.
-- Other readers: `DbDocumentProcessingRepository` (only documents of `ready` KBs are processed), `DbTrustedAgentDirectory`,
+- Other readers: `DbDocumentProcessingRepository` (only documents of `ready` KBs are processed),
   `DbAudioStoreLookup`, `DbTranscriptionJobRepository` (store names), `DbChatReportReader`, `DbRuleReportReader`,
   `RuleLifecycleRepairPreview`.
 
@@ -9794,7 +9866,7 @@ protected request. **Owner:** [Order58 sync](#mod-order58-sync); authorization r
 | Column | Meaning / values |
 |---|---|
 | `admin_id` BIGINT UNSIGNED | Order58 user id; UNIQUE `ux_order58_agents_admin`. This is the id every polymorphic actor column stores for the `agent`/`operation` realms — never the local `id`, which a mirror rebuild would re-point. |
-| `username` | **Not unique** (real collisions exist upstream; `DbTrustedAgentDirectory` fetches `LIMIT 2` to detect ambiguity). |
+| `username` | **Not unique** (real collisions exist upstream; Order58 itself has duplicate usernames, which is why the sign-in fallback refuses an ambiguous name — it reads accounts from the Integration API, not this table). |
 | `first_name`, `last_name`, `email_address`, `contact_number` | Personal data mirrored from Order58. |
 | `role` | Upstream role (observed `1` everywhere). |
 | `status` VARCHAR(32) | Observed `active`, `inactive`, `disable`. Sweep sets `inactive`. Login requires `active`. |
@@ -9807,8 +9879,7 @@ protected request. **Owner:** [Order58 sync](#mod-order58-sync); authorization r
 `markSeen()`, `deactivateNotSeen()` (sets `status = 'inactive'`), `findAllForDisplay()`, `countAll()`, `countActive()`; driver
 the `agents` sync (scheduled daily at 01:00 New York by `kf:order58:schedule-agents`). Authorization readers:
 `src/Agent/Infrastructure/DbAgentEligibilityReader.php` → `currentRoleFor()` (single-row lookup on every protected request;
-fails closed on DB error), `src/Agent/Infrastructure/DbTrustedAgentDirectory.php` → `findActiveAgentByUsername()` (fallback
-login path), `src/Agent/Web/Middleware/RequireOrderTestingAccessMiddleware.php`, `src/Shared/Web/Actor/CurrentActor.php`.
+fails closed on DB error) — not read at sign-in since 2026-12-07 — `src/Agent/Web/Middleware/RequireOrderTestingAccessMiddleware.php`, `src/Shared/Web/Actor/CurrentActor.php`.
 Name joins: audio repositories, `DbTestAttemptRepository`, `DbPracticeResultsReader`, `DbChatReportReader`.
 **Lifecycle:** upsert per agents sync; unseen users set `inactive`; never deleted (a mirror prune is exactly why no other
 table has an FK to it).
@@ -10352,14 +10423,14 @@ UPDATE` on id 1), `read()`; reader `src/AudioToText/Application/WorkerHealthServ
 
 **Purpose:** "who set out to test what": written when a person clicks through to Order58 to place a demo order for a source
 order; the time window is used to attribute the demo orders that arrive. **Owner:** [Order testing](#mod-order-testing).
-**Created by:** `M261007100000CreateOrderTestingTables`; CHECK widened by `M261012120000AllowOperationInitiator` and
-`M261014180000AllowAgentInitiator`. **Rows:** 29 (ADMIN 24, AGENT 5; all `EXPIRED`).
+**Created by:** `M261007100000CreateOrderTestingTables`; CHECK widened by `M261012120000AllowOperationInitiator`,
+`M261014180000AllowAgentInitiator` and `M261207120000AllowTraineeInitiator`. **Rows:** 29 (ADMIN 24, AGENT 5; all `EXPIRED`).
 
 | Column | Meaning / values |
 |---|---|
 | `public_id` | UNIQUE random id. |
 | `store_source_id`, `source_order_id` | The source order (Order58 ids). |
-| `initiated_by_type`, `initiated_by_id` | `ADMIN` (`admin_users.id`), `OPERATION` or `AGENT` (Order58 `admin_id`) (CHECK). |
+| `initiated_by_type`, `initiated_by_id` | `ADMIN` (`admin_users.id`), `OPERATION`, `AGENT` or `TRAINEE` (Order58 `admin_id`) (CHECK). TRAINEE rows come from the Practice Order step of an AI Order Training session. |
 | `status` | `STARTED`, `MATCHED`, `EXPIRED`, `CANCELLED` (CHECK; `AttemptStatus`). STARTED/MATCHED hold the slot. **`CANCELLED` is never written by code.** |
 | `started_at`, `expires_at` | Window; `expires_at` is written at creation (`ORDER_TESTING_ATTEMPT_TTL_MINUTES`, default 60) so a later TTL change cannot alter it. |
 | `matched_at`, `matched_demo_order_id` | First demo order this attempt produced (Order58 demo id, not a local row id); written once. |
@@ -12896,6 +12967,8 @@ The same five steps work for every screen: **URL → `routes.php` → `Web/*/Act
 | Date | Commit analysed | Author | Change |
 |---|---|---|---|
 | 2026-10-31 | `379c58a` (`main`) | Generated by Claude Code for the project owner | First complete version. Written from a module-by-module reading of the source and the live development schema. The file was empty before. It supersedes the earlier `docs/PROJECT_GUIDE.md`, `docs/knowledge-foge.txt` and `docs/project_flow.txt` where they disagree ([§13.7](#sec-status-docs)). |
+
+| 2026-12-07 | working tree on `74632ba` (uncommitted) | Generated by Claude Code for the project owner | Order58 trainees: fourth realm `TRAINEE` (§4.1, §4.6, new [§4.13](#sec-trainee)); `agent_login_activity.user_type` (§7.6); `order_testing_attempts` CHECK admits TRAINEE (§7.43); trainee → agent ownership on the AI Order Training agent mount. Sign-in made Order58-only: the fallback reads the account from the Integration API (`GET /agents?search=`, `GET /agents/{admin_id}`) instead of `order58_agents`, the admin-name check asks Order58, `DbTrustedAgentDirectory` removed (§4.1, §4.2, §5.6, §10). AI Order Training itself is not yet otherwise described in this document. |
 
 ### 16.1 How to keep this document current
 
