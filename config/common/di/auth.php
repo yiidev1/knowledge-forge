@@ -9,6 +9,9 @@ use App\Auth\Domain\PasswordHasherInterface;
 use App\Auth\Infrastructure\DbAdminUserRepository;
 use App\Auth\Infrastructure\DbLoginThrottle;
 use App\Auth\Infrastructure\NativePasswordHasher;
+use App\UserManagement\Application\ImpersonationSettings;
+use App\UserManagement\Domain\ImpersonationAuditRepositoryInterface;
+use App\UserManagement\Infrastructure\DbImpersonationAuditRepository;
 
 /** @var array $params */
 
@@ -24,6 +27,15 @@ return [
             'maxAttempts' => $params['app/auth']['maxLoginAttempts'],
             'windowMinutes' => $params['app/auth']['loginWindowMinutes'],
             'lockoutMinutes' => $params['app/auth']['loginLockoutMinutes'],
+        ],
+    ],
+
+    // The permanent impersonation audit (impersonation_sessions, impersonation_events).
+    ImpersonationAuditRepositoryInterface::class => DbImpersonationAuditRepository::class,
+
+    ImpersonationSettings::class => [
+        '__construct()' => [
+            'maxMinutes' => $params['app/auth']['impersonationMaxMinutes'],
         ],
     ],
 ];

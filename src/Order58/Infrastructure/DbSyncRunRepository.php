@@ -59,6 +59,31 @@ final readonly class DbSyncRunRepository implements SyncRunRepositoryInterface
         return (int) $this->connection->getLastInsertId();
     }
 
+    public function startNow(Order58SyncType $type, ?int $scopeRef, ?int $requestedByAdminId, DateTimeImmutable $now): ?int
+    {
+        $ts = DbDateTime::format($now);
+
+        try {
+            $this->connection->createCommand()->insert(self::TABLE, [
+                'type' => $type->value,
+                'scope_ref' => $scopeRef,
+                'status' => SyncRunStatus::Running->value,
+                'attempts' => 1,
+                'requested_by_admin_id' => $requestedByAdminId,
+                'progress_json' => (string) json_encode((new SyncProgress())->toArray()),
+                'claimed_at' => $ts,
+                'started_at' => $ts,
+                'created_at' => $ts,
+                'updated_at' => $ts,
+            ])->execute();
+        } catch (IntegrityException) {
+            // The same unique `active_key` as enqueue(): a run of this operation is already queued or running.
+            return null;
+        }
+
+        return (int) $this->connection->getLastInsertId();
+    }
+
     public function hasActive(Order58SyncType $type, ?int $scopeRef): bool
     {
         return (int) $this->connection

@@ -7,6 +7,8 @@ namespace App\Agent\Web\Middleware;
 use App\Agent\Application\CurrentAgent;
 use App\Agent\Domain\AgentEligibilityReaderInterface;
 use App\Agent\Domain\AgentIdentityStoreInterface;
+use App\Agent\Domain\Order58Role;
+use App\Auth\Application\CurrentImpersonation;
 use App\Shared\Domain\Exception\NotFoundException;
 use App\Shared\Web\Actor\CurrentActor;
 use App\Shared\Web\Actor\PracticeStoreScope;
@@ -60,6 +62,7 @@ final readonly class RequirePracticeOrdersMiddleware implements MiddlewareInterf
         private PracticeStoreScope $scope,
         private CurrentRoute $currentRoute,
         private Redirect $redirect,
+        private CurrentImpersonation $impersonation = new CurrentImpersonation(),
     ) {}
 
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
@@ -72,7 +75,11 @@ final readonly class RequirePracticeOrdersMiddleware implements MiddlewareInterf
             return $this->redirect->toRoute('agent.login.show');
         }
 
-        $role = $this->eligibility->currentRoleFor($identity->adminId);
+        // The directory decides — except for a checked administrator impersonation of this very account, whose
+        // role Order58 verified when it began and which may act as an inactive or disabled account.
+        $role = $this->impersonation->covers($identity->adminId)
+            ? Order58Role::fromUserType($identity->userType)
+            : $this->eligibility->currentRoleFor($identity->adminId);
 
         if ($role === null) {
             // Disabled, deleted, or no longer an admitted type. Clear the session so the next request

@@ -3,8 +3,10 @@
 declare(strict_types=1);
 
 use App\Auth\Application\CurrentAdmin;
+use App\Auth\Application\CurrentImpersonation;
 use App\Shared\Web\Flash\FlashMessages;
 use App\Shared\Web\Support\AlphabetIndex;
+use App\UserManagement\Web\UserManagementAsset;
 use App\Web\Shared\Layout\Admin\AdminAsset;
 use Yiisoft\Html\Html;
 use Yiisoft\Router\CurrentRoute;
@@ -23,9 +25,15 @@ use Yiisoft\Yii\View\Renderer\Csrf;
  * @var \App\Agent\Application\CurrentAgent $currentAgent
  * @var FlashMessages $flash
  * @var Csrf $csrf
+ * @var CurrentImpersonation $impersonation
  */
 
 $assetManager->register(AdminAsset::class);
+// While an administrator is logged in as an Order58 user, every page carries the banner (and its styles).
+$impersonating = $impersonation->isActive();
+if ($impersonating) {
+    $assetManager->register(UserManagementAsset::class);
+}
 $this->addCssFiles($assetManager->getCssFiles());
 $this->addCssStrings($assetManager->getCssStrings());
 $this->addJsFiles($assetManager->getJsFiles());
@@ -82,6 +90,9 @@ $this->beginPage();
     ]) ?>
 
     <div class="main">
+        <?php if ($impersonating): ?>
+            <?= $this->render(__DIR__ . '/_impersonation', ['impersonation' => $impersonation, 'urlGenerator' => $urlGenerator, 'csrf' => $csrf]) ?>
+        <?php endif; ?>
         <div class="topbar">
             <div class="topbar__inner">
                 <?= $this->render(__DIR__ . '/_breadcrumbs', [

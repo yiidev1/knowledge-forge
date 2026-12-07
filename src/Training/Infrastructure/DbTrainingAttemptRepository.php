@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Training\Infrastructure;
 
+use App\Shared\Application\Impersonation\ImpersonationMarker;
 use App\Shared\Infrastructure\Db\DbDateTime;
 use App\Training\Domain\TrainingAttempt;
 use DateTimeImmutable;
@@ -29,7 +30,11 @@ final readonly class DbTrainingAttemptRepository
 {
     private const TABLE = '{{%ai_training_attempts}}';
 
-    public function __construct(private ConnectionInterface $connection) {}
+    public function __construct(
+        private ConnectionInterface $connection,
+        /** Set only while an administrator is impersonating: stamps `impersonation_session_id` on a new attempt. */
+        private ImpersonationMarker $impersonation = new ImpersonationMarker(),
+    ) {}
 
     /**
      * The person's open attempt on this order, or a new one. A double click or a second tab resumes the
@@ -66,6 +71,8 @@ final readonly class DbTrainingAttemptRepository
                 'actor_type' => $actorType,
                 'actor_id' => $actorId,
                 'actor_name' => $actorName,
+                // Which administrator impersonation created it, or NULL when the user did.
+                'impersonation_session_id' => $this->impersonation->sessionId(),
                 'status' => 'OPEN',
                 'call_status' => 'NOT_STARTED',
                 'expected_json' => self::json($expected),

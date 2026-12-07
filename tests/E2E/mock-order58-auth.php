@@ -28,7 +28,9 @@ declare(strict_types=1);
  *      The accounts are the fixture users (their Order58 values) plus `extra_accounts` (e.g. a disabled
  *      duplicate of a username). Same envelope as the real API — {success, data, pagination, meta} — with
  *      every agent field the real API sends; 404 NOT_FOUND for an unknown id; 500 for a search touching a
- *      login listed in `identity_down`, to play an Order58 outage.
+ *      login listed in `identity_down`, or a lookup of that login's id, to play an Order58 outage. Without a
+ *      search term it is the paginated agents list the Agents sync reads (`agents_list_delay_ms` slows it,
+ *      `agents_list_error: true` → 400).
  */
 
 const DUMMY_TOKEN = 'Bearer e2e-dummy-token';
@@ -96,6 +98,17 @@ $record = static fn(array $a): array => [
 
 if ($path === '/agents' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
     $term = mb_strtolower((string) ($_GET['search'] ?? ''));
+    // The agents LIST (no search term — what the Agents sync reads): optionally slow, to watch a sync in
+    // progress, or refused, to play a sync that fails.
+    if ($term === '' && is_array($fixture) && is_int($fixture['agents_list_delay_ms'] ?? null)) {
+        usleep(1000 * $fixture['agents_list_delay_ms']);
+    }
+    if ($term === '' && is_array($fixture) && ($fixture['agents_list_error'] ?? false) === true) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => ['code' => 'BAD_REQUEST', 'message' => 'Bad request.']]);
+
+        return;
+    }
     foreach (is_array($fixture) ? ($fixture['identity_down'] ?? []) : [] as $down) {
         if ($term !== '' && str_contains(mb_strtolower((string) $down), $term)) {
             http_response_code(500);
@@ -121,6 +134,14 @@ if ($path === '/agents' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
 if (preg_match('#^/agents/(\d+)$#', $path, $m) === 1 && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
     foreach ($accounts as $a) {
         if ((int) $a['admin_id'] === (int) $m[1]) {
+            // The same outage for the account lookup, for a login listed in `identity_down`.
+            if (in_array((string) $a['username'], is_array($fixture) ? ($fixture['identity_down'] ?? []) : [], true)) {
+                http_response_code(500);
+                echo json_encode(['success' => false, 'error' => ['code' => 'SERVER_ERROR', 'message' => 'Internal error.']]);
+
+                return;
+            }
+
             echo json_encode(['success' => true, 'data' => $record($a), 'meta' => []]);
 
             return;

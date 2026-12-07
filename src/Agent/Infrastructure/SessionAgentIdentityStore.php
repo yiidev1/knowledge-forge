@@ -6,6 +6,7 @@ namespace App\Agent\Infrastructure;
 
 use App\Agent\Domain\AgentIdentity;
 use App\Agent\Domain\AgentIdentityStoreInterface;
+use App\Auth\Infrastructure\SessionImpersonationStore;
 use Yiisoft\Session\SessionInterface;
 
 use function is_array;
@@ -25,6 +26,9 @@ final readonly class SessionAgentIdentityStore implements AgentIdentityStoreInte
     public function store(AgentIdentity $identity): void
     {
         $this->session->regenerateId();
+        // A genuine Order58 sign-in ends any administrator impersonation in this session; the impersonation
+        // itself writes its context only after storing the identity.
+        $this->session->remove(SessionImpersonationStore::SESSION_KEY);
         $this->session->set(self::SESSION_KEY, $identity->toArray());
     }
 
@@ -38,6 +42,9 @@ final readonly class SessionAgentIdentityStore implements AgentIdentityStoreInte
     public function clear(): void
     {
         $this->session->remove(self::SESSION_KEY);
+        // Sign-out, a revoked session or a sign-in to the other realm: an impersonation never outlives the
+        // identity it was acting as.
+        $this->session->remove(SessionImpersonationStore::SESSION_KEY);
         $this->session->regenerateId();
     }
 }

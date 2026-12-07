@@ -7,8 +7,10 @@ namespace App\Agent\Web\Middleware;
 use App\Agent\Application\CurrentAgent;
 use App\Agent\Domain\AgentEligibilityReaderInterface;
 use App\Agent\Domain\AgentIdentityStoreInterface;
+use App\Agent\Domain\Order58Role;
 use App\Auth\Application\AdminIdentityStoreInterface;
 use App\Auth\Application\CurrentAdmin;
+use App\Auth\Application\CurrentImpersonation;
 use App\Auth\Domain\AdminUserRepositoryInterface;
 use App\Shared\Web\Actor\CurrentActor;
 use App\Shared\Web\Actor\OrderTestingJobScope;
@@ -73,6 +75,7 @@ final readonly class RequireOrderTestingAccessMiddleware implements MiddlewareIn
         private OrderTestingJobScope $jobScope,
         private CurrentRoute $currentRoute,
         private Redirect $redirect,
+        private CurrentImpersonation $impersonation = new CurrentImpersonation(),
     ) {}
 
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
@@ -131,8 +134,12 @@ final readonly class RequireOrderTestingAccessMiddleware implements MiddlewareIn
             return $this->redirect->toRoute('auth.login.show');
         }
 
-        // Authoritative on this request, not whatever the session recorded at sign-in.
-        $role = $this->eligibility->currentRoleFor($identity->adminId);
+        // Authoritative on this request, not whatever the session recorded at sign-in — except for a checked
+        // administrator impersonation of this very account, whose role Order58 verified when it began and
+        // which may act as an inactive or disabled account (User Management). A genuine session never has one.
+        $role = $this->impersonation->covers($identity->adminId)
+            ? Order58Role::fromUserType($identity->userType)
+            : $this->eligibility->currentRoleFor($identity->adminId);
 
         if ($role === null) {
             // Disabled, deleted, or no longer an admitted type. Clear the session so the next request

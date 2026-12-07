@@ -122,6 +122,14 @@ $items = [
         'route' => 'order58.recent-calls',
         'match' => ['order58.recent-calls'],
     ],
+    // Order58 agents, operation users and trainees, and "Login as User". Administrators only: it is in the
+    // administrator route group and absent from the operation allow-list below.
+    [
+        'label' => 'User Management',
+        'icon' => '👥',
+        'route' => 'admin.users',
+        'match' => ['admin.users'],
+    ],
 ];
 
 $navItems = [];
@@ -169,6 +177,8 @@ $signedInName = $admin?->username() ?? $operator?->displayName;
 $logoutRoute = $admin !== null ? 'auth.logout' : ($operator !== null ? 'agent.logout' : null);
 
 $adminName = $signedInName;
+// Display only: an operation user is labelled as one. The gates, not this label, decide what each realm may do.
+$roleLabel = $admin !== null ? 'Administrator' : 'Operation';
 $logoutUrl = $logoutRoute !== null ? $urlGenerator->generate($logoutRoute) : null;
 $csrfInput = $logoutRoute !== null ? (string) $csrf->hiddenInput() : '';
 
@@ -196,7 +206,7 @@ $csrfInput = $logoutRoute !== null ? (string) $csrf->hiddenInput() : '';
     <?php if ($adminName !== null && $logoutUrl !== null): ?>
         <div class="sidebar__user">
             <div class="sidebar__user-name"><?= Html::encode($adminName) ?></div>
-            <div class="sidebar__user-role">Administrator</div>
+            <div class="sidebar__user-role"><?= $roleLabel ?></div>
             <form class="sidebar__logout" method="post" action="<?= Html::encode($logoutUrl) ?>">
                 <?= $csrfInput ?>
                 <button type="submit" class="btn btn--secondary btn--sm btn--block">Sign out</button>

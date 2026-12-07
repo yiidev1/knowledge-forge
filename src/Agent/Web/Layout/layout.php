@@ -3,8 +3,10 @@
 declare(strict_types=1);
 
 use App\Agent\Application\CurrentAgent;
+use App\Auth\Application\CurrentImpersonation;
 use App\Shared\Web\Flash\FlashMessages;
 use App\Shared\Web\Support\AlphabetIndex;
+use App\UserManagement\Web\UserManagementAsset;
 use App\Web\Shared\Layout\Admin\AdminAsset;
 use Yiisoft\Aliases\Aliases;
 use Yiisoft\Html\Html;
@@ -23,9 +25,15 @@ use Yiisoft\Yii\View\Renderer\Csrf;
  * @var CurrentAgent $currentAgent
  * @var FlashMessages $flash
  * @var Csrf $csrf
+ * @var CurrentImpersonation $impersonation
  */
 
 $assetManager->register(AdminAsset::class);
+// While an administrator is logged in as this user, every page carries the banner (and its styles).
+$impersonating = $impersonation->isActive();
+if ($impersonating) {
+    $assetManager->register(UserManagementAsset::class);
+}
 $this->addCssFiles($assetManager->getCssFiles());
 $this->addCssStrings($assetManager->getCssStrings());
 $this->addJsFiles($assetManager->getJsFiles());
@@ -71,6 +79,9 @@ $this->beginPage();
         ]) ?>
 
         <div class="main">
+            <?php if ($impersonating): ?>
+                <?= $this->render($aliases->get('@src') . '/Web/Shared/Layout/Admin/_impersonation', ['impersonation' => $impersonation, 'urlGenerator' => $urlGenerator, 'csrf' => $csrf]) ?>
+            <?php endif; ?>
             <div class="content">
                 <?= $this->render($aliases->get('@src') . '/Web/Shared/Layout/Admin/_flash', ['messages' => $flashMessages]) ?>
                 <?= $content ?>

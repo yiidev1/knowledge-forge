@@ -6,6 +6,7 @@ use App\Environment;
 use App\Shared\Web\Middleware\BasePathMiddleware;
 use App\Shared\Web\Middleware\CorrelationIdMiddleware;
 use App\Shared\Web\Middleware\SecurityHeadersMiddleware;
+use App\UserManagement\Web\ImpersonationMiddleware;
 use App\Web\NotFound\NotFoundHandler;
 use Yiisoft\Csrf\CsrfTokenMiddleware;
 use Yiisoft\Definitions\DynamicReference;
@@ -41,6 +42,9 @@ return [
                         BasePathMiddleware::class,
                         SessionMiddleware::class,
                         CsrfTokenMiddleware::class,
+                        // An administrator's "Login as User": time limit, banner, audit. One session read
+                        // and nothing else for every other session.
+                        ImpersonationMiddleware::class,
                         RequestCatcherMiddleware::class,
                         Router::class,
                     ],

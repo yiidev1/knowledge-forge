@@ -9,6 +9,7 @@ use App\OrderTesting\Domain\AttemptStatus;
 use App\OrderTesting\Domain\InitiatorType;
 use App\OrderTesting\Domain\TestAttempt;
 use App\OrderTesting\Domain\TestAttemptRepositoryInterface;
+use App\Shared\Application\Impersonation\ImpersonationMarker;
 use DateTimeImmutable;
 use DateTimeZone;
 use RuntimeException;
@@ -57,7 +58,11 @@ final readonly class DbTestAttemptRepository implements TestAttemptRepositoryInt
     /** The two statuses that still hold the slot. See {@see AttemptStatus::isOpen()}. */
     private const OPEN = [AttemptStatus::Started->value, AttemptStatus::Matched->value];
 
-    public function __construct(private ConnectionInterface $connection) {}
+    public function __construct(
+        private ConnectionInterface $connection,
+        /** Set only while an administrator is impersonating: stamps `impersonation_session_id` on a new attempt. */
+        private ImpersonationMarker $impersonation = new ImpersonationMarker(),
+    ) {}
 
     /**
      * The name behind an attempt, joined on the realm as well as the id.
@@ -142,6 +147,8 @@ final readonly class DbTestAttemptRepository implements TestAttemptRepositoryInt
                     'source_order_id' => $sourceOrderId,
                     'initiated_by_type' => $type->value,
                     'initiated_by_id' => $initiatedById,
+                    // Which administrator impersonation created it, or NULL when the user did.
+                    'impersonation_session_id' => $this->impersonation->sessionId(),
                     'status' => AttemptStatus::Started->value,
                     'started_at' => $stamp,
                     'expires_at' => self::stamp($expiresAt),

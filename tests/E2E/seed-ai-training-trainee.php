@@ -99,6 +99,11 @@ const IDENTITY_DOWN = ['__kf_e2e_tr_fb_identity_down__'];
 $ids = array_merge(array_map(static fn(array $u): int => $u[0], array_values(USERS)), array_column(EXTRA_ACCOUNTS, 'admin_id'));
 
 // ---- cleanup first, so a re-run starts clean
+// The fixture administrator's impersonation audit (user-management.js), if those tables exist yet.
+if ($c->getTableSchema('{{%impersonation_sessions}}') !== null) {
+    $c->createCommand()->delete('{{%impersonation_events}}', ['admin_username' => ADMIN])->execute();
+    $c->createCommand()->delete('{{%impersonation_sessions}}', ['admin_username' => ADMIN])->execute();
+}
 $c->createCommand()->delete('{{%admin_users}}', ['username' => ADMIN])->execute();
 $c->createCommand()->delete('{{%order58_agents}}', ['admin_id' => $ids])->execute();
 $c->createCommand()->delete('{{%agent_login_activity}}', ['agent_admin_id' => $ids])->execute();

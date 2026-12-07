@@ -74,6 +74,8 @@ final class Environment
         'AUTH_MAX_LOGIN_ATTEMPTS' => ['type' => 'int', 'default' => 5, 'min' => 1, 'max' => 100],
         'AUTH_LOGIN_WINDOW_MINUTES' => ['type' => 'int', 'default' => 15, 'min' => 1, 'max' => 1440],
         'AUTH_LOGIN_LOCKOUT_MINUTES' => ['type' => 'int', 'default' => 15, 'min' => 1, 'max' => 1440],
+        // User Management: the longest an administrator may act as an Order58 user before the session ends.
+        'AUTH_IMPERSONATION_MAX_MINUTES' => ['type' => 'int', 'default' => 60, 'min' => 1, 'max' => 480],
 
         // Database.
         'DB_HOST' => ['type' => 'string', 'default' => '127.0.0.1'],

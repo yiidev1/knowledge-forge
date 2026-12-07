@@ -23,6 +23,8 @@ final readonly class SessionAdminIdentityStore implements AdminIdentityStoreInte
         // Regenerate BEFORE writing the identity: a new session id after authentication defeats session
         // fixation, where an attacker fixes a victim's pre-login session id and rides it afterwards.
         $this->session->regenerateId();
+        // A genuine sign-in (or the end of an impersonation) never carries an impersonation context along.
+        $this->session->remove(SessionImpersonationStore::SESSION_KEY);
         $this->session->set(self::SESSION_KEY, $adminId);
     }
 
@@ -36,6 +38,7 @@ final readonly class SessionAdminIdentityStore implements AdminIdentityStoreInte
     public function clear(): void
     {
         $this->session->remove(self::SESSION_KEY);
+        $this->session->remove(SessionImpersonationStore::SESSION_KEY);
         // Destroy the whole session so no residual data survives a logout, and regenerate so the old
         // cookie value can never be reused.
         $this->session->regenerateId();

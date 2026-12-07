@@ -56,6 +56,7 @@ use App\Rules\Web\Report as RulesReport;
 use App\Rules\Web\Review as RulesReview;
 use App\Rules\Web\RulesList as RulesList;
 use App\Shared\Web\Middleware\DomainExceptionMiddleware;
+use App\UserManagement\Web as UserManagement;
 use App\Web\Dashboard;
 use App\Web\SignIn;
 use Yiisoft\Http\Method;
@@ -74,6 +75,13 @@ return [
     Route::post('/login')
         ->action(SignIn\AuthenticateAction::class)
         ->name('auth.login'),
+
+    // Return to Admin. In no group on purpose — at that moment the browser is signed in as the Order58 user,
+    // so no administrator gate would admit it. The way back exists only in the server-side session that
+    // started the impersonation; for anybody else it restores nothing. POST + CSRF.
+    Route::post('/impersonation/stop')
+        ->action(UserManagement\StopAction::class)
+        ->name('impersonation.stop'),
 
     // The Order58 sign-in's old address. GET redirects to /login, so bookmarks, the agent gates and the
     // agent sign-out all still land on the one form; POST still signs an agent or operation user in, for a
@@ -479,6 +487,20 @@ return [
             Route::get('/admin/order58/recent-calls/receipt')
                 ->action(Order58RecentCalls\ReceiptAction::class)
                 ->name('order58.recent-calls.receipt'),
+
+            // User Management: Order58 agents, operation users and trainees, and "Login as User". In this
+            // group, so administrators only; the start is POST + CSRF and asks Order58 before switching.
+            Route::get('/admin/users')
+                ->action(UserManagement\IndexAction::class)
+                ->name('admin.users'),
+            Route::post('/admin/users/{adminId:\d{1,18}}/impersonate')
+                ->action(UserManagement\StartAction::class)
+                ->name('admin.users.impersonate'),
+            // Sync Users: runs the existing Order58 agents sync now, in the request (POST + CSRF; called with
+            // fetch, JSON outcome). No queued job.
+            Route::post('/admin/users/sync')
+                ->action(UserManagement\SyncUsersAction::class)
+                ->name('admin.users.sync'),
 
             // Dedicated Admin Rule Chat against the hidden global-rules knowledge base (not store chat).
             Route::get('/admin/rule-chat')

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Agent\Application\CurrentAgent;
 use App\Auth\Application\CurrentAdmin;
+use App\Auth\Application\CurrentImpersonation;
 use App\Environment;
 use App\Shared\ApplicationParams;
 use App\Shared\Web\Flash\FlashMessages;
@@ -26,6 +27,7 @@ return [
         'maxLoginAttempts' => Environment::int('AUTH_MAX_LOGIN_ATTEMPTS'),
         'loginWindowMinutes' => Environment::int('AUTH_LOGIN_WINDOW_MINUTES'),
         'loginLockoutMinutes' => Environment::int('AUTH_LOGIN_LOCKOUT_MINUTES'),
+        'impersonationMaxMinutes' => Environment::int('AUTH_IMPERSONATION_MAX_MINUTES'),
     ],
 
     'app/db' => [
@@ -354,6 +356,8 @@ return [
             // notifications. Resolved per request, so on a public page currentAdmin is simply empty.
             'currentAdmin' => Reference::to(CurrentAdmin::class),
             'currentAgent' => Reference::to(CurrentAgent::class),
+            // An administrator's "Login as User", for the banner both layouts draw while it lasts.
+            'impersonation' => Reference::to(CurrentImpersonation::class),
             'flash' => Reference::to(FlashMessages::class),
         ],
     ],

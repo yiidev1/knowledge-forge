@@ -65,6 +65,11 @@ final class InMemorySyncRunRepository implements SyncRunRepositoryInterface
         return $this->nextEnqueueId++;
     }
 
+    public function startNow(Order58SyncType $type, ?int $scopeRef, ?int $requestedByAdminId, DateTimeImmutable $now): ?int
+    {
+        throw self::unused();
+    }
+
     public function hasActive(Order58SyncType $type, ?int $scopeRef): bool
     {
         throw self::unused();

@@ -728,7 +728,10 @@ its own key and regenerates the id (flash messages, the CSRF token and any other
 - Session ids are regenerated on every successful login and logout (both identity stores).
 - **No idle or absolute session timeout is implemented by the application** [Inferred from code: nothing
   stores a login timestamp in the session]; lifetime is whatever PHP's `session.gc_maxlifetime` and the
-  browser-session cookie give.
+  browser-session cookie give. The one exception is an administrator's "Login as User" session, capped at
+  `AUTH_IMPERSONATION_MAX_MINUTES` (default 60) from its start ([§4.14](#sec-impersonation)).
+- A third session key, `kf.impersonation`, exists only while an administrator is logged in as an Order58 user;
+  both identity stores drop it whenever they store or clear an identity ([§4.14](#sec-impersonation)).
 
 ### 4.4 Login throttling
 
@@ -911,9 +914,13 @@ There is no single audit log. These tables record who did what (owners document 
 | [order_testing_attempts](#tbl-order_testing_attempts), [order_testing_verification_events](#tbl-order_testing_verification_events) | Who opened a Demo URL, who verified an order ([Order testing](#mod-order-testing)). |
 | [agent_playback_sessions](#tbl-agent_playback_sessions), [agent_playback_events](#tbl-agent_playback_events) | What agents listened to on the practice surface ([Practice](#mod-practice)). |
 | [document_processing_events](#tbl-document_processing_events), [integration_sync_runs](#tbl-integration_sync_runs), [ai_operations](#tbl-ai_operations) | Background processing history ([§10](#sec-background)). |
+| [impersonation_sessions](#tbl-impersonation_sessions), [impersonation_events](#tbl-impersonation_events) | Administrator "Login as User": each impersonation, refused starts, and every state-changing request made while impersonating ([§4.14](#sec-impersonation)). |
 
 Every request also carries a random correlation id (`X-Correlation-Id` response header, stamped on every
 log record), and the web tier logs to `@runtime/logs/app.log` (`config/web/params.php`, `config/common/di/logger.php`).
+Administrator impersonation ("Login as User") is audited in [impersonation_sessions](#tbl-impersonation_sessions) and
+[impersonation_events](#tbl-impersonation_events), and also in that log under category `kf.impersonation`
+([§4.14](#sec-impersonation)).
 
 <a id="sec-modules"></a>
 <a id="sec-trainee"></a>
@@ -979,6 +986,156 @@ sign-in for the life of the session (as the agent area always has): a trainee or
 Order58 keeps their open session until it ends. The original Practice Orders and Order Testing gates still re-read
 the mirror on every request and revoke there. A proposal to re-validate open sessions against Order58
 (`GET /agents/{admin_id}` every few minutes, with a grace period during an outage) exists but is not implemented.
+
+<a id="sec-impersonation"></a>
+### 4.14 User Management and administrator impersonation ("Login as User") (added 2026-12-07)
+
+**What it is.** An administrator-only page, **User Management** (`GET /admin/users`, sidebar entry 👥, last in the
+administrator menu), listing every Order58 agent, operation user and trainee, with a **Login as User** button that
+lets the administrator see Knowledge Forge exactly as that user does — without the user's password — and a
+**Return to Admin** button to come back. Module: `src/UserManagement/` (Web: `IndexAction`, `StartAction`,
+`StopAction`, `ImpersonationMiddleware`, `UserManagementAsset`; Application: `ImpersonationService`,
+`ImpersonationAudit`, `ImpersonationOutcome`, `ImpersonationSettings`; Domain: `UserListQuery`, `ManagedUser`,
+`ImpersonationAuditRepositoryInterface`; Infrastructure: `DbManagedUserReader`, `DbImpersonationAuditRepository`).
+Session pieces live in `src/Auth/` (`Application/ImpersonationContext`, `ImpersonationStoreInterface`,
+`CurrentImpersonation`; `Infrastructure/SessionImpersonationStore`); the request marker the attempt repositories
+read is `src/Shared/Application/Impersonation/ImpersonationMarker`. Banner:
+`src/Web/Shared/Layout/Admin/_impersonation.php`, drawn by the administrator and agent layouts. Assets:
+`assets/user-management/` (all classes prefixed `um-`).
+
+**The list — exact data sources.** No API call is made to draw it.
+- Rows: `order58_agents` (alias `a`) — the read-only local copy of Order58's agent directory, written only by the
+  Order58 **Agents sync** (`DbOrder58AgentRepository::save()`, from the Integration API's agent list; scheduled by
+  `kf:order58:schedule-agents-sync` / the Sync button). Filter `a.user_type IN ('agent','operation','trainee')`, any
+  `a.status`. Username = `a.username`; Full Name = `CONCAT(a.first_name, ' ', a.last_name)` trimmed (username when
+  both empty); User Type = `a.user_type`; Account Status = `a.status` (`active` / `inactive` / `disable`, shown as
+  Active / Inactive / Disabled). **The status shown is the directory's, as of the last Agents sync** (the page shows
+  that time, `MAX(synced_at)`), not live Order58.
+- First Login / Last Login: `agent_login_activity` (alias `l`) — `l.first_login_at`, `l.last_login_at` (UTC, shown in
+  the application timezone, `M j, Y g:i A T`), written only by a genuine Order58 sign-in
+  (`DbAgentLoginActivityRepository::recordSuccessfulLogin()`); never by impersonation.
+- Join: `order58_agents a LEFT JOIN agent_login_activity l ON l.agent_admin_id = a.admin_id` (one row per account,
+  unique on both sides), so never-signed-in users appear with `—`.
+- Query: `DbManagedUserReader::count()` and `::page()` (`LIMIT/OFFSET`), plus `::lastSyncedAt()`; ordered by
+  `l.last_login_at IS NULL, l.last_login_at DESC, a.username, a.admin_id`. Filters (`UserListQuery`): type, status
+  (`disabled` → `disable`), search (`a.username LIKE`, `CONCAT_WS(' ', a.first_name, a.last_name) LIKE` — wildcards
+  literal — or exact `a.admin_id` when numeric), 25/50/100 per page, pager, total count.
+- A user created in Order58 appears after the next Agents sync (the schedule, **Sync Agents** on Order58 Data
+  Management, or **Sync Users** on this page); until then they are not listed.
+
+**Sync Users.** A primary button at the top right of the page (`POST /admin/users/sync`, `admin.users.sync`,
+administrator group, CSRF; `SyncUsersAction` → `App\UserManagement\Application\ImmediateUserSync`). It runs the
+existing Order58 agents sync **immediately, inside the request** — no queued job and no worker. The work is the same
+`AgentsSyncHandler` the worker runs for Sync Agents and the schedule (the Integration API's paginated agent list, every
+type and status, upserted into `order58_agents` by `admin_id`, unchanged rows marked seen, accounts no longer returned
+marked `inactive`); `ImmediateUserSync` only drives it, pass after pass, until it finishes. The run is still recorded
+in [integration_sync_runs](#tbl-integration_sync_runs), but inserted directly as `running` by the one new repository
+method `SyncRunRepositoryInterface::startNow()` (never `pending`, so no worker claims it), under the same
+one-active-run-per-type key — which is the lock: if an agents sync is already queued or running (the schedule, Sync
+Agents, another administrator) nothing starts and the page says so. A failure the worker would retry later is
+recorded as `failed` instead (this button never leaves anything queued); rows saved before a failure stay.
+
+The page posts with `fetch` (Accept: application/json; same CSRF field): the button shows a spinner and "Syncing
+Users…" and stays disabled, and a loader line appears. On success it reloads the same list — filters and page kept —
+with `?synced=<run id>`, which shows "N new, N updated, N unchanged, N marked inactive"; on failure or busy it shows the
+message and re-enables the button. The request releases the PHP session lock while it runs, so the administrator's
+other tabs stay usable. The "last synced" note uses the last successful agents run. The sync never touches
+`agent_login_activity`, `impersonation_sessions` or `impersonation_events`. Sync Agents on Order58 Data Management, the
+queue, the worker and the schedule are unchanged.
+Columns: Username, Full Name, User Type, Account Status, First Login, Last Login, Action (the Order58 User ID stays
+on each row's `data-um-user` and in the start address; the login count is not shown). Every row has an enabled
+**Login as User** button, whatever the status.
+
+**Starting ("Login as User").** The button opens a confirmation dialog naming the username, role and the
+directory's status; confirming POSTs `/admin/users/{adminId}/impersonate` (administrator group, CSRF).
+`ImpersonationService::start()`:
+1. refuses if an impersonation context already exists or the session's administrator is not the caller (no nesting);
+2. reads the account from Order58 — `GET /agents/{admin_id}` on the Integration API — and refuses on 404
+   (`not_found`), on any other failure (`order58_unavailable`), on an answer for another id (`id_mismatch`), or on a
+   type outside the case-sensitive allow-list `agent` / `operation` / `trainee` (`unsupported_type`). **Status is
+   not a reason to refuse**: active, inactive and disabled accounts may be acted as; Order58's status is recorded
+   and shown. Only the numeric id is read from the browser; the directory is not the authority. Nothing is
+   written to Order58;
+3. opens the audit row (`impersonation_sessions`) **before** switching; if it cannot be written the start is
+   refused (`audit_unavailable`) — nothing starts unaudited;
+4. switches the session: `AdminIdentityStore::clear()` (removes `kf.admin_id`, regenerates the id),
+   `AgentIdentityStore::store()` with the identity built from Order58's record (regenerates again), then
+   `kf.impersonation` = {admin id + username, target admin_id, username, user_type, status, started_at, audit row
+   id and `public_id`, the User Management filters}. No password, token or session id is kept; nothing of it
+   reaches the browser;
+5. redirects to the role's normal home: agent → `agent.home` (Store Chat), operation → `order-testing`,
+   trainee → `agent.ai-training`.
+
+No login service runs, so [agent_login_activity](#tbl-agent_login_activity) (count, first/last login, user_type)
+is untouched, and Return to Admin does not move `admin_users.last_login_at`. Normal sign-in (both Order58 paths)
+still refuses inactive and disabled accounts.
+
+**While impersonating.** The session holds the user's identity and **no administrator id**, so every gate
+decides exactly as for the user (§4.6): the existing panels, sidebars, routes and permissions, the user's own
+stores, attempts and scores (AI Training ownership, trainee → agent history included); every administrator page
+and action — in every tab, including stale ones — answers like any non-administrator (redirect). One scoped
+exception: `RequirePracticeOrdersMiddleware` and `RequireOrderTestingAccessMiddleware` normally re-read role and
+status from `order58_agents`; for a request where `CurrentImpersonation::covers(admin_id)` is true (a checked
+impersonation of that exact account) they take the role from the session identity — which Order58 verified when the
+impersonation began — so an inactive or disabled account's panel stays open. A genuine session never has a context,
+so their behaviour for real users is unchanged. Actions are attributed to the effective user (e.g.
+`ai_training_attempts.actor_type = 'TRAINEE'` with the trainee's id), as `CurrentActor` is filled from the session
+identity.
+
+`ImpersonationMiddleware` (application middleware after CSRF; one session read for every other session) on each
+request: drops a context that no longer matches the session (administrator id present, Order58 identity gone or
+different — `session_mismatch`); ends the **whole** session past the time limit `AUTH_IMPERSONATION_MAX_MINUTES`
+(default 60, 1–480; the administrator is not restored and the sign-in page says why); otherwise publishes
+`CurrentImpersonation` (banner, gate exception) and `ImpersonationMarker` (attempt stamping). Both layouts draw the
+sticky banner — "Impersonation Mode — You are currently logged in as *username* (*Role*)", Order58's account status,
+the administrator's name, the end time — with a **Return to Admin** POST form.
+
+**Return to Admin.** `POST /impersonation/stop` (public route, CSRF). `ImpersonationService::stop()` restores the
+administrator only if the context exists, matches the session identity, is within the time limit and the
+administrator account still exists and is active: it clears the Order58 identity (and the context; regenerates),
+stores the administrator id (regenerates again) and redirects to User Management with the saved filters.
+Otherwise everything is cleared and the sign-in page is shown. For a session with no context (any normal agent,
+operation user, trainee or guest) it restores nothing and redirects to `/login`, which forwards a signed-in user
+to their own home.
+
+**Ending otherwise.** Both identity stores (`SessionAdminIdentityStore`, `SessionAgentIdentityStore`) drop
+`kf.impersonation` whenever they store or clear an identity, so a sign-out (full: user and way back both gone),
+a gate revoking the session, or any genuine sign-in always ends the impersonation; it can never outlive the
+identity it belongs to. Separate browsers and private windows have separate sessions and are unaffected.
+
+**Audit — permanent (database).** [impersonation_sessions](#tbl-impersonation_sessions): one row per impersonation
+— administrator (`admin_user_id`, `admin_username`), user (`target_admin_id`, `target_username`,
+`target_user_type`, `target_status` as Order58 reported them), `started_at`, `ended_at`, `duration_seconds`,
+`end_reason` (`returned`, `expired`, `session_cleared` = sign-out / revocation / another sign-in, `admin_invalid`,
+`session_mismatch`), start/end correlation ids and a random `public_id`. A row left open means the browser went away
+and the PHP session expired without another request. [impersonation_events](#tbl-impersonation_events): `refused`
+starts (reason code, no session) and one `action` row per state-changing request made while impersonating — method,
+path, **route name and route arguments** (the store/order/attempt ids it acted on), HTTP status, correlation id.
+
+**Telling administrator-assisted work apart.** `ai_training_attempts.impersonation_session_id` and
+`order_testing_attempts.impersonation_session_id` (nullable, FK → `impersonation_sessions`, `ON DELETE SET NULL`)
+are stamped when such a row is **created** during an impersonation (`DbTrainingAttemptRepository::openOrCreate()`,
+`DbTestAttemptRepository::start()`, from `ImpersonationMarker`); NULL means the user created it. The actor columns
+still name the user (ownership, history and scores are theirs). Work done during an impersonation on a row the user
+created themselves (e.g. finishing their attempt) is identified by the `action` events' route arguments, e.g.
+`SELECT * FROM impersonation_events WHERE event='action' AND JSON_UNQUOTE(JSON_EXTRACT(route_arguments,'$.attemptId'))=?`.
+Chat conversations, playback events and other activity are covered by the `action` events only.
+
+**Audit — application log (kept alongside).** Category `kf.impersonation` in `@runtime/logs/app.log`:
+`impersonation started` / `refused` / `ended` / `action`, each with both identities, the `impersonation_id`
+(= `public_id`) and the correlation id. Never a password, token, session id, request body or query string. A
+failed audit write after the start is logged (`impersonation audit write failed`) and never blocks the user.
+
+**Sidebar label.** The administrator layout's sidebar labels an operation user "Operation" (it said
+"Administrator"); display only (`src/Web/Shared/Layout/Admin/_sidebar.php`).
+
+**Tests.** `tests/Unit/UserManagement/ImpersonationServiceTest` (session switch, every status allowed for every
+role, refusals, audit-first start, nesting, return, expiry, deactivated administrator, mismatch, stores dropping
+the context), `UserManagementRouteTableTest`, `tests/Integration/UserManagement/ManagedUserDirectoryTest`
+(listing, filters, paging), `ImpersonationAuditTest` (session/event rows, constraints, attempt stamping), and the
+browser test `tests/E2E/user-management.js` (run after `ai-training-trainee.js` on its fixture; `KF_UM_EXPIRY=1`
+with the server at `AUTH_IMPERSONATION_MAX_MINUTES=1` for the time limit). The Order58 stand-in answers
+`GET /agents/{id}` with a 500 for a login in `identity_down`.
 
 ## 5. Module reference
 
@@ -8738,6 +8895,8 @@ issued `CREATE TABLE`; later alterations are listed in each table's section. Row
 | [practice_order_topics](#tbl-practice_order_topics) | [Practice](#mod-practice) | The one topic assigned to a source order | `M261014120000CreatePracticeTopics` | 4 | FK → practice_topics (RESTRICT delete) |
 | [agent_playback_sessions](#tbl-agent_playback_sessions) | [Practice](#mod-practice) (code in `src/OrderTesting`) | One agent press of Play on a recording read aloud | `M261016120000CreateAgentPlaybackTracking` | 0 | Parent (CASCADE) of events; [Inferred] → audio job public id |
 | [agent_playback_events](#tbl-agent_playback_events) | [Practice](#mod-practice) (code in `src/OrderTesting`) | Append-only playback events + gap selections | `M261016120000CreateAgentPlaybackTracking` | 0 | FK → agent_playback_sessions (CASCADE) |
+| [impersonation_sessions](#tbl-impersonation_sessions) | User Management ([§4.14](#sec-impersonation)) | One row per administrator "Login as User" (added 2026-12-07) | `M261207140000CreateImpersonationAudit` | — | Parent of impersonation_events (CASCADE); referenced (SET NULL) by `ai_training_attempts` / `order_testing_attempts.impersonation_session_id` |
+| [impersonation_events](#tbl-impersonation_events) | User Management ([§4.14](#sec-impersonation)) | Refused starts and actions made while impersonating (added 2026-12-07) | `M261207140000CreateImpersonationAudit` | — | FK → impersonation_sessions (CASCADE) |
 | [migration](#tbl-migration) | Framework (`yiisoft/db-migration`) | Applied-migration history | (migration tool) | 63 | None |
 
 ### 7.3 Entity-relationship diagrams
@@ -10435,6 +10594,7 @@ order; the time window is used to attribute the demo orders that arrive. **Owner
 | `started_at`, `expires_at` | Window; `expires_at` is written at creation (`ORDER_TESTING_ATTEMPT_TTL_MINUTES`, default 60) so a later TTL change cannot alter it. |
 | `matched_at`, `matched_demo_order_id` | First demo order this attempt produced (Order58 demo id, not a local row id); written once. |
 | `completed_at` | Set on expiry. |
+| `impersonation_session_id` NULL | The [impersonation_sessions](#tbl-impersonation_sessions) row in force when an administrator created this attempt while impersonating; NULL = the user did (`M261207140100AddImpersonationSessionToAttempts`, FK ON DELETE SET NULL, index `ix_order_testing_attempts_impersonation`). The same column exists on `ai_training_attempts`. |
 
 **Keys:** PK `id`; UNIQUE `ux_order_testing_attempts_public`; `ix_order_testing_attempts_open (store_source_id,
 source_order_id, status, expires_at)` (runs on every Demo URL click and import); `ix_order_testing_attempts_actor
@@ -10621,6 +10781,46 @@ store_source_id, source_order_id, job_public_id, id)`; `ix_agent_playback_events
 **FK:** `session_id` → `agent_playback_sessions.id` ON DELETE CASCADE ON UPDATE RESTRICT.
 **Read/written by:** `DbPlaybackRepository` → `writeEvent()` (private), `recordSelection()`, `selectionsFor()`, summary queries.
 **Lifecycle:** insert-only.
+
+<a id="tbl-impersonation_sessions"></a>
+### 7.50a impersonation_sessions (added 2026-12-07)
+
+**Purpose:** one row per administrator impersonation ("Login as User", [§4.14](#sec-impersonation)). **Owner:**
+User Management. **Created by:** `M261207140000CreateImpersonationAudit`.
+
+| Column | Meaning / values |
+|---|---|
+| `public_id` CHAR(32) | UNIQUE random id; also `impersonation_id` in the `kf.impersonation` log lines. |
+| `admin_user_id`, `admin_username` | The administrator (`admin_users.id`, no FK so the record outlives the account; username snapshot). |
+| `target_admin_id`, `target_username`, `target_user_type`, `target_status` | The user, as Order58 reported them at the start (`target_user_type` CHECK `agent`/`operation`/`trainee`; status any). |
+| `started_at`, `start_correlation_id` | When and in which request it began. |
+| `ended_at`, `duration_seconds`, `end_reason`, `end_correlation_id` | Written once (conditional on `ended_at IS NULL`). `end_reason` CHECK `returned`, `expired`, `session_cleared`, `admin_invalid`, `session_mismatch`; CHECK `ended_at` and `end_reason` both set or both NULL. |
+
+**Keys:** PK `id`; UNIQUE `ux_impersonation_sessions_public`; `ix_impersonation_sessions_admin (admin_user_id,
+started_at)`, `ix_impersonation_sessions_target (target_admin_id, started_at)`, `ix_impersonation_sessions_open
+(ended_at)`. **Children:** `impersonation_events.session_id` (CASCADE), `ai_training_attempts.impersonation_session_id`
+and `order_testing_attempts.impersonation_session_id` (SET NULL). **Read/written by:**
+`src/UserManagement/Infrastructure/DbImpersonationAuditRepository.php` (`openSession()`, `closeSession()`).
+**Lifecycle:** insert at start, one update at the end; never deleted by the application.
+
+<a id="tbl-impersonation_events"></a>
+### 7.50b impersonation_events (added 2026-12-07)
+
+**Purpose:** refused "Login as User" starts and every state-changing request made while impersonating. **Owner:**
+User Management. **Created by:** `M261207140000CreateImpersonationAudit`.
+
+| Column | Meaning / values |
+|---|---|
+| `session_id` NULL | FK → `impersonation_sessions.id` (CASCADE); NULL for `refused`. |
+| `event` | `action` or `refused` (CHECK; `action` needs a session, `refused` needs a reason and no session). |
+| `admin_user_id`, `admin_username`, `target_admin_id` | Who and for which Order58 account (NULL target for an invalid id). |
+| `reason` | Refusal code: `not_found`, `order58_unavailable`, `id_mismatch`, `unsupported_type`, `invalid_id`, `already_impersonating`, `audit_unavailable`. |
+| `http_method`, `path`, `route_name`, `route_arguments` JSON, `http_status` | The request (no body, no query string); `route_arguments` are the route's ids (store, order, attempt). |
+| `correlation_id`, `created_at` | The request's `X-Correlation-Id`, and when. |
+
+**Keys:** PK `id`; `ix_impersonation_events_session (session_id, id)`, `ix_impersonation_events_event (event,
+created_at)`, `ix_impersonation_events_target (target_admin_id, created_at)`. **Read/written by:**
+`DbImpersonationAuditRepository` (`recordRefusal()`, `recordAction()`). **Lifecycle:** insert-only.
 
 <a id="tbl-migration"></a>
 ### 7.51 migration
@@ -10890,7 +11090,7 @@ Conventions for reading the tables:
 - Action classes are shown relative to `App\`; the file is `src/` + the class path + `.php`
   (for example `KnowledgeBase\Web\Index\Action` → `src/KnowledgeBase/Web/Index/Action.php`).
 
-### 8.1 Public routes (no gate) — 4 routes
+### 8.1 Public routes (no gate) — 5 routes
 
 Declared at the top of the file, outside any group (lines 68–83). CSRF still applies to the POSTs.
 Owner: [Platform](#mod-platform) / [Agent](#mod-agent).
@@ -10901,8 +11101,9 @@ Owner: [Platform](#mod-platform) / [Agent](#mod-agent).
 | POST | `/login` | `auth.login` | `Web\SignIn\AuthenticateAction` | Redirect 303 (to home route on success, back to `/login` with flash on failure) |
 | GET | `/agent/login` | `agent.login.show` | `Agent\Web\Login\ShowAction` | Redirect 302 to `/login` (legacy address) |
 | POST | `/agent/login` | `agent.login` | `Agent\Web\Login\AuthenticateAction` | Redirect 303 (legacy form post) |
+| POST | `/impersonation/stop` | `impersonation.stop` | `UserManagement\Web\StopAction` | Redirect 303 — Return to Admin: to `/admin/users` (filters kept) when the session's impersonation context is valid, else `/login` ([§4.14](#sec-impersonation)) |
 
-### 8.2 Administrator group — 111 routes
+### 8.2 Administrator group — 114 routes
 
 `Group::create()->middleware(RequireAdminMiddleware::class)->middleware(DomainExceptionMiddleware::class)`
 (lines 88–608). Only active administrators (§4.6). Feature areas, in file order, with their owners:
@@ -10917,7 +11118,10 @@ rules pages ([Rules](#mod-rules)), store chat picker ([Chat](#mod-chat)), store 
 `/audio-to-text` and its store pages, conversions, jobs list and global provider setting
 ([Audio transcription](#mod-audio-transcription), [TTS](#mod-audio-tts)); `/admin/topics…` ([Practice](#mod-practice));
 `/order-testing/settings/default-provider` (admin-only on purpose: it changes the server-wide default
-transcription provider).
+transcription provider); `/admin/users` (`admin.users`, User Management list) and
+`POST /admin/users/{adminId}/impersonate` (`admin.users.impersonate`, Login as User),
+and `POST /admin/users/sync` (`admin.users.sync`, Sync Users — runs the agents sync in the request)
+([§4.14](#sec-impersonation)).
 
 > **Broken route:** `GET /admin/order58/recording-api-diagnostics` (`order58.recording-api-diagnostics`)
 > points to `App\Order58\Web\RecordingApiDiagnostics\Action`, which does not exist in the working tree
@@ -12968,6 +13172,7 @@ The same five steps work for every screen: **URL → `routes.php` → `Web/*/Act
 |---|---|---|---|
 | 2026-10-31 | `379c58a` (`main`) | Generated by Claude Code for the project owner | First complete version. Written from a module-by-module reading of the source and the live development schema. The file was empty before. It supersedes the earlier `docs/PROJECT_GUIDE.md`, `docs/knowledge-foge.txt` and `docs/project_flow.txt` where they disagree ([§13.7](#sec-status-docs)). |
 
+| 2026-12-07 | working tree on `c774de4`+ (uncommitted) | Generated by Claude Code for the project owner | User Management and administrator impersonation ("Login as User"): new [§4.14](#sec-impersonation) (exact list data sources; any account status may be acted as; scoped gate exception; Operation sidebar label); session key `kf.impersonation` and the time limit (§4.3, `AUTH_IMPERSONATION_MAX_MINUTES`); permanent audit tables [impersonation_sessions](#tbl-impersonation_sessions) / [impersonation_events](#tbl-impersonation_events) (§7.50a–b, `M261207140000CreateImpersonationAudit`) and `impersonation_session_id` on `ai_training_attempts` / `order_testing_attempts` (§7.43, `M261207140100AddImpersonationSessionToAttempts`), log category `kf.impersonation` kept (§4.12); routes `admin.users`, `admin.users.impersonate`, `admin.users.sync`, `impersonation.stop` (§8.1, §8.2); Sync Users runs the existing agents sync immediately in the request (`SyncRunRepositoryInterface::startNow()`, §4.14). |
 | 2026-12-07 | working tree on `74632ba` (uncommitted) | Generated by Claude Code for the project owner | Order58 trainees: fourth realm `TRAINEE` (§4.1, §4.6, new [§4.13](#sec-trainee)); `agent_login_activity.user_type` (§7.6); `order_testing_attempts` CHECK admits TRAINEE (§7.43); trainee → agent ownership on the AI Order Training agent mount. Sign-in made Order58-only: the fallback reads the account from the Integration API (`GET /agents?search=`, `GET /agents/{admin_id}`) instead of `order58_agents`, the admin-name check asks Order58, `DbTrustedAgentDirectory` removed (§4.1, §4.2, §5.6, §10). AI Order Training itself is not yet otherwise described in this document. |
 
 ### 16.1 How to keep this document current

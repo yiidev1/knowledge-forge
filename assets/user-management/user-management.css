@@ -1,0 +1,92 @@
+/* User Management (administrators) and the impersonation banner. Every rule is prefixed `um-`, so no other
+   page changes. The page widens beside the sidebar with the same page-scoped `:has()` mechanism other wide
+   pages use. */
+.content:has([data-um]) {
+    max-width: 95%;
+    padding-left: clamp(1.25rem, 2.2vw, 2rem);
+    padding-right: clamp(1.25rem, 2.2vw, 2rem);
+}
+.main:has([data-um]) .topbar__inner { max-width: 95%; }
+
+/* The heading and its one action share a row: the text shrinks, the Sync Users button never wraps under it. */
+.um .page-header { flex-wrap: nowrap; align-items: flex-start; }
+.um .page-header > div:first-child { flex: 1 1 auto; min-width: 0; }
+.um .page-header__actions { flex: 0 0 auto; }
+@media (max-width: 760px) { .um .page-header { flex-wrap: wrap; } }
+
+/* Sync Users: the button keeps its width while it turns into the loader. */
+.um-sync-btn { display: inline-flex; align-items: center; gap: .5rem; min-width: 10.5rem; justify-content: center; }
+.um-sync-btn[disabled] { opacity: .8; cursor: progress; }
+.um-sync-btn__icon[hidden] { display: none; }
+/* `hidden` must beat the flex display `.alert` gives: an idle page shows no empty loader or error bar. */
+.um [hidden] { display: none !important; }
+.um-spinner {
+    display: inline-block; width: 1em; height: 1em; flex: 0 0 auto;
+    border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+    animation: um-spin .8s linear infinite;
+}
+.um-spinner[hidden] { display: none; }
+.um-spinner--inline { margin-top: .15rem; }
+@keyframes um-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .um-spinner { animation-duration: 2.4s; } }
+.um-sync-status { margin-bottom: 1.25rem; align-items: flex-start; }
+
+.um-filters {
+    display: grid;
+    grid-template-columns: minmax(16rem, 2fr) repeat(3, minmax(9.5rem, 1fr)) auto;
+    gap: .75rem 1rem;
+    align-items: end;
+}
+.um-filters .field { margin-bottom: 0; }
+.um-filters__actions { display: flex; gap: .5rem; align-items: center; }
+@media (max-width: 1100px) {
+    .um-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .um-filters__search, .um-filters__actions { grid-column: 1 / -1; }
+}
+
+.um-list__summary { margin: 0 0 .75rem; color: var(--text-muted); font-size: .9rem; }
+.um-list__source { display: block; margin-top: .2rem; font-size: .8rem; }
+/* Seven columns adding up to 100%; long Order58 usernames wrap rather than push Action off the screen. */
+.um-table { width: 100%; min-width: 860px; table-layout: fixed; }
+.um-table th, .um-table td { vertical-align: middle; }
+.um-col-username { width: 19%; }
+.um-col-name { width: 17%; }
+.um-col-type { width: 10%; }
+.um-col-status { width: 10%; }
+.um-col-date { width: 15%; }
+.um-col-action { width: 14%; }
+.um-action-cell { text-align: right; }
+.um-action-btn { min-width: 8.5rem; justify-content: center; white-space: nowrap; }
+.um-wrap { overflow-wrap: anywhere; }
+.um-type--trainee { background: rgba(139, 92, 246, .14); color: #8b5cf6; border-color: rgba(139, 92, 246, .35); }
+.um-strong { font-weight: 600; }
+.um-nowrap { white-space: nowrap; }
+.um-empty { padding: 1.5rem 1rem; color: var(--text-muted); text-align: center; }
+
+.um-dialog.source-modal { width: min(34rem, calc(100vw - 2rem)); }
+.um-dialog__body p { margin: 0 0 .75rem; }
+.um-dialog__actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
+.um-dialog form { margin: 0; }
+
+/* ---- The impersonation banner: on every page of an impersonated panel, above everything, and kept in view
+   while the page scrolls. */
+.um-banner {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem 1rem;
+    padding: .7rem clamp(1.25rem, 3vw, 2.5rem);
+    background: var(--warning-bg);
+    color: var(--warning-text);
+    border-bottom: 2px solid var(--warning-border);
+    font-size: .92rem;
+}
+.um-banner__text { margin: 0; }
+.um-banner__text strong { font-weight: 700; }
+.um-banner__meta { display: block; font-size: .8rem; opacity: .85; }
+.um-banner form { margin: 0; }
+.um-banner__return { white-space: nowrap; }

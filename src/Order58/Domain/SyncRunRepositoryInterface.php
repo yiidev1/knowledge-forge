@@ -33,6 +33,16 @@ interface SyncRunRepositoryInterface
     public function hasActive(Order58SyncType $type, ?int $scopeRef): bool;
 
     /**
+     * Records a run that the caller executes itself, right now, instead of leaving it for the worker: inserted
+     * directly as `running` (never `pending`, so no worker ever claims it) under the same one-active-run-per-type
+     * guarantee as {@see enqueue()}. Used by User Management's Sync Users, which runs the agents sync in the
+     * request.
+     *
+     * @return int|null the run id, or null when a run of this type is already queued or running
+     */
+    public function startNow(Order58SyncType $type, ?int $scopeRef, ?int $requestedByAdminId, DateTimeImmutable $now): ?int;
+
+    /**
      * @return list<SyncRun> Pending or resumable-running runs whose backoff has elapsed, oldest first.
      */
     public function findClaimable(int $limit, DateTimeImmutable $now): array;
