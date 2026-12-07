@@ -34,6 +34,7 @@ final class AiTrainingGateCest
             '/ai-training/case-orders/status',
             '/ai-training/session/' . str_repeat('a', 32),
             '/ai-training/attempt/' . str_repeat('a', 32) . '/result',
+            '/ai-training/attempt/' . str_repeat('a', 32) . '/receipt',
         ] as $path) {
             $response = $tester->sendRequest(new ServerRequest(method: 'GET', uri: $path));
 
@@ -50,6 +51,7 @@ final class AiTrainingGateCest
             '/agent/ai-training/order/case/' . self::STORE . '/' . self::ORDER,
             '/agent/ai-training/session/' . str_repeat('a', 32),
             '/agent/ai-training/attempt/' . str_repeat('a', 32) . '/result',
+            '/agent/ai-training/attempt/' . str_repeat('a', 32) . '/receipt',
         ] as $path) {
             $response = $tester->sendRequest(new ServerRequest(method: 'GET', uri: $path));
 

@@ -18,6 +18,8 @@ final readonly class TrainingSurface
         public string $sessionRoute,
         public string $resultsRoute,
         public string $resultRoute,
+        /** The attempt's receipt comparison, inside this module. */
+        public string $receiptRoute,
         public string $layout,
         /** Narrow every read to the stores an agent may practise on. */
         public bool $agentScope,
@@ -35,6 +37,7 @@ final readonly class TrainingSurface
             'ai-training.session',
             'ai-training.results',
             'ai-training.result',
+            'ai-training.result.receipt',
             '@src/Web/Shared/Layout/Admin/layout.php',
             agentScope: false,
             canSync: true,
@@ -51,6 +54,7 @@ final readonly class TrainingSurface
             'agent.ai-training.session',
             'agent.ai-training.results',
             'agent.ai-training.result',
+            'agent.ai-training.result.receipt',
             '@src/Agent/Web/Layout/layout.php',
             agentScope: true,
             canSync: false,

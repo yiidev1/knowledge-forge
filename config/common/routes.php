@@ -985,6 +985,9 @@ return [
             Route::get('/ai-training/attempt/{attemptId:[0-9a-f]{32}}/result')
                 ->action([Training\ResultsController::class, 'detail'])
                 ->name('ai-training.result'),
+            Route::get('/ai-training/attempt/{attemptId:[0-9a-f]{32}}/receipt')
+                ->action([Training\ResultsController::class, 'receipt'])
+                ->name('ai-training.result.receipt'),
             Route::get('/ai-training/session/{attemptId:[0-9a-f]{32}}')
                 ->action([Training\SessionController::class, 'page'])
                 ->name('ai-training.session'),
@@ -1057,6 +1060,9 @@ return [
             Route::get('/agent/ai-training/attempt/{attemptId:[0-9a-f]{32}}/result')
                 ->action([Training\ResultsController::class, 'detail'])
                 ->name('agent.ai-training.result'),
+            Route::get('/agent/ai-training/attempt/{attemptId:[0-9a-f]{32}}/receipt')
+                ->action([Training\ResultsController::class, 'receipt'])
+                ->name('agent.ai-training.result.receipt'),
             Route::get('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}')
                 ->action([Training\SessionController::class, 'page'])
                 ->name('agent.ai-training.session'),

@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Training\Web;
 
+use App\OrderTesting\Application\Comparison\ReceiptComparison;
+use App\OrderTesting\Domain\Comparison\OrderComparison;
+use App\OrderTesting\Domain\DemoOrder;
 use App\OrderTesting\Domain\TestActorInterface;
 use App\OrderTesting\Infrastructure\DbDemoOrderRepository;
 use App\Shared\Web\Actor\PracticeStoreScope;
@@ -68,7 +71,10 @@ final readonly class ResultsController
         return $this->render('results', ['order' => $order, 'attempts' => $attempts]);
     }
 
-    /** GET …/attempt/{attemptId}/result */
+    /**
+     * GET …/attempt/{attemptId}/result — the attempt's order comparison, laid out as Manage Orders lays out a
+     * demo order beside its original, from the comparison and score this module already computes.
+     */
     public function detail(): ResponseInterface
     {
         $attempt = $this->visible();
@@ -77,25 +83,69 @@ final readonly class ResultsController
             return $this->render('missing', [], 404);
         }
 
-        $order = $this->orders->find($attempt->source, $attempt->accountId, $attempt->sourceOrderId, false);
-        $comparison = null;
-        $score = null;
-
-        if ($attempt->status === 'COMPLETED' && $attempt->demoOrderId !== null) {
-            $row = (new Query($this->connection))->from('{{%order_testing_demo_orders}}')->where(['id' => $attempt->demoOrderId])->one();
-
-            if (is_array($row)) {
-                $comparison = $this->scorer->comparison($attempt, DbDemoOrderRepository::fromRow($row));
-                $score = $this->scorer->score($comparison);
-            }
-        }
+        [$demo, $comparison] = $this->compared($attempt);
 
         return $this->render('result', [
             'attempt' => $attempt,
-            'storeName' => $order?->storeName ?? ('Store #' . $attempt->accountId),
+            'storeName' => $this->storeName($attempt),
+            'demo' => $demo,
             'comparison' => $comparison,
-            'score' => $score,
+            'score' => $comparison === null ? null : $this->scorer->score($comparison),
         ]);
+    }
+
+    /**
+     * GET …/attempt/{attemptId}/receipt — the same attempt as two receipts side by side, inside this module.
+     *
+     * Exactly the access rule of the comparison page ({@see visible()}): an agent or trainee reaches only their
+     * own attempts on a store in scope; everybody else is answered as an attempt that does not exist. An
+     * attempt not completed yet has no receipt, and says so.
+     */
+    public function receipt(): ResponseInterface
+    {
+        $attempt = $this->visible();
+
+        if ($attempt === null) {
+            return $this->render('missing', [], 404);
+        }
+
+        [$demo, $comparison] = $this->compared($attempt);
+
+        return $this->render('receipt', [
+            'attempt' => $attempt,
+            'storeName' => $this->storeName($attempt),
+            'demo' => $demo,
+            'receipt' => $comparison === null ? null : ReceiptComparison::from($comparison),
+        ]);
+    }
+
+    /**
+     * The attempt's matched Practice Order and its comparison with the attempt's expected order — the same
+     * comparison and the same scorer as always; nothing here re-scores or re-attributes anything.
+     *
+     * @return array{0: ?DemoOrder, 1: ?OrderComparison}
+     */
+    private function compared(TrainingAttempt $attempt): array
+    {
+        if ($attempt->status !== 'COMPLETED' || $attempt->demoOrderId === null) {
+            return [null, null];
+        }
+
+        $row = (new Query($this->connection))->from('{{%order_testing_demo_orders}}')->where(['id' => $attempt->demoOrderId])->one();
+
+        if (!is_array($row)) {
+            return [null, null];
+        }
+
+        $demo = DbDemoOrderRepository::fromRow($row);
+
+        return [$demo, $this->scorer->comparison($attempt, $demo)];
+    }
+
+    private function storeName(TrainingAttempt $attempt): string
+    {
+        return $this->orders->find($attempt->source, $attempt->accountId, $attempt->sourceOrderId, false)?->storeName
+            ?? ('Store #' . $attempt->accountId);
     }
 
     private function visible(): ?TrainingAttempt
