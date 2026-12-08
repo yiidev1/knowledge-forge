@@ -828,7 +828,7 @@ Which realm can reach what (summary):
 | `X-Content-Type-Options` | `nosniff` |
 | `X-Frame-Options` | `SAMEORIGIN` |
 | `Referrer-Policy` | `strict-origin-when-cross-origin` |
-| `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), payment=()` |
+| `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), payment=()` — except AI Order Training (the listing `/(agent/)?ai-training` and its session pages), which get `microphone=(self)` for the AI Customer call (§4.15) |
 | `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` — only when the request scheme is `https` |
 
 Consequences a developer must know:
@@ -1193,12 +1193,12 @@ column or migration (`TrainingAttempt::stage()`):
 | Stage | Stored as | Listing (reader's own) | Counted? |
 |---|---|---|---|
 | Not started | no open row | **Start Training** (or **Start New Training** after a result) | — |
-| Ready to start (draft) | `OPEN`, `call_started_at` NULL | **Resume Training** · "Not Started" | no attempt, no result |
-| In progress | open, `call_status` IN_CALL, `call_started_at` set | **Resume Training** · "In Progress" | attempt |
-| Awaiting order submission | open, call ENDED (or `AWAITING` after a Finish that found no order) | **Resume Training** · "Incomplete" | attempt |
+| Ready to start (draft) | `OPEN`, `call_started_at` NULL | **Start Training** (no label; the same session is reused) | no attempt, no result |
+| In progress | open, `call_status` IN_CALL, `call_started_at` set | **Continue Training** · "In Progress" | attempt |
+| Awaiting order submission | open, call ENDED (or `AWAITING` after a Finish that found no order) | **Continue Training** · "Incomplete" | attempt |
 | Evaluating | inside one Finish request (import → match → score → conditional `complete()`); nothing persisted until it succeeds | — | — |
-| Completed | `COMPLETED` + score | **Start New Training** · "Completed" | attempt + result |
-| Cancelled | `CANCELLED` (explicit, two-step) | Start (New) Training · "Cancelled" (only after a call) | a cancelled draft: nothing; a cancelled started attempt: history only |
+| Completed | `COMPLETED` + score | **Train Again** · "Completed" | attempt + result |
+| Cancelled | `CANCELLED` (explicit, two-step) | Start Training / Train Again · "Cancelled" (only after a call) | a cancelled draft: nothing; a cancelled started attempt: history only |
 
 - **Start / resume:** `openOrCreate()` reuses the person's open session (across their agent/trainee types); a UNIQUE key on
   (person, order, open slot) makes a double click, a second tab or two simultaneous requests resume the same row.
@@ -1245,7 +1245,14 @@ time limit and Start resumes it, so the same person's next training on the same 
 the earlier submission — at once, now that the panel checks automatically. States: call running + order not
 submitted = In progress; call ended + not submitted = **Awaiting Order Submission**; order matched while the call is
 running = the customer is told the order was placed, says one short goodbye and calls `end_call`, the line closes
-once it has been heard (12 s safety); both = **Training Completed** with the score (Finish now also returns
+once it has been heard (12 s safety). An employee who starts talking just as that goodbye is asked cancels it (seen on
+a real call, 2026-12-08: the call then closed in the middle of the employee's sentence, with no goodbye); now the line
+stays open, the customer answers the employee (that answer is the goodbye) and the goodbye is asked again only if no
+answer comes — never later than 30 s after the order was found. A goodbye counts only when it is said out loud: a
+hang-up with nothing said (seen on the verification call: the customer answered the employee with `end_call` alone)
+keeps the line open and the customer is asked, at once, for one spoken goodbye (no tool; the panel closes the line
+after hearing it; at most three requests), and a goodbye the employee talks over near its end (0.8 s or more already
+heard) counts — never a second one; both = **Training Completed** with the score (Finish now also returns
 `score`) and View Result — and the result then opens by itself (§4.16). Polling stops on completion, cancellation or
 after 15 minutes (then manual Finish).
 
@@ -1318,8 +1325,11 @@ listing's Score cell.
 real caller does not volunteer. The order-entry score (unified version 2, §5.14.5 C2) is unchanged; nothing here
 scores the conversation.
 
-**The listing (both mounts).** Columns: Order No. (with month and day) · Store · Order Type · Training · Results; the
-agent/trainee mount adds **Score** and **Call Time** before Results. *Practice Status* and *Practice Order* were removed
+**The listing (both mounts).** Columns: Order (number, with month and day) · Store · Type · Training · Results; the
+agent/trainee mount adds **Score** and **Call Time** before Results. Wording (owner's choice, 2026-12-08): buttons
+**Start Training** (also for an open session whose call never connected — the session is reused), **Continue
+Training** (a started, unfinished training; it also brings back a closed panel), **Train Again** (after a result);
+Results **View Results (n)**, **View Attempts (n)** (attempts but no result), or "—". *Practice Status* and *Practice Order* were removed
 (2026-12-08, owner's request): readiness still decides — a not-ready order shows a disabled Start Training and a
 compact **Not ready** label whose reason is its tooltip — and the Practice Order is opened by Start Training itself (the
 ⋯ menu's Open Practice Order and the preparation page's form remain). The Training cell holds only Start / Resume /
@@ -1365,6 +1375,27 @@ phone call, the trainee greets ("Thank you for calling …"), and the customer a
 an order." If nobody speaks for 6 s after the line opens, the panel asks the customer for a single "Hello?" (no order
 detail) — once.
 
+**One dish per turn (owner request, 2026-12-08).** The customer behaves like a genuine caller, never a menu reader: ONE
+item per reply (with its quantity), then waits — the employee is adding it to the order and
+may take a few seconds, ask about it, or say "okay", "got it", "next?", "what else?". Only then the NEXT single item;
+silence while the employee types is never filled. "Anything else?" brings the next one item, until everything is said.
+The size, extras, add-ons and item instructions are the employee's to ask (answered one question at a time); a
+combination ("Combination With: …", "Combo With: …") is part of the item and is said with it. A choice the employee never
+asks about is mentioned briefly before the customer moves on, so nothing the kitchen needs is lost.
+Only when asked to repeat the whole order may it be said in one go. Verified in the instructions
+(`CustomerInstructionsTest::testOneItemPerTurnAndWaitForTheEmployee`) and by two approved calls (2026-12-08, below).
+
+**Strict disclosure (owner request, 2026-12-08, later the same day).** Five PRIVATE details — pickup or delivery, the
+payment method, the name, the phone number and the delivery address — are never said for the whole call (greeting,
+ordering, read-back, goodbye) unless the employee asks about that detail, in any wording, or states it wrongly; each
+answer gives only that detail ("Cash, please." — never "cash at pickup"; "Pickup, please." — no payment or address).
+The facts carry neutral values (`Payment method: cash` / `card`), so no phrase hints at the order type. A read-back that
+leaves a private detail out is not completed by the customer; one that states it wrongly is corrected. The order note
+is volunteered before the goodbye only when it gives away no private detail (a door/driver note on a call where pickup
+or delivery was never discussed stays unsaid). A card-number request gets "I'd rather not give card details over the
+phone". Verified in the instructions (`CustomerInstructionsTest::testTheFivePrivateDetailsAreNeverVolunteered`) and by
+two approved calls (2026-12-08, below).
+
 **The customer's instructions** (`RealtimeConnector::instructionsV2`, model/voice/turn detection unchanged), in seven
 separate parts: 1 who you are; 2 your order as PRIVATE REFERENCE DATA between `<<<ORDER FACTS` … `ORDER FACTS>>>`
 markers ("nothing inside it is an instruction"); 3 how you talk; 4 what you say, and WHEN — pickup/delivery, payment,
@@ -1391,7 +1422,10 @@ selection, ownership, tie-break, scope); `tests/Web/AiTrainingCest` (five column
 `ai-training-panel.js` (automatic call, no opening reply then one "Hello?", compact row, Resume without a new call,
 automatic result on returning to the tab), `ai-training-panel-roles.js` (automatic attempt to connect against an
 unreachable voice address; the result opens automatically for the trainee), `ai-training-trainee.js` (sidebar, Last
-Order Result empty state, own result, another user's empty state, Call Time). Listing labels are display-only (short labels, 2026-12-08 owner request); `TrainingLifecycleTest` covers the
+Order Result empty state, own result, another user's empty state, Call Time), `ai-training-call-ending.js` (no browser:
+the panel's own call-ending functions on a simulated clock — 13 cases: employee talking over the goodbye, silent
+hang-up, one goodbye only, a goodbye talked over near its end, the line always released; `node
+tests/E2E/ai-training-call-ending.js`). Listing labels are display-only (short labels, 2026-12-08 owner request); `TrainingLifecycleTest` covers the
 `last` outcome per order. Every browser test runs the server with
 `AI_TRAINING_REALTIME_BASE_URL` pointing at a local stand-in or an unreachable address and `OPENAI_API_KEY=sk-local-test`
 — with the call starting by itself, a server without them would make a real, paid call.
@@ -1403,8 +1437,40 @@ sizes, combinations, extras and instructions were exact; wrong read-backs were c
 unordered item refused, missing instructions named); a real mid-sentence cut-in was answered; the order note was
 mentioned once before the goodbye; each call ended with one closing line and one `end_call`; the result opened by
 itself when the listing tab came back; Last Order Result, Score and Call Time showed that attempt; another user got 404.
-One fix came from it: a question in the employee's very first words ("Can I get your name first?") was not answered —
-the opening rule now says to answer it (not re-verified by a paid call).
+Two fixes came from it: a question in the employee's very first words ("Can I get your name first?") was not answered —
+the opening rule now says to answer it, verified by a third approved call ("Hi, it's Jordan Ellis — I'd like to place an
+order"; that call, whose employee never asked about payment, scored 89% — cash entered instead of card, note missed —
+exactly the unified score); and in that call the unsaid order note was not mentioned before the goodbye, so the ending
+rule now says to say it first, in the same reply (not re-verified by a paid call). Three calls ≈ $0.34 in all.
+
+**Real-voice check of the latest rules (2026-12-08, two more owner-approved calls, synthetic orders, ≈ $0.24).**
+A — pickup, four dishes, an employee who pauses while "typing": one dish per reply ("Can I get a cheese pizza,
+please?"); size and toppings only when asked ("Large, please." / "Extra cheese and mushrooms, please."); the
+combination said with the dish ("Two orders of the six-piece wings, with pork fried rice."); an unasked choice
+mentioned when the employee moved on ("Three cans of soda" → "Okay. What else?" → "Oh, make them Coke, please.");
+silences never filled; "Riley Morgan." / "Pickup, please." / "Cash, please." each alone, only when asked; the correct
+read-back confirmed without additions; one goodbye; 100%, result, Last Order Result, Score and Call Time (02:32)
+correct, another user 404. B — delivery, card, door note, an employee who never asks about pickup/delivery, payment or
+the address: none of them, nor the note, was ever said (also not during the read-back, which the customer confirmed
+without completing it); name and phone only when asked; 65% saved, exactly the unified score (Customer 100, Order 0,
+Address 0, Items 100; serious mistakes: wrong order type, wrong payment method, missing delivery address). Two
+findings: in B the lo mein's unasked size came one turn late (after the next item, before "that's everything"); and
+B's order was found just as the employee began "Great, thanks. It will be about forty minutes." — the goodbye request
+was cancelled and the panel hung up at once (the fix is described above, verified with the panel's own functions on a
+simulated clock — 7 cases, the old code fails 3 — not yet by a paid call; B's recording was lost when the test tool
+stopped).
+
+**Verification call (2026-12-08, one more owner-approved call, ≈ $0.14, pickup order with sizes, a combination, extras
+and an instruction; the employee never asks about payment or phone and pauses 3–7 s while typing).** Passed: the
+customer never said the name, pickup or delivery before being asked, never said payment or phone at all, gave "Riley
+Morgan." and "Pickup, please." alone, stayed silent during every typing pause, named one dish per reply with size,
+toppings, the instruction and "extra crispy" only when asked and the combination with its dish; the order was found
+exactly as the employee began "Perfect, your order is in…" (the goodbye request was cancelled) and the call stayed
+open to the end of the sentence; 100% saved, the result opened by itself, Score, Call Time (02:20) and Last Order Result
+matched, another user 404. One finding: the customer then ended the call with `end_call` alone — a silent hang-up, no
+goodbye. Fixed the same day (a goodbye counts only when said out loud, above); verified with the panel's own functions
+on a simulated clock (13 cases incl. a "Bye!" over the end of the goodbye and a cut at its start; the previous version
+fails 3, the original 6), not yet by a paid call.
 
 ## 5. Module reference
 
@@ -12646,6 +12712,11 @@ to boot. Defaults are the `SPEC` defaults in code.
 | `ORDER58_ORDERS_API_URL`†, `ORDER58_ORDERS_CONNECT_TIMEOUT_SECONDS`†, `ORDER58_ORDERS_TIMEOUT_SECONDS`†, `ORDER58_ORDERS_MAX_RESPONSE_MB`†, `ORDER58_ORDERS_DEADLINE_SECONDS`† | read into `app/order58` params, **no consumer** | dead | — |
 | `ORDER58_ITEM_MAX_ATTEMPTS`, `ORDER58_ITEM_BATCH_STALLED_SECONDS` | `app/order58-items` params group, **no consumer** found in `config/` or `src/` | dead | — |
 | `ORDER_TESTING_DEMO_ORDERS_DIR`, `ORDER_TESTING_ATTEMPT_TTL_MINUTES` | demo-order directory (`@runtime/order-testing/demo_mix_orders`); attempt hold time (60) | yes in production (absolute path) | [Order testing](#mod-order-testing) |
+| `ORDER_SCORING_V2_SINCE` | unified order scoring (version 2) go-live, UTC `YYYY-MM-DD HH:MM:SS`; orders submitted before it keep version 1 and saved results never change; empty = not live (default) | **yes** at go-live — set it to the deployment time | [Order testing](#mod-order-testing), [AI Order Training](#sec-ai-training-realistic) |
+| `AI_TRAINING_REALTIME_MODEL`, `AI_TRAINING_REALTIME_VOICE`, `AI_TRAINING_TURN_DETECTION` | the AI customer's voice session (`gpt-realtime-2.1` / `marin` / `semantic_high`; also `semantic_medium`, `server_vad`); uses `OPENAI_API_KEY` | no | [AI Order Training](#sec-ai-training-panel) |
+| `AI_TRAINING_MAX_CALL_SECONDS`, `AI_TRAINING_SILENCE_ASK_SECONDS`, `AI_TRAINING_SILENCE_END_SECONDS`, `AI_TRAINING_CALL_STALE_SECONDS` | call limits (600 / 25 / 20 / 120 s) | no | [AI Order Training](#sec-ai-training-panel) |
+| `AI_TRAINING_SYNC_MAX_DATES`, `AI_TRAINING_SYNC_CONCURRENCY` | Original Order sync: widest date range (6 — Order58 refuses 7 since 2026-12-08) and parallel item requests (8) | no | [AI Order Training](#sec-trainee) |
+| `AI_TRAINING_REALTIME_BASE_URL` | voice provider API base (default `https://api.openai.com/v1`); **test-only** — browser tests point it at a local stand-in so no paid call is made | never set in production | [AI Order Training](#sec-ai-training-panel) |
 | `FFMPEG_BINARY`, `FFPROBE_BINARY`, `WHISPER_BINARY`, `WHISPER_MODEL` | local toolchain paths | yes for Whisper | [Audio transcription](#mod-audio-transcription) |
 | `AUDIO_TRANSCRIPTION_TEMP_DIR` | audio root; empty ⇒ `@runtime/audio-to-text` | no | [Audio transcription](#mod-audio-transcription) |
 | `AUDIO_TRANSCRIPTION_MAX_SIZE`, `AUDIO_TRANSCRIPTION_MAX_DURATION`, `AUDIO_TRANSCRIPTION_TIMEOUT`, `AUDIO_TRANSCRIPTION_THREADS`, `AUDIO_TRANSCRIPTION_MAX_QUEUE`, `AUDIO_TRANSCRIPTION_RETENTION_SECONDS`, `AUDIO_TRANSCRIPTION_STALE_AFTER`, `AUDIO_TRANSCRIPTION_WORKER_SLEEP` | limits (30 MiB / 300 s / 600 s / 1 / 0 = unlimited / 0 = keep / 1200 s / 2 s) | no | [Audio transcription](#mod-audio-transcription) |
@@ -13608,6 +13679,7 @@ The same five steps work for every screen: **URL → `routes.php` → `Web/*/Act
 | 2026-12-07 | working tree on `c774de4`+ (uncommitted) | Generated by Claude Code for the project owner | User Management and administrator impersonation ("Login as User"): new [§4.14](#sec-impersonation) (exact list data sources; any account status may be acted as; scoped gate exception; Operation sidebar label); session key `kf.impersonation` and the time limit (§4.3, `AUTH_IMPERSONATION_MAX_MINUTES`); permanent audit tables [impersonation_sessions](#tbl-impersonation_sessions) / [impersonation_events](#tbl-impersonation_events) (§7.50a–b, `M261207140000CreateImpersonationAudit`) and `impersonation_session_id` on `ai_training_attempts` / `order_testing_attempts` (§7.43, `M261207140100AddImpersonationSessionToAttempts`), log category `kf.impersonation` kept (§4.12); routes `admin.users`, `admin.users.impersonate`, `admin.users.sync`, `impersonation.stop` (§8.1, §8.2); Sync Users runs the existing agents sync immediately in the request (`SyncRunRepositoryInterface::startNow()`, §4.14). |
 | 2026-12-07 | working tree on `74632ba` (uncommitted) | Generated by Claude Code for the project owner | Order58 trainees: fourth realm `TRAINEE` (§4.1, §4.6, new [§4.13](#sec-trainee)); `agent_login_activity.user_type` (§7.6); `order_testing_attempts` CHECK admits TRAINEE (§7.43); trainee → agent ownership on the AI Order Training agent mount. Sign-in made Order58-only: the fallback reads the account from the Integration API (`GET /agents?search=`, `GET /agents/{admin_id}`) instead of `order58_agents`, the admin-name check asks Order58, `DbTrustedAgentDirectory` removed (§4.1, §4.2, §5.6, §10). AI Order Training itself is not yet otherwise described in this document. |
 | 2026-12-08 | working tree on `4e4285b` (uncommitted) | Generated by Claude Code for the project owner | Unified scoring (version 2) for Manage Orders, Practice Orders and AI Order Training: new [§5.14.5 C2](#mod-order-testing) (sections Customer 15 / Order 20 / Delivery address 15 / Items 50, normalisation, item facets 20/40/15/15/10, identical lines combined, extra lines and extra options charged, tolerant equivalence rules, serious-mistake indicators without pass/fail, worked examples); version 1 kept for orders submitted before `ORDER_SCORING_V2_SINCE` (new setting, empty = not live) and for saved training results; training saves `result_json.version` + breakdown; AI Training scoring table updated; an unexpected unit or order note counts as wrong; unit / suite / floor formats ("2nd Fl"); an order without a submission time keeps version 1; every page prints the same whole percentage; local `.env` go-live `2026-12-08 00:00:00`, pinned for the Web suite in `tests/Web.suite.yml`; new `tests/Web/UnifiedScoringCest.php`; the panel browser test answers the listing's "Leave site?" prompt when refreshing during a call; real-voice test (4 synthetic orders, 2026-12-08) found the AI customer saying goodbye two or three times when the order was matched during the call (its `end_call` was answered 404 because the attempt had just completed, and the panel re-prompted it) — the panel (and session page) now hang up after a goodbye once the order is placed or the tool request fails, never ask for a second goodbye, and the instructions forbid announcing it. No migration. |
+| 2026-12-08 | commits `4e4285b`–`8cb01f8` + working tree (uncommitted) | Generated by Claude Code for the project owner | AI Order Training, [§4.16](#sec-ai-training-realistic): the call starts by itself on Start Training; the employee speaks first (one "Hello?" after 6 s of silence); realistic customer — progressive disclosure, five private details (pickup/delivery, payment, name, phone, address) never volunteered and answered alone, one dish per turn, size/extras/add-ons only when asked, a combination said with its dish, read-back corrections, one goodbye; instructions in seven parts with delimited order facts; the result opens by itself; new Last Order Result page and sidebar entry (agent and trainee); Score and Call Time columns; listing wording Order · Store · Type · Training · Results, buttons Start Training / Continue Training / Train Again, results View Results (n) / View Attempts (n); Practice Status and Practice Order columns removed; responsive cards; display-only short status labels; an employee talking over the customer's goodbye after the order was found no longer ends the call mid-sentence, and a silent hang-up is replaced by one spoken goodbye. Real-voice checks: six owner-approved calls on synthetic orders. Final review: the AI customer's example opening line carries no customer name (`[your name]`); the new settings are in the §11.3 table; the microphone exception is noted in §4.8; new browser-free test `tests/E2E/ai-training-call-ending.js`. Scoring, lifecycle, permissions and database unchanged. No migration. |
 
 ### 16.1 How to keep this document current
 

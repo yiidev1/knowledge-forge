@@ -789,6 +789,10 @@
                     window.clearTimeout(c.endTimer);
                     c.ending = false;
                 }
+                if (c.orderSubmitted && !c.saidGoodbye && !c.goodbyeDone) {
+                    // Talking before the customer's goodbye: the line stays open for their answer (within limits).
+                    c.endDeadline = Math.min(c.goodbyeSince + 30000, Math.max(c.endDeadline, Date.now() + 12000));
+                }
                 break;
             case 'input_audio_buffer.speech_stopped':
                 c.userSpeaking = false;
@@ -800,6 +804,7 @@
                 break;
             case 'output_audio_buffer.started':
                 c.aiSpeaking = true;
+                c.audioStartedAt = Date.now();
                 setState(me, 'Speaking…', 'speaking');
                 break;
             case 'output_audio_buffer.stopped':
@@ -812,9 +817,13 @@
             case 'response.done':
                 c.responding = false;
                 activity(me);
-                ((e.response && e.response.output) || []).forEach(function (item) {
-                    if (item.type === 'function_call') { tool(me, item); }
+                var output = (e.response && e.response.output) || [];
+                // Did the customer say anything out loud in this reply (or only call a tool)?
+                var spoke = output.some(function (item) { return item.type === 'message'; });
+                output.forEach(function (item) {
+                    if (item.type === 'function_call') { tool(me, item, spoke); }
                 });
+                goodbyeProgress(me, c, e.response, spoke);
                 maybeEnd(me);
                 break;
             case 'input_audio_buffer.committed':
@@ -837,11 +846,14 @@
         }
     }
 
-    function tool(me, item) {
+    function tool(me, item, spoke) {
         var args = {};
         try { args = JSON.parse(item.arguments || '{}'); } catch (err) { args = {}; }
-        // The customer has said goodbye: the "order placed" prompt must not ask for a second one.
-        if (item.name === 'end_call' && me.call) { me.call.saidGoodbye = true; }
+        // The customer has said goodbye: the "order placed" prompt must not ask for a second one. A hang-up with
+        // nothing said, after the order was placed and before any goodbye (seen on a real call), is not one: the
+        // customer is asked for it out loud first.
+        var silent = item.name === 'end_call' && !!me.call && !spoke && !!me.call.orderSubmitted && !me.call.goodbyeDone;
+        if (item.name === 'end_call' && me.call && !silent) { me.call.saidGoodbye = true; }
         request(me.session.urls.tool, 'POST', { name: item.name, reason: args.reason || '' }, me.token).then(function (r) {
             if (!me.call) { return; }
             var output = (r.data && r.data.output) || { ok: false };
@@ -856,6 +868,7 @@
                 me.call.ending = true;
                 me.call.endReason = me.call.orderSubmitted ? 'order_submitted' : (args.reason === 'employee_asked' ? 'employee_asked' : 'order_complete');
                 me.call.endDeadline = Date.now() + 15000;
+                if (silent) { askGoodbye(me, me.call, true); }
                 maybeEnd(me);
                 return;
             }
@@ -867,7 +880,9 @@
         var c = me.call;
         if (!c || !c.ending) { return; }
         window.clearTimeout(c.endTimer);
-        if ((c.aiSpeaking || c.responding) && Date.now() < c.endDeadline) {
+        // After a placed order the line closes only once the customer's goodbye has been said (or at the deadline).
+        var awaitingGoodbye = c.orderSubmitted && !c.saidGoodbye && !c.goodbyeDone;
+        if ((c.aiSpeaking || c.responding || awaitingGoodbye) && Date.now() < c.endDeadline) {
             c.endTimer = window.setTimeout(function () { maybeEnd(me); }, 300);
             return;
         }
@@ -1128,39 +1143,71 @@
         c.orderSubmitted = true;
         c.ending = true;
         c.endReason = 'order_submitted';
-        c.endDeadline = Date.now() + 12000;
-        var ask = function () {
-            if (me.call !== c) { return; }
-            // The customer already said goodbye (and asked to end the call): just let the line close.
-            if (c.saidGoodbye) { maybeEnd(me); return; }
-            if (c.aiSpeaking || c.responding || c.userSpeaking) {
-                // Let the current sentence (theirs or the customer's) finish first.
-                window.setTimeout(ask, 300);
-                return;
-            }
-            send(me, { type: 'response.create', response: {
-                instructions: 'The employee has just placed your order. Say one short, natural goodbye in your own words (for example "Thank you, have a nice day!") and nothing else, then call end_call with reason order_complete.',
-            } });
-            c.goodbyeAsked = Date.now();
-        };
-        ask();
+        c.goodbyeSince = Date.now();
+        c.endDeadline = c.goodbyeSince + 12000;
+        askGoodbye(me, c);
         // However the model behaves, the line is released: at most a few seconds after the goodbye.
         window.setTimeout(function () { if (me.call === c) { maybeEnd(me); } }, 12000);
+    }
+
+    /*
+     * The one goodbye after a placed order, asked once nobody is talking. An employee who starts talking just as it
+     * is asked cancels it (seen on a real call: "Great, it will be about forty minutes" right after submitting);
+     * the call must not end then. They finish, the customer answers them (that answer is the goodbye) and only if
+     * no answer comes is it asked again.
+     */
+    function askGoodbye(me, c, soon) {
+        window.clearTimeout(c.goodbyeTimer);
+        if (me.call !== c || c.goodbyeAsked || (c.goodbyeAsks || 0) >= 3) { return; }
+        // The customer already said goodbye (and asked to end the call): just let the line close.
+        if (c.saidGoodbye || c.goodbyeDone) { maybeEnd(me); return; }
+        if (c.aiSpeaking || c.responding || c.userSpeaking || (!soon && Date.now() - c.lastActivity < 1200)) {
+            // Let the current sentence (theirs or the customer's) finish, and the customer's answer begin.
+            c.goodbyeTimer = window.setTimeout(function () { askGoodbye(me, c, soon); }, 300);
+            return;
+        }
+        // Spoken only (no tool): the panel closes the line once the goodbye has been heard.
+        send(me, { type: 'response.create', response: {
+            instructions: 'The employee has just placed your order. Say one short, natural goodbye out loud in your own words (for example "Thank you, have a nice day!") and nothing else.',
+            tool_choice: 'none',
+        } });
+        c.goodbyeAsked = Date.now();
+        c.goodbyeAsks = (c.goodbyeAsks || 0) + 1;
+    }
+
+    /* After a placed order: has the customer's goodbye been said out loud (or cut off / left unsaid, so ask again)? */
+    function goodbyeProgress(me, c, response, spoke) {
+        if (!c.orderSubmitted || c.goodbyeDone) { return; }
+        var status = (response && response.status) || '';
+        if (c.goodbyeAsked && (status === 'cancelled' || (status === 'completed' && !spoke))) {
+            // A goodbye the employee talked over near its end was heard: it counts — never a second one.
+            if (status === 'cancelled' && c.audioStartedAt > c.goodbyeAsked && Date.now() - c.audioStartedAt >= 800) {
+                c.goodbyeDone = true;
+                return;
+            }
+            c.goodbyeAsked = 0;
+            c.goodbyeCut = true;
+            askGoodbye(me, c);
+        } else if (status === 'completed' && spoke && (c.goodbyeAsked || c.goodbyeCut)) {
+            c.goodbyeDone = true;
+        }
     }
 
     /*
      * Keep the listing row behind the panel truthful without a reload: the Training button's label and the
      * reader's stage chip follow the session (the same labels the server renders).
      */
-    // The listing's short labels (TrainingAttempt::listLabel): an open session's stage, then the outcome.
-    var STAGE_LABELS = { READY: 'Not Started', IN_PROGRESS: 'In Progress', AWAITING: 'Incomplete' };
+    // The listing's short labels (TrainingAttempt::listLabel) and button words, as the server renders them: a session
+    // whose call never connected reads Start Training with no label; a started one Continue Training; after a result
+    // Train Again.
+    var STAGE_LABELS = { IN_PROGRESS: 'In Progress', AWAITING: 'Incomplete' };
     var OUTCOME_LABELS = { COMPLETED: 'Completed', CANCELLED: 'Cancelled' };
     function rowState(me, stage) {
         var row = me.form && me.form.closest('tr');
         if (!row) { return; }
         var label = row.querySelector('[data-aot-train-label]');
         var results = ((me.session && me.session.results) || 0) + (stage === 'COMPLETED' ? 1 : 0);
-        if (label) { label.textContent = STAGE_LABELS[stage] ? 'Resume Training' : (results > 0 ? 'Start New Training' : 'Start Training'); }
+        if (label) { label.textContent = STAGE_LABELS[stage] ? 'Continue Training' : (stage !== 'READY' && results > 0 ? 'Train Again' : 'Start Training'); }
         var chip = row.querySelector('[data-aot-stage]');
         var text = STAGE_LABELS[stage] || OUTCOME_LABELS[stage];
         if (!text) { if (chip) { chip.parentNode.removeChild(chip); } return; }

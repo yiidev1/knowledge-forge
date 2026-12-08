@@ -322,7 +322,7 @@ async function expiryRun(browser) {
     let b = await banner(p);
     check('the banner: Impersonation Mode — logged in as the trainee (Trainee), with Return to Admin', b && /Impersonation Mode — You are currently logged in as __kf_e2e_tr_trainee__ \(Trainee\)/.test(b.text) && b.ret, b && b.text);
     sb = await sidebar(p);
-    check('the Trainee Panel: only AI Order Training', sb.brand === 'Trainee Panel' && sb.items === 'AI Order Training' && sb.role === 'Trainee' && sb.name === 'E2E Trainee', JSON.stringify(sb));
+    check('the Trainee Panel: only AI Order Training and Last Order Result', sb.brand === 'Trainee Panel' && sb.items === 'AI Order Training|Last Order Result' && sb.role === 'Trainee' && sb.name === 'E2E Trainee', JSON.stringify(sb));
     await shot(p, 'um-trainee-panel');
     const traineeDone = sql("SELECT public_id FROM ai_training_attempts WHERE actor_type='TRAINEE' AND status='COMPLETED' AND actor_id=" + id('__kf_e2e_tr_trainee__') + ' ORDER BY id LIMIT 1');
     const agentOpen = sql("SELECT public_id FROM ai_training_attempts WHERE actor_type='AGENT' AND actor_id=" + id('__kf_e2e_tr_agent__') + ' ORDER BY id LIMIT 1');
@@ -368,7 +368,7 @@ async function expiryRun(browser) {
     r = await impersonate(p, '__kf_e2e_tr_agent__');
     check('lands on Store Chat (the Agent Panel)', r.ok && r.path === '/agent', r.path);
     sb = await sidebar(p);
-    check('the full Agent sidebar', sb.brand === 'Agent Panel' && sb.items === 'Store Chat|Rule Chat|Rule list|Practice Orders|AI Order Training' && sb.role === 'Agent', sb.items);
+    check('the full Agent sidebar', sb.brand === 'Agent Panel' && sb.items === 'Store Chat|Rule Chat|Rule list|Practice Orders|AI Order Training|Last Order Result' && sb.role === 'Agent', sb.items);
     b = await banner(p);
     check('the banner names the agent (Agent)', b && b.user === '__kf_e2e_tr_agent__' && b.role === 'Agent', b && b.text);
     await shot(p, 'um-agent-panel');

@@ -100,8 +100,8 @@ const listing = async (p, mount) => {
     }, O);
 };
 const DAY = new Date(fx.demoTemplate.created_at * 1000).toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric' });
-const AGENT_HEADS = 'Order No.|Store|Order Type|Training|Score|Call Time|Results';
-const STAFF_HEADS = 'Order No.|Store|Order Type|Training|Results';
+const AGENT_HEADS = 'Order|Store|Type|Training|Score|Call Time|Results';
+const STAFF_HEADS = 'Order|Store|Type|Training|Results';
 // Extra attempts on the fixture order, written straight to the test database (finishing `minutes` from now)
 // to play several tries without several calls; removed again by dropAdded().
 const MARK = '__kf_e2e_score__';
@@ -263,7 +263,7 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     let L = await listing(p, '/agent/ai-training');
     check('trainee listing: no Order Date, Practice Status or Practice Order column; Score and Call Time right before Results', L.heads === AGENT_HEADS, L.heads);
     check('…the order\'s month and day under its number — no year, time or timezone', L.date === DAY && L.number === '#' + O + ' ' + DAY && !/\d{4}|:|\b[A-Z]{3}\b/.test(L.date), L.number);
-    check('…a single completed attempt shows its stored score; Results unchanged', L.score === stored + '%' && L.results === 'View (1)', L.score + ' vs ' + stored + ', ' + L.results);
+    check('…a single completed attempt shows its stored score; Results reads View Results (1)', L.score === stored + '%' && L.results === 'View Results (1)', L.score + ' vs ' + stored + ', ' + L.results);
     L = await listing(agent.p, '/agent/ai-training');
     check('an agent whose only attempt is unfinished sees — (never the trainee\'s score)', L.heads === AGENT_HEADS && L.score === '—', L.score);
     const T = id('__kf_e2e_tr_trainee__');
@@ -338,7 +338,7 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
         await s.ctx.close();
         s = await signIn(browser, '__kf_e2e_tr_promoted__');
         sb = await sidebar(s.p);
-        check('signing in again, Order58 now says agent: the agent sidebar', pathOf(s.p) === '/agent' && sb.role === 'Agent' && sb.items.split('|').length === 5, pathOf(s.p) + ' ' + sb.items);
+        check('signing in again, Order58 now says agent: the agent sidebar', pathOf(s.p) === '/agent' && sb.role === 'Agent' && sb.items.split('|').length === 6, pathOf(s.p) + ' ' + sb.items);
         await go(s.p, '/agent/ai-training/order/original/' + S + '/' + O + '/results');
         const theirs = await s.p.evaluate(() => [...document.querySelectorAll('a[href*="/attempt/"]')].map((a) => a.getAttribute('href')).join(' '));
         check('their trainee-era attempt is still listed as theirs', theirs.includes(traineeEra));
@@ -363,7 +363,7 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
 
     console.log('7. Administrator, agent and operation areas — unchanged:');
     sb = await sidebar(await (async () => { await go(agent.p, '/agent'); return agent.p; })());
-    check('agent: Store Chat with the full 5-entry Agent sidebar', pathOf(agent.p) === '/agent' && sb.items === 'Store Chat|Rule Chat|Rule list|Practice Orders|AI Order Training' && sb.role === 'Agent' && sb.brand === 'Agent Panel', sb.items);
+    check('agent: Store Chat with the full 6-entry Agent sidebar (Last Order Result included)', pathOf(agent.p) === '/agent' && sb.items === 'Store Chat|Rule Chat|Rule list|Practice Orders|AI Order Training|Last Order Result' && sb.role === 'Agent' && sb.brand === 'Agent Panel', sb.items);
     check('agent: Practice Orders and the Rule list still open; Manage Orders still refused', (await go(agent.p, '/agent/practice-orders')).path === '/agent/practice-orders' && (await go(agent.p, '/agent/rule-chat/rules')).path === '/agent/rule-chat/rules' && (await go(agent.p, '/order-testing')).path === '/agent');
     await agent.ctx.close();
     {

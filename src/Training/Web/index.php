@@ -168,9 +168,9 @@ $showScore = $surface->agentScope;
             </colgroup>
             <thead>
                 <tr>
-                    <th scope="col">Order No.</th>
+                    <th scope="col">Order</th>
                     <th scope="col">Store</th>
-                    <th scope="col">Order Type</th>
+                    <th scope="col">Type</th>
                     <th scope="col">Training</th>
                     <?php if ($showScore): ?>
                         <th scope="col">Score</th>
@@ -204,22 +204,25 @@ $showScore = $surface->agentScope;
                     $orderKey = $order->source->value . '|' . $order->accountId . '|' . $order->sourceOrderId;
                     ?>
                     <tr>
-                        <td class="aot-strong" data-label="Order No.">
+                        <td class="aot-strong" data-label="Order">
                             #<?= Html::encode((string) $order->sourceOrderId) ?>
                             <?php if ($row['date'] !== null): ?>
                                 <span class="aot-order-date"><?= Html::encode($row['date']) ?></span>
                             <?php endif; ?>
                         </td>
                         <td data-label="Store"><?= Html::encode($order->storeName !== '' ? $order->storeName : 'Store #' . $order->accountId) ?></td>
-                        <td data-label="Order Type"><?= Html::encode(OrderTypeLabel::label($order->type)) ?></td>
+                        <td data-label="Type"><?= Html::encode(OrderTypeLabel::label($order->type)) ?></td>
                         <td class="aot-train-cell" data-label="Training">
                             <?php
-                            // The reader's own state on this order: a session to resume, or a fresh start. Resume
-                            // Training also brings back a closed floating panel (same session, no new call).
+                            // The reader's own state on this order (wording only — the session is reused either way):
+                            // a session whose call never connected still reads Start Training (no label); a started,
+                            // unfinished one Continue Training (it also brings back a closed floating panel, same
+                            // session, no new call); after a result Train Again. One short label: the open session's
+                            // stage, otherwise the newest outcome (Completed / Cancelled).
                             $mine = $trainingStates[$orderKey] ?? ['stage' => null, 'results' => 0, 'last' => null];
-                    // One short label: the open session's stage, otherwise the newest outcome (Completed / Cancelled).
-                    $chip = $mine['stage'] ?? ($mine['last'] ?? null);
-                    $trainLabel = $mine['stage'] !== null ? 'Resume Training' : ($mine['results'] > 0 ? 'Start New Training' : 'Start Training');
+                    $open = $mine['stage'] !== null && $mine['stage'] !== 'READY';
+                    $chip = $mine['stage'] === 'READY' ? null : ($mine['stage'] ?? ($mine['last'] ?? null));
+                    $trainLabel = $open ? 'Continue Training' : ($mine['stage'] === null && $mine['results'] > 0 ? 'Train Again' : 'Start Training');
                     ?>
                             <?php if ($ready): ?>
                                 <form method="post" action="<?= Html::encodeAttribute($urlGenerator->generate($surface->trainRoute, $orderArgs)) ?>" data-aot-train>
@@ -254,11 +257,11 @@ $showScore = $surface->agentScope;
                         <td data-label="Results">
                             <?php $counts = $attemptCounts[$orderKey] ?? ['results' => 0, 'attempts' => 0]; ?>
                             <?php if ($counts['results'] > 0): ?>
-                                <a class="btn btn--secondary btn--sm" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultsRoute, $orderArgs)) ?>" data-aot-results>View (<?= $counts['results'] ?>)</a>
+                                <a class="btn btn--secondary btn--sm" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultsRoute, $orderArgs)) ?>" data-aot-results>View Results (<?= $counts['results'] ?>)</a>
                             <?php elseif ($counts['attempts'] > 0): ?>
-                                <a class="aot-history-link" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultsRoute, $orderArgs)) ?>" data-aot-results>No results yet · history</a>
+                                <a class="aot-history-link" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultsRoute, $orderArgs)) ?>" data-aot-results>View Attempts (<?= $counts['attempts'] ?>)</a>
                             <?php else: ?>
-                                <span class="aot-reason" data-aot-results>No results</span>
+                                <span class="aot-reason" data-aot-results title="No training on this order yet">—</span>
                             <?php endif; ?>
                         </td>
                     </tr>

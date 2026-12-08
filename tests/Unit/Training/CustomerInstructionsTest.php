@@ -35,7 +35,7 @@ final class CustomerInstructionsTest extends TestCase
         self::assertStringContainsString('Your name: Jamie Carter.', $text);
         self::assertStringContainsString('Your phone number: 516-555-0142.', $text);
         self::assertStringContainsString('Delivery address: 61 Test Avenue, Freeport, NY 11520 (Apt 2).', $text);
-        self::assertStringContainsString('Payment: credit card, paid with the card when it arrives.', $text);
+        self::assertStringContainsString('Payment method: card.', $text);
         self::assertStringContainsString('Please ring the doorbell.', $text);
     }
 
@@ -65,7 +65,7 @@ final class CustomerInstructionsTest extends TestCase
         self::assertStringContainsString('never make up a name', $text);
         self::assertStringContainsString('Phone: not on the order', $text);
         self::assertStringContainsString('Delivery address: not on the order', $text);
-        self::assertStringContainsString('Payment: not decided', $text);
+        self::assertStringContainsString('Payment method: not decided', $text);
         self::assertStringNotContainsString('555-01', $text, 'no invented phone');
     }
 
@@ -77,7 +77,7 @@ final class CustomerInstructionsTest extends TestCase
         // The facts carry no address at all (the rules only say what to answer if one is asked for).
         self::assertSame(1, preg_match('/<<<ORDER FACTS(.*)ORDER FACTS>>>/s', $text, $facts));
         self::assertStringNotContainsString('Delivery address', $facts[1]);
-        self::assertStringContainsString('Payment: cash at pickup.', $text);
+        self::assertStringContainsString('Payment method: cash.', $text);
     }
 
     /** The closing rules: never end on a keyword; check the order first; a structured end signal. */
@@ -119,11 +119,11 @@ final class CustomerInstructionsTest extends TestCase
         self::assertStringContainsString('Payment: say how you will pay only when the employee asks about payment', $text);
         self::assertStringContainsString('Never mention an address before it is asked for.', $text);
         self::assertStringContainsString('give each one when it is asked for', $text);
-        self::assertStringContainsString('do not volunteer it', $text);
+        self::assertStringContainsString('If the employee never asks about a private detail, it is never said', $text);
         // …but nothing the order needs is ever withheld for good.
         self::assertStringContainsString('Never leave them out.', $text);
-        self::assertStringContainsString('If they never ask, mention it once while the order is being confirmed', $text);
-        self::assertStringContainsString('if an item, a quantity or a choice has not been said yet, say it now', $text);
+        self::assertStringContainsString('If they never ask, mention it once before you say goodbye — but only if it gives away none of the five private details', $text);
+        self::assertStringContainsString('if an item, a quantity or a choice has not been said yet, give the NEXT one now (still one item per turn)', $text);
         // The old opening that announced the order type is gone.
         self::assertStringNotContainsString("say you'd like to place an order for delivery", $text);
     }
@@ -147,6 +147,64 @@ final class CustomerInstructionsTest extends TestCase
         self::assertStringContainsString('Then say ONE short goodbye', $text);
         self::assertStringContainsString('never announce or describe it', $text);
         self::assertStringContainsString('Say goodbye once.', $text);
+        // The order note is never lost at the end (a real call once skipped it, 2026-12-08).
+        self::assertStringContainsString('If your facts hold a note for the restaurant that you have not said yet and it gives away no private detail', $text);
         self::assertStringContainsString('Never say your order has gone through unless the employee said so.', $text);
+    }
+
+    /**
+     * Strict disclosure (owner request, 2026-12-08): pickup/delivery, payment, name, phone and address are never
+     * volunteered at any point — each only in answer to a question about it, alone, or to correct a wrong statement.
+     */
+    public function testTheFivePrivateDetailsAreNeverVolunteered(): void
+    {
+        foreach ([self::DELIVERY, ['orderType' => 'pickup', 'payment' => 'cash'] + self::DELIVERY] as $scenario) {
+            $text = RealtimeConnector::instructionsV2($scenario);
+
+            self::assertStringContainsString('FIVE PRIVATE DETAILS — pickup or delivery, the payment method, your name, your phone number and the delivery address.', $text);
+            self::assertStringContainsString('For the WHOLE call (the greeting, while ordering, during the read-back, before the goodbye) never say any of them unless the employee asks about that detail (in any wording) or states it wrongly.', $text);
+            self::assertStringContainsString('Each answer gives ONLY the detail asked for', $text);
+            self::assertStringContainsString('answer with the method alone ("Cash, please." / "Card, please.") — never add pickup, delivery, "when it arrives" or "at pickup"', $text);
+            self::assertStringContainsString('answer with that alone ("Pickup, please." / "Delivery, please.") — no payment, no address', $text);
+            self::assertStringContainsString('If it leaves out pickup or delivery, payment, your name, phone or address, do NOT add them', $text);
+            self::assertStringContainsString('it is never said — not in the read-back, not at the end', $text);
+
+            // The facts themselves carry no hint: the payment line names the method only.
+            self::assertSame(1, preg_match('/^- Payment method: (.*)$/m', $text, $m));
+            self::assertDoesNotMatchRegularExpression('/pick|deliver|arriv|door/i', $m[1]);
+        }
+    }
+
+    /** Like a real caller: one dish per turn, then wait for the employee (who is typing) before the next one. */
+    public function testOneItemPerTurnAndWaitForTheEmployee(): void
+    {
+        $text = RealtimeConnector::instructionsV2(self::DELIVERY);
+
+        self::assertStringContainsString('You are a genuine person on the phone, not a menu reader or a robot. Never read out or list your order.', $text);
+        self::assertStringContainsString('Food — ONE item per turn', $text);
+        self::assertStringContainsString('Never name two items in one reply.', $text);
+        self::assertStringContainsString('the employee is adding the item and may take a few seconds', $text);
+        self::assertStringContainsString('("okay", "got it", "next?", "what else?", "go ahead")', $text);
+        self::assertStringContainsString('If the employee goes quiet while typing, wait patiently: do not fill the silence, repeat yourself or add another item on your own.', $text);
+        // The old example that ordered two dishes in one breath is gone.
+        self::assertStringNotContainsString('large sesame chicken and two egg rolls', $text);
+    }
+
+    /**
+     * Owner request (2026-12-08): the size, extras and add-ons wait for the employee's question; a combination is
+     * part of the item and is said with it. A choice the employee never asks about is still mentioned before moving on.
+     */
+    public function testSizeAndAddOnsWaitForTheQuestionButACombinationIsSaidWithTheItem(): void
+    {
+        $text = RealtimeConnector::instructionsV2(self::DELIVERY);
+
+        self::assertStringContainsString('A combination is part of the item: if the item has a combination choice (labelled like "Combination With: …" or "Combo With: …"), say it together with the item', $text);
+        self::assertStringContainsString('Size, extras, add-ons and other choices are the employee\'s to ask: do NOT say them when you name the item.', $text);
+        self::assertStringContainsString('Answer each question when it comes', $text);
+        self::assertStringContainsString('without asking about a size, extra, add-on or instruction that your item has, mention it briefly first', $text);
+        // The fixture's first item really carries a combination and an extra, each kept with that item.
+        self::assertStringContainsString('choices for THIS item: Combination With: Shrimp Fried Rice; Add / Extra: Add egg', $text);
+        // The old example that put a size into the first sentence is gone.
+        self::assertStringNotContainsString('Can I get a large sesame chicken?', $text);
     }
 }

@@ -104,7 +104,7 @@ final class AiTrainingCest
         $I->see('Sync Order58 Original Orders');
         $I->see('Sync Order58 Case Orders');
         $I->see('Sync Demo Orders');
-        foreach (['Order No.', 'Store', 'Order Type', 'Training', 'Results'] as $heading) {
+        foreach (['Order', 'Store', 'Type', 'Training', 'Results'] as $heading) {
             $I->see($heading, 'th');
         }
         // No Order Date, Practice Status or Practice Order column, and no Score / Call Time on the staff mount.
