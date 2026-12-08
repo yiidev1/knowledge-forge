@@ -23,5 +23,5 @@ final class TrainingAsset extends AssetBundle
 
     public array $depends = [AdminAsset::class, PracticeAsset::class];
     public array $css = ['training.css'];
-    public array $js = ['training.js', 'session.js'];
+    public array $js = ['training.js', 'session.js', 'call-panel.js'];
 }

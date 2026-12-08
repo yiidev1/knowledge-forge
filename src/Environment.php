@@ -241,9 +241,10 @@ final class Environment
          * /api/order-item-data/list", which is where the provider serves it; set it only to override.
          */
         'ORDER58_ITEM_API_URL' => ['type' => 'string', 'default' => ''],
-        // The widest range one Original Order request may name, in INCLUSIVE calendar dates. Verified
-        // against the live API on 2026-12-04: 7 dates answer, 8 are refused with HTTP 400.
-        'AI_TRAINING_SYNC_MAX_DATES' => ['type' => 'int', 'default' => 7, 'min' => 1, 'max' => 31],
+        // The widest range one Original Order request may name, in INCLUSIVE calendar dates. Re-measured
+        // against the live API on 2026-12-08: 6 dates answer, 7 are now refused with HTTP 400 for every
+        // store (on 2026-12-04, 7 still answered).
+        'AI_TRAINING_SYNC_MAX_DATES' => ['type' => 'int', 'default' => 6, 'min' => 1, 'max' => 31],
         // How many order-item requests one sync sends to Order58 at the same time. The provider's 429
         // answer (with its Retry-After) still pauses the sync, whatever this says.
         'AI_TRAINING_SYNC_CONCURRENCY' => ['type' => 'int', 'default' => 8, 'min' => 1, 'max' => 16],
@@ -251,6 +252,10 @@ final class Environment
         // training). The key is the existing OPENAI_API_KEY; it never leaves the server.
         'AI_TRAINING_REALTIME_MODEL' => ['type' => 'string', 'default' => 'gpt-realtime-2.1'],
         'AI_TRAINING_REALTIME_VOICE' => ['type' => 'string', 'default' => 'marin'],
+        // How the AI customer decides the employee has finished speaking: semantic_high (default, waits for a
+        // finished thought), semantic_medium (the earlier setting) or server_vad (a fixed 500 ms of silence:
+        // faster, but may answer into a mid-sentence pause).
+        'AI_TRAINING_TURN_DETECTION' => ['type' => 'enum', 'default' => 'semantic_high', 'values' => ['semantic_high', 'semantic_medium', 'server_vad']],
         // Call safeguards, in seconds: the longest call, how long a silence lasts before the customer asks
         // "are you still there?", and how much longer before the call is hung up.
         'AI_TRAINING_MAX_CALL_SECONDS' => ['type' => 'int', 'default' => 600, 'min' => 60, 'max' => 3600],

@@ -74,7 +74,7 @@
         var to = form.querySelector('[name="date_to"]');
         var store = form.querySelector('[name="store"]');
         var submit = form.querySelector('[data-aot-submit]');
-        var maxDates = Number(dialog.getAttribute('data-aot-max-dates')) || 7;
+        var maxDates = Number(dialog.getAttribute('data-aot-max-dates')) || 6;
         var today = dialog.getAttribute('data-aot-today');
         var jobBase = dialog.getAttribute('data-aot-job-url');
         var idle = dialog.querySelector('[data-aot-idle]');

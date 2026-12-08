@@ -81,6 +81,7 @@ return [
             'apiKey' => (string) $training['openaiKey'],
             'model' => (string) $training['realtimeModel'],
             'voice' => (string) $training['realtimeVoice'],
+            'turnDetection' => (string) ($training['turnDetection'] ?? 'semantic_high'),
         ],
     ],
     App\Training\Web\SessionController::class => [

@@ -4,20 +4,24 @@ declare(strict_types=1);
 
 namespace App\Training\Application\Session;
 
+use App\OrderTesting\Application\Comparison\OrderNormalizer;
 use App\Training\Domain\OrderSource;
 use Yiisoft\Db\Connection\ConnectionInterface;
 use Yiisoft\Db\Query\Query;
 
+use function array_filter;
 use function array_slice;
-use function count;
-use function crc32;
 use function implode;
 use function in_array;
 use function is_array;
 use function is_string;
 use function json_decode;
-use function sprintf;
+use function mb_substr;
+use function preg_replace;
+use function str_contains;
+use function strlen;
 use function strtolower;
+use function substr;
 use function trim;
 
 /**
@@ -27,15 +31,23 @@ use function trim;
  *  - **expected** — the order document and its canonical item lines, exactly the shapes the existing
  *    comparison reads (`payload_json`, `comparison_json`), so Original and Case Orders are scored by the
  *    same engine Manage Orders uses;
- *  - **scenario** — what the AI customer may say: pickup or delivery, a made-up name and phone, and one
- *    spoken line per item. No real customer data, no prices, no ids.
+ *  - **scenario** (version 2) — what the AI customer may say, taken ONLY from that original order, read
+ *    through the same {@see OrderNormalizer} the comparison uses so the conversation and the scoring see
+ *    the same values: pickup or delivery, the customer's name and phone, the delivery address, the payment
+ *    METHOD (never card digits — the stored order holds none beyond a last four, which is not passed on),
+ *    the order note, and every item with its choices kept with that item. A field the order does not have
+ *    is null and stays null: the customer is told it does not have it, never to make one up. No prices,
+ *    no ids.
+ *
+ * Earlier attempts keep the scenario they were created with (version 1: an invented name, phone and
+ * street, items handed out one at a time by a tool); the voice session still understands it.
  */
 final readonly class ExpectedOrderReader
 {
-    private const NAMES = ['Alex', 'Jordan', 'Sam', 'Taylor', 'Chris', 'Morgan', 'Jamie', 'Casey'];
-    private const STREETS = ['Maple Street', 'Oak Avenue', 'Cedar Lane', 'Park Road', 'Elm Street', 'Lake Drive'];
-
-    public function __construct(private ConnectionInterface $connection) {}
+    public function __construct(
+        private ConnectionInterface $connection,
+        private OrderNormalizer $normalizer = new OrderNormalizer(),
+    ) {}
 
     /** @return array{expected: array<string, mixed>, scenario: array<string, mixed>}|null */
     public function read(OrderSource $source, int $accountId, int $sourceOrderId, string $seed): ?array
@@ -72,12 +84,29 @@ final readonly class ExpectedOrderReader
 
         $type = strtolower(trim((string) ($order['type'] ?? '')));
         $delivery = $type === 'delivery';
-        $pick = crc32($seed) & 0x7fffffff;
+        $normalized = $this->normalizer->fromJson((string) $order['payload_json']);
 
         $spoken = [];
 
         foreach ($lines as $item) {
             $spoken[] = self::describe($item);
+        }
+
+        $address = null;
+
+        if ($delivery && $normalized !== null) {
+            $a = $normalized->address;
+            // The destination line is the full address the customer gave (the street line itself is
+            // redacted from stored orders); without it, the parts that are there, and nothing invented.
+            $line = self::clean($a->destination);
+            $line = $line === null ? null : (string) preg_replace('/,\s*(USA|United States)$/i', '', $line);
+
+            if ($line === null) {
+                $parts = array_filter([self::clean($a->street), self::clean($a->city), trim((self::clean($a->state) ?? '') . ' ' . (self::clean($a->postalCode) ?? ''))], static fn($v) => $v !== null && $v !== '');
+                $line = $parts === [] ? null : implode(', ', $parts);
+            }
+
+            $address = $line === null ? null : ['line' => $line, 'unit' => self::clean($a->street2)];
         }
 
         return [
@@ -88,13 +117,72 @@ final readonly class ExpectedOrderReader
                 'itemsSyncedAt' => isset($order['items_synced_at']) ? (string) $order['items_synced_at'] : null,
             ],
             'scenario' => [
+                'version' => 2,
                 'orderType' => $delivery ? 'delivery' : 'pickup',
-                'name' => (string) self::NAMES[$pick % 8],
-                'phone' => sprintf('555-01%02d', $pick % 100),
-                'address' => $delivery ? sprintf('%d %s', 10 + ($pick % 90), (string) self::STREETS[$pick % 6]) : null,
+                'name' => self::clean($normalized?->customer->displayName()),
+                'phone' => self::phone($normalized?->customer->phone),
+                'address' => $address,
+                'payment' => self::payment($normalized?->paymentMethod),
+                'note' => self::clean($normalized?->customer->instructions),
                 'items' => $spoken,
             ],
         ];
+    }
+
+    private static function clean(?string $value): ?string
+    {
+        $value = $value === null ? '' : trim(self::withoutCardData($value));
+
+        return $value === '' ? null : mb_substr($value, 0, 200);
+    }
+
+    /**
+     * Card data never reaches the AI provider — not even when someone typed it into a free-text field
+     * (an order note, an item instruction): card-like numbers (13–19 digits), security codes and expiry
+     * dates are removed. The stored order is untouched; this is only what the customer is told.
+     */
+    private static function withoutCardData(string $text): string
+    {
+        $text = (string) preg_replace('/(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/', '[removed]', $text);
+        $text = (string) preg_replace('/\b(?:cvv2?|cvc2?|cid|csc|security\s*code|sec\s*code)\b\s*[:#=-]?\s*\d{3,4}\b/i', '[removed]', $text);
+
+        return (string) preg_replace('/\b(?:exp(?:iry|iration|\.)?(?:\s*date)?|valid\s*thru)\s*[:#=-]?\s*(?:0?[1-9]|1[0-2])\s*[\/-]\s*(?:\d{4}|\d{2})\b/i', '[removed]', $text);
+    }
+
+    /** Ten digits as people say them (516-555-0142); anything else as stored; null when there is none. */
+    private static function phone(?string $value): ?string
+    {
+        $digits = (string) preg_replace('/\D+/', '', (string) $value);
+
+        if ($digits === '') {
+            return null;
+        }
+
+        if (strlen($digits) === 11 && $digits[0] === '1') {
+            $digits = substr($digits, 1);
+        }
+
+        return strlen($digits) === 10 ? substr($digits, 0, 3) . '-' . substr($digits, 3, 3) . '-' . substr($digits, 6) : self::clean($value);
+    }
+
+    /** The payment METHOD only: cash, credit card, or the stored wording; null when the order has none. */
+    private static function payment(?string $value): ?string
+    {
+        $method = strtolower(trim((string) $value));
+
+        if ($method === '') {
+            return null;
+        }
+
+        if (str_contains($method, 'cash')) {
+            return 'cash';
+        }
+
+        if (str_contains($method, 'card') || str_contains($method, 'credit') || str_contains($method, 'debit')) {
+            return 'credit card';
+        }
+
+        return self::clean((string) preg_replace('/[^a-z ]+/', ' ', $method));
     }
 
     /**
@@ -114,7 +202,7 @@ final readonly class ExpectedOrderReader
 
         foreach ((array) ($item['combinations'] ?? []) as $c) {
             if (is_array($c) && isset($c['optionName']) && trim((string) $c['optionName']) !== '') {
-                $details[] = trim((string) ($c['attributeName'] ?? 'Choice')) . ': ' . trim((string) $c['optionName']);
+                $details[] = self::withoutCardData(trim((string) ($c['attributeName'] ?? 'Choice')) . ': ' . trim((string) $c['optionName']));
             }
         }
 
@@ -126,14 +214,14 @@ final readonly class ExpectedOrderReader
             $count = (float) ($a['qty'] ?? 1);
             $option = ($count > 1 ? (string) ($count == (int) $count ? (int) $count : $count) . ' × ' : '') . trim((string) $a['optionName']);
             $group = trim((string) ($a['name'] ?? ''));
-            $fact = $group !== '' ? $group . ': ' . $option : $option;
+            $fact = self::withoutCardData($group !== '' ? $group . ': ' . $option : $option);
 
             if (!in_array($fact, $details, true)) {
                 $details[] = $fact;
             }
         }
 
-        $note = trim((string) ($item['instructions'] ?? ''));
+        $note = trim(self::withoutCardData((string) ($item['instructions'] ?? '')));
 
         if ($note !== '') {
             $details[] = 'Special instruction: ' . $note;
@@ -141,8 +229,8 @@ final readonly class ExpectedOrderReader
 
         return [
             'qty' => $qty,
-            'name' => trim((string) ($item['productName'] ?? $item['displayName'] ?? 'item')),
-            'details' => array_slice($details, 0, 12),
+            'name' => trim(self::withoutCardData((string) ($item['productName'] ?? $item['displayName'] ?? 'item'))),
+            'details' => array_slice($details, 0, 20),
         ];
     }
 }

@@ -77,6 +77,26 @@ final class PracticeOrderMatcherTest extends Unit
         self::assertNull((new Query($this->connection))->select('matched_attempt_id')->from('{{%order_testing_demo_orders}}')->where(['demo_order_id' => 1003])->scalar());
     }
 
+    /**
+     * The same person may start the same order again while their practice is still open (Start resumes it):
+     * the order counted for the first training never completes the second. The first can still Finish again.
+     */
+    public function testAnOrderAlreadyCountedForAnotherTrainingIsNotUsedAgain(): void
+    {
+        $practice = $this->practice('ADMIN', 7, '-10 minutes', '+50 minutes');
+        $row = $this->demo(1009, '-2 minutes', $practice);
+        $first = $this->training($practice);
+        (new DbTrainingAttemptRepository($this->connection))->update($first->id, ['demo_order_id' => $row], $this->now);
+        $second = $this->training($practice, 'other');
+
+        $found = $this->matcher()->find($second, $this->ran(), $this->now);
+        self::assertNull($found['row']);
+        self::assertSame('counted', $found['reason']);
+        self::assertStringContainsString('already counted', $found['message']);
+
+        self::assertSame('linked', $this->matcher()->find($first, $this->ran(), $this->now)['reason']);
+    }
+
     public function testAnOrderLinkedToAnotherPracticeIsNotUsed(): void
     {
         $mine = $this->practice('ADMIN', 7, '-10 minutes', '+50 minutes');

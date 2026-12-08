@@ -483,10 +483,12 @@ final class OriginalOrderSyncTest extends Unit
         self::assertArrayHasKey('store', $service->request('987655999', '2026-12-01', '2026-12-02')->errors);
         self::assertArrayHasKey('store', $service->request('1 OR 1=1', '2026-12-01', '2026-12-02')->errors);
 
-        $accepted = $service->request((string) self::STORE_A, '2026-11-28', '2026-12-04');
+        // Order58 answers at most 6 inclusive dates (7 are refused with HTTP 400 since 2026-12-08).
+        self::assertArrayHasKey('dates', $service->request((string) self::STORE_A, '2026-11-28', '2026-12-04')->errors);
+        $accepted = $service->request((string) self::STORE_A, '2026-11-29', '2026-12-04');
         self::assertTrue($accepted->isAccepted());
         self::assertFalse($accepted->joined);
-        self::assertSame('2026-11-28', $accepted->job?->dateFrom);
+        self::assertSame('2026-11-29', $accepted->job?->dateFrom);
         self::assertSame('OPERATION', (new Query($this->connection))->select('requested_by_type')->from('ai_training_sync_jobs')
             ->where(['id' => $accepted->job?->id])->scalar());
 

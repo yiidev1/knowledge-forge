@@ -233,7 +233,7 @@ $showScore = $surface->agentScope;
                         </td>
                         <td>
                             <?php if ($ready): ?>
-                                <form method="post" action="<?= Html::encodeAttribute($urlGenerator->generate($surface->trainRoute, $orderArgs)) ?>">
+                                <form method="post" action="<?= Html::encodeAttribute($urlGenerator->generate($surface->trainRoute, $orderArgs)) ?>" data-aot-train>
                                     <?= $csrfField ?>
                                     <button class="btn btn--primary btn--sm" type="submit">Start Training</button>
                                 </form>

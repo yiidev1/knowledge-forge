@@ -43,6 +43,27 @@
         el.hidden = !text;
     }
 
+    /*
+     * Arrived here because the floating AI Customer panel could not be used (set by call-panel.js on the
+     * listing, in this same tab, and read once): say why, instead of leaving the trainee guessing.
+     */
+    (function explainFallback() {
+        var reason = null;
+        try {
+            reason = window.sessionStorage.getItem('aot-panel-fallback');
+            window.sessionStorage.removeItem('aot-panel-fallback');
+        } catch (e) { reason = null; }
+        var here = window.location.protocol + '//' + window.location.host;
+        var why = {
+            insecure: 'The floating AI Customer panel needs a secure address — https://…, or http://localhost / http://<name>.localhost on this computer. ' + here + ' is plain HTTP, so your training continues on this page: start the call here, then press Open Practice Order. The call keeps running in this tab.',
+            unsupported: 'This browser cannot open the floating AI Customer panel (it needs a current Chrome or Edge on a computer), so your training continues on this page: start the call here, then press Open Practice Order.',
+            microphone: 'The microphone is not allowed for this site, so the floating panel was not opened. Allow the microphone (the icon at the left of the address bar), then start the call on this page.',
+            'no-microphone': 'No usable microphone was found, so the floating panel was not opened. Connect a microphone, then start the call on this page.',
+            window: 'The floating AI Customer panel did not appear, so your training continues on this page: start the call here, then press Open Practice Order. The call keeps running in this tab.',
+        }[reason || ''];
+        if (why) { show($('[data-session-note]'), why); }
+    }());
+
     function setState(text, mode) {
         $('[data-call-state]').textContent = text;
         $('[data-call-fab]').textContent = text;

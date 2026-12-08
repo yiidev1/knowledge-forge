@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace App\Training\Web;
 
+use App\OrderTesting\Application\DemoOrderDirectory;
 use App\OrderTesting\Application\DemoOrderSyncService;
 use App\OrderTesting\Application\TestAttemptService;
 use App\OrderTesting\Domain\TestActorInterface;
+use App\OrderTesting\Domain\TestAttemptRepositoryInterface;
 use App\OrderTesting\Infrastructure\DbDemoOrderRepository;
 use App\Shared\Domain\Clock\ClockInterface;
 use App\Shared\Infrastructure\Db\DbDateTime;
@@ -21,6 +23,7 @@ use App\Training\Application\Session\RealtimeConnector;
 use App\Training\Application\Session\PracticeOrderMatcher;
 use App\Training\Application\Session\TrainingScorer;
 use App\Training\Domain\OrderSource;
+use App\Training\Domain\OrderTypeLabel;
 use App\Training\Domain\TrainingAttempt;
 use App\Training\Domain\TrainingOrderReaderInterface;
 use App\Training\Infrastructure\DbTrainingAttemptRepository;
@@ -36,7 +39,11 @@ use Yiisoft\Session\SessionInterface;
 use Yiisoft\Yii\View\Renderer\WebViewRenderer;
 
 use function array_slice;
+use function basename;
 use function count;
+use function filemtime;
+use function glob;
+use function str_contains;
 use function is_array;
 use function is_string;
 use function json_decode;
@@ -78,6 +85,8 @@ final readonly class SessionController
         private ResponseFactoryInterface $responseFactory,
         private UrlGeneratorInterface $urlGenerator,
         private LoggerInterface $logger,
+        private DemoOrderDirectory $demoDirectory,
+        private TestAttemptRepositoryInterface $practiceAttemptRows,
         private int $maxCallSeconds = 600,
         private int $silenceAskSeconds = 25,
         private int $silenceEndSeconds = 20,
@@ -92,19 +101,21 @@ final readonly class SessionController
         $orderId = (int) $this->currentRoute->getArgument('orderId');
         $order = $source === null ? null : $this->orders->find($source, $accountId, $orderId, $surface->agentScope);
 
+        $json = str_contains($request->getHeaderLine('Accept'), 'application/json');
+
         if ($order === null || $source === null) {
-            return $this->notFound();
+            return $json ? $this->json->json(404, ['error' => 'This order is not available.']) : $this->notFound();
         }
 
         if (!PracticeReadiness::of($order)->isReady()) {
-            return $this->redirect->toRoute($surface->indexRoute);
+            return $json ? $this->json->json(422, ['error' => 'This order is not ready for training.']) : $this->redirect->toRoute($surface->indexRoute);
         }
 
         $seed = $this->testActor->initiatorType()->value . $this->testActor->initiatorId() . $orderId . DbDateTime::format($this->clock->now());
         $built = $this->expectedOrders->read($source, $accountId, $orderId, $seed);
 
         if ($built === null || $built['expected']['items'] === []) {
-            return $this->redirect->toRoute($surface->indexRoute);
+            return $json ? $this->json->json(422, ['error' => 'This order has no items to practise.']) : $this->redirect->toRoute($surface->indexRoute);
         }
 
         $attempt = $this->attempts->openOrCreate(
@@ -119,7 +130,89 @@ final readonly class SessionController
             $this->clock->now(),
         );
 
+        if ($json) {
+            // The floating AI Customer panel: the same session, described for the script that draws it.
+            return $this->json->json(200, [
+                'attemptId' => $attempt->publicId,
+                'status' => $attempt->status,
+                'storeName' => $order->storeName !== '' ? $order->storeName : 'Store #' . $accountId,
+                'orderNumber' => $orderId,
+                'orderTypeLabel' => OrderTypeLabel::label($order->type),
+                'urls' => $this->sessionUrls($surface, $attempt),
+                'limits' => $this->limits(),
+            ]);
+        }
+
         return $this->redirect->toRoute($surface->sessionRoute, ['attemptId' => $attempt->publicId]);
+    }
+
+    /** @return array<string, string> */
+    private function sessionUrls(TrainingSurface $surface, TrainingAttempt $attempt): array
+    {
+        $url = fn(string $suffix): string => $this->urlGenerator->generate($surface->sessionRoute . $suffix, ['attemptId' => $attempt->publicId]);
+
+        return [
+            'page' => $url(''),
+            'connect' => $url('.connect'),
+            'tool' => $url('.tool'),
+            'callDone' => $url('.call-done'),
+            'practice' => $url('.practice'),
+            'finish' => $url('.finish'),
+            'cancel' => $url('.cancel'),
+            'status' => $url('.status'),
+            'result' => $this->urlGenerator->generate($surface->resultRoute, ['attemptId' => $attempt->publicId]),
+            'back' => $this->urlGenerator->generate($surface->indexRoute),
+        ];
+    }
+
+    /** @return array<string, int> */
+    private function limits(): array
+    {
+        return [
+            'maxCallSeconds' => $this->maxCallSeconds,
+            'silenceAskSeconds' => $this->silenceAskSeconds,
+            'silenceEndSeconds' => $this->silenceEndSeconds,
+        ];
+    }
+
+    /**
+     * GET …/status — the floating panel's light check, every 10 s while it is open: the attempt's state and
+     * the names of demo-order files for THIS original order that appeared since this practice opened.
+     *
+     * Only file names are looked at — no file is read, nothing is imported, Order58 is not asked. A name is
+     * merely a reason to run the existing Finish once; whether that order is this trainee's is decided
+     * there, by the existing import and match, exactly as when Finish is pressed.
+     */
+    public function status(): ResponseInterface
+    {
+        $attempt = $this->owned();
+
+        if ($attempt === null) {
+            return $this->json->json(404, ['error' => 'This training session is not available.']);
+        }
+
+        $this->session->close();
+        $files = [];
+
+        if ($attempt->isOpen() && $attempt->practiceAttemptId !== null) {
+            $practice = $this->practiceAttemptRows->byIds([$attempt->practiceAttemptId])[$attempt->practiceAttemptId] ?? null;
+            $directory = $this->demoDirectory->resolve();
+
+            if ($practice !== null && $directory->isUsable() && $directory->path !== null) {
+                // A little slack for clock skew between the listener's machine and this one.
+                $since = $practice->startedAt->getTimestamp() - 120;
+
+                foreach (glob($directory->path . '/' . $attempt->sourceOrderId . '-*.json') ?: [] as $file) {
+                    $mtime = @filemtime($file);
+
+                    if ($mtime !== false && $mtime >= $since) {
+                        $files[] = basename($file);
+                    }
+                }
+            }
+        }
+
+        return $this->json->json(200, ['status' => $attempt->status, 'callStatus' => $attempt->callStatus, 'files' => array_slice($files, 0, 20)]);
     }
 
     /** GET …/session/{attemptId} — the training page. */
@@ -133,7 +226,6 @@ final readonly class SessionController
         }
 
         $order = $this->orders->find($attempt->source, $attempt->accountId, $attempt->sourceOrderId, $surface->agentScope);
-        $url = fn(string $suffix): string => $this->urlGenerator->generate($surface->sessionRoute . $suffix, ['attemptId' => $attempt->publicId]);
 
         return $this->viewRenderer
             ->withLayout($surface->layout)
@@ -141,21 +233,8 @@ final readonly class SessionController
                 'surface' => $surface,
                 'attempt' => $attempt,
                 'storeName' => $order?->storeName ?? ('Store #' . $attempt->accountId),
-                'urls' => [
-                    'connect' => $url('.connect'),
-                    'tool' => $url('.tool'),
-                    'callDone' => $url('.call-done'),
-                    'practice' => $url('.practice'),
-                    'finish' => $url('.finish'),
-                    'cancel' => $url('.cancel'),
-                    'result' => $this->urlGenerator->generate($surface->resultRoute, ['attemptId' => $attempt->publicId]),
-                    'back' => $this->urlGenerator->generate($surface->indexRoute),
-                ],
-                'limits' => [
-                    'maxCallSeconds' => $this->maxCallSeconds,
-                    'silenceAskSeconds' => $this->silenceAskSeconds,
-                    'silenceEndSeconds' => $this->silenceEndSeconds,
-                ],
+                'urls' => $this->sessionUrls($surface, $attempt),
+                'limits' => $this->limits(),
                 'voiceReady' => $this->realtime->isConfigured(),
             ]);
     }
@@ -228,6 +307,12 @@ final readonly class SessionController
             }
 
             return $this->json->json(200, ['output' => self::itemForCustomer($items[$next['index']], $total - $next['index'] - 1)]);
+        }
+
+        if ($name === RealtimeConnector::TOOL_END_CALL && (int) ($attempt->scenario['version'] ?? 1) >= 2) {
+            // Version 2: the customer holds the whole order and the instructions say when the call is over;
+            // the end is the model's structured signal, honoured once its goodbye has been heard.
+            return $this->json->json(200, ['allow' => true, 'output' => ['ok' => true]]);
         }
 
         if ($name === RealtimeConnector::TOOL_END_CALL) {
@@ -355,7 +440,7 @@ final readonly class SessionController
         // Already scored (an automatic re-check and a click, or two tabs): answer with the result, never
         // a second evaluation.
         if ($attempt->status === 'COMPLETED') {
-            return $this->json->json(200, ['status' => 'COMPLETED', 'url' => $this->urlGenerator->generate($surface->resultRoute, ['attemptId' => $attempt->publicId])]);
+            return $this->json->json(200, ['status' => 'COMPLETED', 'score' => $attempt->score, 'url' => $this->urlGenerator->generate($surface->resultRoute, ['attemptId' => $attempt->publicId])]);
         }
 
         $now = $this->clock->now();
@@ -403,8 +488,12 @@ final readonly class SessionController
             'finished_at' => DbDateTime::format($now),
         ], $now);
 
+        // Whichever request saved the result, answer with the saved score (one evaluation only).
+        $saved = $this->attempts->find($attempt->publicId);
+
         return $this->json->json(200, [
             'status' => 'COMPLETED',
+            'score' => $saved?->score,
             'url' => $this->urlGenerator->generate($surface->resultRoute, ['attemptId' => $attempt->publicId]),
         ]);
     }

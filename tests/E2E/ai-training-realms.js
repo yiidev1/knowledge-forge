@@ -126,14 +126,15 @@ function post(page, url, fields) {
         nav: [...document.querySelectorAll('a')].map((a) => a.textContent.trim()).filter(Boolean),
         rows: [...document.querySelectorAll('.aot-table tbody tr')].map((r) => r.textContent.replace(/\s+/g, ' ')),
         storeOptions: [...document.querySelectorAll('#aot-filter-store option')].map((o) => o.value),
-        start: !!document.querySelector('a[href^="/agent/ai-training/order/original/"]'),
+        start: [...document.querySelectorAll('form[action$="/train"]')].length > 0
+            && [...document.querySelectorAll('form[action$="/train"]')].every((f) => f.getAttribute('action').startsWith('/agent/ai-training/order/original/')),
     }));
     check('an agent reaches their AI Order Training', agPage.url === '/agent/ai-training' && (agPage.h1 || '').trim() === 'AI Order Training', agPage.url);
     check('with no sync button and no sync dialog', agPage.buttons.length === 0 && !agPage.dialog, agPage.buttons.join(' | '));
     check('and the sidebar entry', agPage.nav.some((t) => t.includes('AI Order Training')));
     check('an agent sees the store with practice material', agPage.rows.some((r) => r.includes('#' + fx.ready)));
     check('and not the store without it', !agPage.rows.some((r) => r.includes('#' + fx.otherOrder)) && !agPage.storeOptions.includes(String(fx.otherStore)));
-    check('Start Training links stay inside the agent area', agPage.start);
+    check('Start Training forms stay inside the agent area', agPage.start);
     await ag.page.screenshot({ path: path.join(OUT, 'aot-agent.png'), fullPage: true });
 
     const outside = await ag.page.goto(BASE + '/agent/ai-training/order/original/' + fx.otherStore + '/' + fx.otherOrder, { waitUntil: 'networkidle0' });

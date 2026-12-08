@@ -271,6 +271,7 @@ return [
         'openaiKey' => Environment::string('OPENAI_API_KEY'),
         'realtimeModel' => Environment::string('AI_TRAINING_REALTIME_MODEL'),
         'realtimeVoice' => Environment::string('AI_TRAINING_REALTIME_VOICE'),
+        'turnDetection' => Environment::string('AI_TRAINING_TURN_DETECTION'),
         'maxCallSeconds' => Environment::int('AI_TRAINING_MAX_CALL_SECONDS'),
         'silenceAskSeconds' => Environment::int('AI_TRAINING_SILENCE_ASK_SECONDS'),
         'silenceEndSeconds' => Environment::int('AI_TRAINING_SILENCE_END_SECONDS'),

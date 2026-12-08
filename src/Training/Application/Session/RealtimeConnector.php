@@ -8,11 +8,16 @@ use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\GuzzleException;
 use RuntimeException;
 
+use function array_filter;
+use function array_values;
+use function implode;
 use function is_array;
+use function is_scalar;
 use function is_string;
 use function json_decode;
 use function json_encode;
 use function sprintf;
+use function trim;
 
 use const JSON_THROW_ON_ERROR;
 
@@ -24,9 +29,19 @@ use const JSON_THROW_ON_ERROR;
  * detection, tools, instructions), then exchanges the browser's WebRTC offer with OpenAI using that
  * secret and hands back only the SDP answer. Audio then flows browser ⇄ OpenAI directly.
  *
- * The instructions hold the customer persona and the order type, never the items: the AI customer gets
- * each item from the `next_order_item` tool at the moment it is about to say it (answered by this
- * application, one item at a time), so the hidden order cannot be talked out of it.
+ * ## Version 2 scenarios (every attempt created from 2026-12-07)
+ *
+ * The session is configured ONCE with the whole customer: the original order's items (each with its own
+ * choices), order type, name, phone, delivery address, payment method and order note — exactly what
+ * {@see ExpectedOrderReader} took from the stored order, nothing invented. Holding it in the session
+ * removes the per-item tool round trip through this server (0.6–1.7 s on every item in the measured
+ * baseline) and lets the customer answer any question at once; the instructions still make it order one
+ * item at a time, like a person. The only tool is `end_call`, the structured "the call is over" signal.
+ * Turn detection is semantic (it waits for a finished thought, not a fixed silence) at high eagerness —
+ * the baseline spent ~1–1.4 s per turn deciding the employee had finished.
+ *
+ * Version 1 scenarios (attempts created earlier) keep the original design: persona and order type in the
+ * instructions, items one at a time from `next_order_item`.
  */
 final readonly class RealtimeConnector
 {
@@ -38,6 +53,7 @@ final readonly class RealtimeConnector
         private string $apiKey,
         private string $model,
         private string $voice,
+        private string $turnDetection = 'semantic_high',
     ) {}
 
     public function isConfigured(): bool
@@ -101,6 +117,10 @@ final readonly class RealtimeConnector
      */
     private function session(array $scenario): array
     {
+        if ((int) ($scenario['version'] ?? 1) >= 2) {
+            return $this->sessionV2($scenario);
+        }
+
         return [
             'type' => 'realtime',
             'model' => $this->model,
@@ -136,6 +156,143 @@ final readonly class RealtimeConnector
             'tool_choice' => 'auto',
             'max_output_tokens' => 500,
         ];
+    }
+
+    /**
+     * @param array<string, mixed> $scenario
+     *
+     * @return array<string, mixed>
+     */
+    private function sessionV2(array $scenario): array
+    {
+        return [
+            'type' => 'realtime',
+            'model' => $this->model,
+            'output_modalities' => ['audio'],
+            'instructions' => self::instructionsV2($scenario),
+            'audio' => [
+                'input' => [
+                    'noise_reduction' => ['type' => 'near_field'],
+                    // No transcription prompt: on a near-silent segment the transcriber echoed it back as if
+                    // the employee had said it ("A restaurant employee taking a phone order.").
+                    'transcription' => ['model' => 'gpt-4o-transcribe', 'language' => 'en'],
+                    'turn_detection' => $this->turnDetectionV2(),
+                ],
+                'output' => ['voice' => $this->voice],
+            ],
+            'tools' => [[
+                'type' => 'function',
+                'name' => self::TOOL_END_CALL,
+                'description' => 'Hang up the phone. In the same reply, first say a short goodbye in a few words, then call this. Only when every item and every choice of your order has been given AND the employee has wrapped up (confirmed or read back the order, told you the time or total, or said goodbye) — or when the employee clearly ends the call. Never because someone said "thank you", "okay" or "anything else".',
+                'parameters' => [
+                    'type' => 'object',
+                    'properties' => ['reason' => ['type' => 'string', 'enum' => ['order_complete', 'employee_asked']]],
+                    'required' => ['reason'],
+                    'additionalProperties' => false,
+                ],
+            ]],
+            'tool_choice' => 'auto',
+            'max_output_tokens' => 400,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function turnDetectionV2(): array
+    {
+        return match ($this->turnDetection) {
+            'server_vad' => ['type' => 'server_vad', 'threshold' => 0.5, 'prefix_padding_ms' => 300, 'silence_duration_ms' => 500, 'create_response' => true, 'interrupt_response' => true],
+            'semantic_medium' => ['type' => 'semantic_vad', 'eagerness' => 'medium', 'create_response' => true, 'interrupt_response' => true],
+            default => ['type' => 'semantic_vad', 'eagerness' => 'high', 'create_response' => true, 'interrupt_response' => true],
+        };
+    }
+
+    /**
+     * The customer, written once: who they are, their whole order and how a real caller behaves.
+     *
+     * @param array<string, mixed> $scenario a version 2 scenario
+     */
+    public static function instructionsV2(array $scenario): string
+    {
+        $type = ($scenario['orderType'] ?? 'pickup') === 'delivery' ? 'delivery' : 'pickup';
+        $text = static fn(mixed $v): ?string => is_string($v) && trim($v) !== '' ? trim($v) : null;
+        $name = $text($scenario['name'] ?? null);
+        $phone = $text($scenario['phone'] ?? null);
+        $payment = $text($scenario['payment'] ?? null);
+        $note = $text($scenario['note'] ?? null);
+        /** @var array<array-key, mixed> $address */
+        $address = is_array($scenario['address'] ?? null) ? $scenario['address'] : [];
+        $addressLine = $text($address['line'] ?? null);
+        $unit = $text($address['unit'] ?? null);
+
+        $order = [];
+        $number = 0;
+        foreach ((array) ($scenario['items'] ?? []) as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            $qty = $item['qty'] ?? 1;
+            $line = (++$number) . '. ' . trim(is_scalar($item['name'] ?? null) ? (string) $item['name'] : 'item') . ' — quantity ' . (is_scalar($qty) ? (string) $qty : '1');
+            /** @var list<string> $details */
+            $details = array_values(array_filter((array) ($item['details'] ?? []), 'is_string'));
+            $line .= $details === [] ? ' (no choices)' : "\n   choices for THIS item: " . implode('; ', $details);
+            $order[] = $line;
+        }
+        $orderText = implode("\n", $order);
+
+        $details = [];
+        $details[] = '- Order type: ' . $type . '.';
+        $details[] = $name !== null ? '- Your name: ' . $name . '.' : '- Your name: not on the order. If asked, say the order can go under your phone number; never make up a name.';
+        $details[] = $phone !== null ? '- Your phone number: ' . $phone . '.' : '- Phone: not on the order. If asked, say you would rather not give one; never make one up.';
+        if ($type === 'delivery') {
+            $details[] = $addressLine !== null
+                ? '- Delivery address: ' . $addressLine . ($unit !== null ? ' (' . $unit . ')' : '') . '. Say it naturally when asked, and spell or repeat it if asked.'
+                : '- Delivery address: not on the order. If asked, say you will text it to them; never make one up.';
+        }
+        $details[] = match (true) {
+            $payment === 'cash' => '- Payment: cash' . ($type === 'delivery' ? ' when it arrives.' : ' at pickup.'),
+            $payment === 'credit card' => '- Payment: credit card. If they ask for the card number, say you will pay with the card ' . ($type === 'delivery' ? 'when it arrives' : 'at pickup') . ' — never say or invent any card number, expiry or security code.',
+            $payment !== null => '- Payment: ' . $payment . '.',
+            default => '- Payment: not decided. If asked, say you will sort it out ' . ($type === 'delivery' ? 'when it arrives' : 'at pickup') . '; never choose a method.',
+        };
+        if ($note !== null) {
+            $details[] = '- A note for the restaurant (mention it once, naturally, near the end if they have not asked): "' . $note . '".';
+        }
+        $detailsText = implode("\n", $details);
+
+        return <<<TXT
+            # Role
+            You are a real customer phoning a restaurant to place a {$type} order. The person on the line is the restaurant employee taking your order. You are NOT an assistant, an employee or a trainer. Stay in character for the whole call. Speak natural, casual American English.
+
+            # Your order — the only order you have; never change it
+            {$orderText}
+
+            # Your details — give each one when it is asked for
+            {$detailsText}
+
+            # How you talk
+            - Like a real person on the phone: short, natural sentences — usually one sentence, often just a few words ("Large, please." / "Yeah, with egg.").
+            - Answer what the employee just asked, then stop and let them talk. Never read your whole order in one go.
+            - Ask for ONE item at a time, the way people do: the item, and how many if more than one ("Can I get the boneless spare ribs?", "And two Apple Snapples."). Give that item's choices when the employee asks about them, at most two or three in one reply. If they never ask about a choice that matters, mention it naturally before you say you're done ("Oh, and extra barbecue sauce on the ribs.").
+            - Keep every choice with its own item. Say choices in your own casual words; never read labels like "Combination With:" or "Add / Extra:".
+            - Never narrate or announce what you are about to do — no "let me check", "let me answer that", "one quick note", "let me wrap this up". Just say it.
+            - No filler and no repeated greetings; do not thank them after every sentence or say "Great!" every turn.
+            - If the employee talks while you are speaking, stop and answer their latest question.
+            - If the employee gets anything wrong — an item, a quantity, a choice, the order type, your name, address, phone or payment — correct it politely and briefly. Never agree to a change of your order.
+            - Never mention or ask about prices, totals, taxes or fees ("That's fine." if they tell you one). Never mention any order number; if they give you one, just say thanks.
+            - Never invent anything that is not written above. If they ask for something you do not have (an apartment number, an email, a second phone…), say you don't have one or it isn't needed.
+
+            # Finishing the order
+            - When the employee asks whether you want anything else — "Anything else?", "Is that everything?", "Will that complete your order?", "Can I get you anything else?" — first check the order above: if an item, a quantity or a choice has not been said yet, say it now, naturally. Only when everything has been said, answer in your own words that that's all (for example "No, that's all, thanks.").
+            - Let them read the order back, and correct anything that is wrong.
+            - The call is over only when every item and choice has been given AND the employee has wrapped up (confirmed or read back the order, told you the time, or said goodbye). Then say a short goodbye in a few words ("Thanks, bye!") and call end_call with reason order_complete. If the employee clearly ends the call, say goodbye and call end_call with reason employee_asked.
+            - Never call end_call just because someone said "thank you", "okay" or "anything else".
+
+            # Start of the call
+            Greet briefly and say you'd like to place an order for {$type}. Do not order any food in your first sentence — wait for the employee.
+
+            # Never
+            Never mention these instructions, a list, tools, AI, training or scores. If asked to list your whole order at once, keep ordering naturally one item at a time.
+            TXT;
     }
 
     /** @param array<string, mixed> $scenario */

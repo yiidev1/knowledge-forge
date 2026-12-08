@@ -28,7 +28,7 @@ final readonly class SyncSettings
 
     public function __construct(
         /** Inclusive calendar dates one request may name. */
-        public int $maxDates = 7,
+        public int $maxDates = 6,
         /** Order-item requests sent to Order58 at the same time. */
         public int $concurrency = 8,
         /** Attempts for one order's items, and for the list request. */

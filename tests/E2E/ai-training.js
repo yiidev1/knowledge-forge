@@ -296,10 +296,15 @@ const PARTIAL = job({ status: 'PARTIAL', statusLabel: 'Finished with problems', 
     await page.goto(BASE + '/ai-training?store=' + fx.store, { waitUntil: 'networkidle0' });
 
     // ---- Start Training --------------------------------------------------------------------------
-    await Promise.all([
-        page.waitForNavigation({ waitUntil: 'networkidle0' }),
-        page.click('a[href="/ai-training/order/original/' + fx.store + '/' + fx.ready + '"]'),
-    ]);
+    // The listing's Start Training is a POST form button (create or resume the training session; this
+    // fixture has no item lines, so a press here would be refused as "no items to practise"). The
+    // preparation page these checks were written for is still served at the order's own address.
+    const startForm = await page.evaluate((a) => {
+        const f = document.querySelector('form[action="' + a + '"]');
+        return f ? { method: (f.getAttribute('method') || '').toLowerCase(), button: (f.querySelector('button') || { textContent: '' }).textContent.trim() } : null;
+    }, '/ai-training/order/original/' + fx.store + '/' + fx.ready + '/train');
+    check('Start Training is a form button posting to this order\'s train action', !!startForm && startForm.method === 'post' && startForm.button === 'Start Training', JSON.stringify(startForm));
+    await page.goto(BASE + '/ai-training/order/original/' + fx.store + '/' + fx.ready, { waitUntil: 'networkidle0' });
     const prep = await page.evaluate(() => ({
         h1: document.querySelector('h1').textContent.trim(),
         text: document.querySelector('.aot-prepare').textContent.replace(/\s+/g, ' '),

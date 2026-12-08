@@ -36,8 +36,9 @@ final class SecurityHeadersMiddleware implements MiddlewareInterface
     private const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=()';
 
     /**
-     * The microphone stays blocked everywhere except the AI Order Training session page, where the trainee
-     * talks to the AI customer — and there only for this site itself.
+     * The microphone stays blocked everywhere except AI Order Training — the session page, and the listing,
+     * whose floating AI Customer panel (Document Picture-in-Picture, owned by the listing document) holds
+     * the call — and there only for this site itself.
      *
      * Matched on the END of the path: the application may be mounted under a prefix (live it is
      * `/knowledge-forge/…`), and the request path carries that prefix. Anchoring at `/` sent
@@ -45,7 +46,7 @@ final class SecurityHeadersMiddleware implements MiddlewareInterface
      */
     private static function permissionsPolicy(string $path): string
     {
-        return preg_match('#(?:^|/)(?:agent/)?ai-training/session/[0-9a-f]{32}$#', $path) === 1
+        return preg_match('#(?:^|/)(?:agent/)?ai-training(?:/session/[0-9a-f]{32})?$#', $path) === 1
             ? 'camera=(), microphone=(self), geolocation=(), payment=()'
             : self::PERMISSIONS_POLICY;
     }

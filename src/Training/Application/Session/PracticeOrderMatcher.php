@@ -38,10 +38,15 @@ final readonly class PracticeOrderMatcher
     {
         $practiceId = (int) $attempt->practiceAttemptId;
 
+        // A practice stays open for its whole time limit and the same person pressing Start again resumes
+        // it, so one practice can serve two trainings of the same order. A Practice Order already counted
+        // for another training is never counted again: each training needs its own submitted order.
         $linked = (new Query($this->connection))
-            ->from('{{%order_testing_demo_orders}}')
-            ->where(['matched_attempt_id' => $practiceId, 'store_source_id' => $attempt->accountId, 'source_order_id' => $attempt->sourceOrderId])
-            ->orderBy(['order_created_at' => SORT_DESC, 'id' => SORT_DESC])
+            ->select(['d.*'])
+            ->from(['d' => '{{%order_testing_demo_orders}}'])
+            ->where(['d.matched_attempt_id' => $practiceId, 'd.store_source_id' => $attempt->accountId, 'd.source_order_id' => $attempt->sourceOrderId])
+            ->andWhere(['not exists', $this->countedElsewhere($attempt)])
+            ->orderBy(['d.order_created_at' => SORT_DESC, 'd.id' => SORT_DESC])
             ->one();
 
         if (is_array($linked)) {
@@ -49,6 +54,16 @@ final readonly class PracticeOrderMatcher
         }
 
         return ['row' => null] + $this->whyNot($attempt, $practiceId, $import, $now);
+    }
+
+    /** Another training attempt that already holds the demo order `d`. */
+    private function countedElsewhere(TrainingAttempt $attempt): Query
+    {
+        return (new Query($this->connection))
+            ->select(['t.id'])
+            ->from(['t' => '{{%ai_training_attempts}}'])
+            ->where('{{t}}.[[demo_order_id]] = {{d}}.[[id]]')
+            ->andWhere(['<>', 't.id', $attempt->id]);
     }
 
     /** @return array{reason: string, message: string} */
@@ -84,6 +99,15 @@ final readonly class PracticeOrderMatcher
             if ($matched === null) {
                 return ['reason' => 'unlinked', 'message' => 'A Practice Order for this order arrived but could not be linked to your practice (for example, someone else was practising the same order at that moment). Please tell your administrator.'];
             }
+        }
+
+        $counted = (new Query($this->connection))
+            ->from(['d' => '{{%order_testing_demo_orders}}'])
+            ->where(['d.matched_attempt_id' => $practiceId, 'd.store_source_id' => $attempt->accountId, 'd.source_order_id' => $attempt->sourceOrderId])
+            ->exists();
+
+        if ($counted) {
+            return ['reason' => 'counted', 'message' => 'The Practice Order submitted for this order was already counted for your earlier training. Submit a new order in your Practice Order tab, then press Finish Training.'];
         }
 
         if ($arrived !== []) {

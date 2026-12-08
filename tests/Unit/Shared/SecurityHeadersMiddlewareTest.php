@@ -48,16 +48,19 @@ final class SecurityHeadersMiddlewareTest extends Unit
         assertStringContainsString('max-age=31536000', $response->getHeaderLine('Strict-Transport-Security'));
     }
 
-    /** The AI training session page may use the microphone — also when the app is mounted under a prefix. */
-    public function testOnlyTheTrainingSessionPageMayUseTheMicrophone(): void
+    /**
+     * The AI training session page and the AI training listing (whose floating AI Customer panel holds the
+     * call) may use the microphone — also when the app is mounted under a prefix. Nothing else may.
+     */
+    public function testOnlyTheTrainingSessionPageAndListingMayUseTheMicrophone(): void
     {
         $id = str_repeat('a', 32);
 
-        foreach (['/ai-training/session/' . $id, '/agent/ai-training/session/' . $id, '/knowledge-forge/ai-training/session/' . $id, '/knowledge-forge/agent/ai-training/session/' . $id] as $path) {
+        foreach (['/ai-training/session/' . $id, '/agent/ai-training/session/' . $id, '/knowledge-forge/ai-training/session/' . $id, '/knowledge-forge/agent/ai-training/session/' . $id, '/ai-training', '/agent/ai-training', '/knowledge-forge/ai-training', '/knowledge-forge/agent/ai-training'] as $path) {
             assertStringContainsString('microphone=(self)', $this->handle('https://example.test' . $path)->getHeaderLine('Permissions-Policy'), $path);
         }
 
-        foreach (['/login', '/ai-training', '/ai-training/session/' . $id . '/connect', '/knowledge-forge/ai-training/session/xyz', '/evil/ai-training/session/' . $id . '/x'] as $path) {
+        foreach (['/login', '/ai-training/order/original/1/2', '/ai-training/session/' . $id . '/connect', '/knowledge-forge/ai-training/session/xyz', '/evil/ai-training/session/' . $id . '/x', '/practice-orders', '/order-testing'] as $path) {
             assertStringContainsString('microphone=()', $this->handle('https://example.test' . $path)->getHeaderLine('Permissions-Policy'), $path);
         }
     }

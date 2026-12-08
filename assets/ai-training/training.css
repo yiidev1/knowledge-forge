@@ -225,3 +225,72 @@
 .aot-mark { font-size: .75rem; margin-left: .35rem; }
 @media (max-width: 860px) { .aot-receipts { grid-template-columns: 1fr; } }
 .aot-transcript-card { margin-top: 1rem; }
+
+/* ---- The floating AI Customer panel (Document Picture-in-Picture, opened by Start Training) ----------
+   A compact voice-call surface, always dark. The window gets this page's stylesheets cloned in; everything
+   here is scoped to `.aot-pip`. Sizes follow the window, so resizing the floating window just works. */
+body.aot-pip {
+    --pip-bg: #11131a; --pip-raise: #1a1d27; --pip-line: #262a36; --pip-text: #e5e8ef; --pip-muted: #9aa2b4;
+    --pip-primary: #6366f1; --pip-primary-hover: #818cf8; --pip-danger: #ef4444; --pip-ok: #10b981;
+    margin: 0; background: var(--pip-bg); color: var(--pip-text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    overflow-x: hidden; overflow-y: auto; color-scheme: dark;
+}
+.aot-pip__preparing { padding: 1.25rem; color: var(--pip-muted); text-align: center; }
+.aot-pip [hidden] { display: none !important; }
+.aot-pip__panel { position: relative; display: flex; flex-direction: column; min-height: 100vh; box-sizing: border-box; padding: 0 .9rem .8rem; }
+.aot-pip__head { display: flex; align-items: center; gap: .25rem; height: 2.6rem; flex: 0 0 auto; }
+.aot-pip__title { flex: 1 1 auto; font-size: .92rem; font-weight: 600; letter-spacing: .01em; }
+.aot-pip__hbtn { display: grid; place-items: center; width: 1.9rem; height: 1.9rem; border: 0; border-radius: 8px; background: transparent; color: var(--pip-muted); cursor: pointer; }
+.aot-pip__hbtn:hover, .aot-pip__hbtn:focus-visible, .aot-pip__hbtn[aria-expanded="true"] { background: var(--pip-raise); color: var(--pip-text); }
+.aot-pip__icon-svg { display: block; flex: 0 0 auto; }
+
+.aot-pip__menu { position: absolute; top: 2.6rem; right: .9rem; z-index: 5; min-width: 13rem; padding: .35rem; border: 1px solid var(--pip-line); border-radius: 12px; background: var(--pip-raise); box-shadow: 0 12px 32px rgba(0,0,0,.45); }
+.aot-pip__menu-caption { margin: .2rem .5rem .4rem; font-size: .75rem; color: var(--pip-muted); }
+.aot-pip__menu-item { display: flex; align-items: center; gap: .55rem; width: 100%; padding: .5rem .55rem; border: 0; border-radius: 8px; background: transparent; color: var(--pip-text); font: inherit; font-size: .85rem; text-align: left; cursor: pointer; }
+.aot-pip__menu-item:hover, .aot-pip__menu-item:focus-visible { background: rgba(255,255,255,.06); }
+.aot-pip__menu-item--danger { color: #fca5a5; }
+
+.aot-pip__stage { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .3rem; min-height: 0; text-align: center; }
+.aot-pip__orb { width: min(56vw, 34vh, 200px); height: min(56vw, 34vh, 200px); min-width: 72px; min-height: 72px; display: block; }
+.aot-pip__state { margin: .2rem 0 0; font-size: 1rem; font-weight: 600; }
+.aot-pip__timer { margin: 0; font-size: .85rem; color: var(--pip-muted); font-variant-numeric: tabular-nums; }
+.aot-pip__note { margin: .25rem 0 0; max-width: 26rem; font-size: .8rem; color: var(--pip-muted); }
+.aot-pip__note--error { color: #fca5a5; }
+.aot-pip__blocked { display: flex; flex-direction: column; align-items: center; gap: .35rem; margin-top: .35rem; font-size: .8rem; color: #fcd34d; }
+.aot-pip__blocked p { margin: 0; }
+.aot-pip__hint { color: var(--pip-muted); font-size: .72rem; }
+.aot-pip__done { display: flex; flex-direction: column; align-items: center; gap: .45rem; margin-top: .25rem; }
+.aot-pip__score { margin: 0; font-size: 1.15rem; font-weight: 700; color: var(--pip-ok); }
+
+.aot-pip__controls { display: flex; align-items: center; justify-content: center; gap: .9rem; flex: 0 0 auto; padding: .55rem 0 .2rem; }
+.aot-pip__btn { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.6rem; padding: 0 1.2rem; border: 1px solid transparent; border-radius: 999px; font: inherit; font-weight: 600; cursor: pointer; }
+.aot-pip__btn--primary { background: var(--pip-primary); color: #fff; }
+.aot-pip__btn--primary:hover:not(:disabled), .aot-pip__btn--primary:focus-visible { background: var(--pip-primary-hover); }
+.aot-pip__btn--ghost { background: transparent; border-color: var(--pip-line); color: var(--pip-text); min-height: 2.1rem; font-size: .82rem; }
+.aot-pip__btn:disabled { opacity: .5; cursor: default; }
+.aot-pip__start { min-width: 11rem; }
+.aot-pip__round { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; border-radius: 50%; border: 1px solid var(--pip-line); background: var(--pip-raise); color: var(--pip-text); cursor: pointer; }
+.aot-pip__round:hover:not(:disabled), .aot-pip__round:focus-visible { border-color: var(--pip-muted); }
+.aot-pip__round.is-off { background: #3f1d1d; border-color: #7f1d1d; color: #fca5a5; }
+.aot-pip__round--end { width: 3.4rem; height: 3.4rem; background: var(--pip-danger); border-color: var(--pip-danger); color: #fff; }
+.aot-pip__round--end:hover:not(:disabled) { background: #dc2626; border-color: #dc2626; }
+.aot-pip__round:disabled { opacity: .45; cursor: default; }
+.aot-pip__volume { display: flex; justify-content: center; padding: .1rem 0 .3rem; }
+.aot-pip__volume input { width: min(80%, 14rem); accent-color: var(--pip-primary); }
+.aot-pip__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.aot-pip__finish { align-self: center; display: inline-flex; align-items: center; gap: .4rem; margin-top: .2rem; padding: .35rem .7rem; border: 0; border-radius: 8px; background: transparent; color: var(--pip-muted); font: inherit; font-size: .82rem; cursor: pointer; }
+.aot-pip__finish:hover:not(:disabled), .aot-pip__finish:focus-visible { color: var(--pip-text); background: var(--pip-raise); }
+.aot-pip__finish:disabled { opacity: .5; cursor: default; }
+.aot-pip__transcript { max-height: 14rem; margin-top: .5rem; }
+
+/* Collapsed: one row — status, time and the call buttons. */
+.aot-pip__panel.is-compact .aot-pip__stage { flex-direction: row; justify-content: flex-start; gap: .6rem; flex: 0 0 auto; }
+.aot-pip__panel.is-compact .aot-pip__orb { width: 2.4rem; height: 2.4rem; min-width: 2.4rem; min-height: 2.4rem; }
+.aot-pip__panel.is-compact .aot-pip__note, .aot-pip__panel.is-compact .aot-pip__blocked, .aot-pip__panel.is-compact .aot-pip__done,
+.aot-pip__panel.is-compact .aot-pip__finish, .aot-pip__panel.is-compact .aot-pip__transcript, .aot-pip__panel.is-compact .aot-pip__volume { display: none !important; }
+.aot-pip__panel.is-compact .aot-pip__state { margin: 0; font-size: .9rem; }
+.aot-pip__panel.is-compact .aot-pip__controls { justify-content: flex-start; padding-top: .35rem; }
+
+/* Row note actions next to Start Training: "Show the panel", "Reopen the panel" (link-styled buttons). */
+.aot-reason__action { background: none; border: 0; padding: 0; font: inherit; color: var(--primary, #6366f1); text-decoration: underline; cursor: pointer; }
+.aot-reason__action:hover, .aot-reason__action:focus-visible { color: var(--primary-hover, #4f46e5); }

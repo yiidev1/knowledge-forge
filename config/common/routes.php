@@ -1031,6 +1031,10 @@ return [
             Route::post('/ai-training/session/{attemptId:[0-9a-f]{32}}/cancel')
                 ->action([Training\SessionController::class, 'cancel'])
                 ->name('ai-training.session.cancel'),
+            // The floating panel's light check (file names only; see SessionController::status).
+            Route::get('/ai-training/session/{attemptId:[0-9a-f]{32}}/status')
+                ->action([Training\SessionController::class, 'status'])
+                ->name('ai-training.session.status'),
         ),
 
 
@@ -1106,6 +1110,9 @@ return [
             Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/cancel')
                 ->action([Training\SessionController::class, 'cancel'])
                 ->name('agent.ai-training.session.cancel'),
+            Route::get('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/status')
+                ->action([Training\SessionController::class, 'status'])
+                ->name('agent.ai-training.session.status'),
         ),
 
     // Order58 agents: a separate authenticated realm behind RequireAgentMiddleware. Agents can select any

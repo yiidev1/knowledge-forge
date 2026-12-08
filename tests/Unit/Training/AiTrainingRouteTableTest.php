@@ -40,6 +40,7 @@ final class AiTrainingRouteTableTest extends TestCase
         'ai-training.session.connect',
         'ai-training.session.finish',
         'ai-training.session.practice',
+        'ai-training.session.status',
         'ai-training.session.tool',
         'ai-training.sync.run',
         'ai-training.sync.start',
@@ -60,6 +61,7 @@ final class AiTrainingRouteTableTest extends TestCase
         'agent.ai-training.session.connect',
         'agent.ai-training.session.finish',
         'agent.ai-training.session.practice',
+        'agent.ai-training.session.status',
         'agent.ai-training.session.tool',
     ];
 

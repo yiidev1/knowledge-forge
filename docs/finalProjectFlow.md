@@ -1137,6 +1137,123 @@ browser test `tests/E2E/user-management.js` (run after `ai-training-trainee.js` 
 with the server at `AUTH_IMPERSONATION_MAX_MINUTES=1` for the time limit). The Order58 stand-in answers
 `GET /agents/{id}` with a 500 for a login in `identity_down`.
 
+<a id="sec-ai-training-panel"></a>
+### 4.15 AI Order Training — floating AI Customer panel, real-order customer, automatic completion (added 2026-12-07)
+
+**Flow.** On the AI Order Training listing (both mounts), **Start Training** no longer leaves the listing:
+`assets/ai-training/call-panel.js` intercepts the form and, inside the click, asks for a Document
+Picture-in-Picture window (the floating **AI Customer** panel) and then a new tab (panel first — `window.open()`
+consumes the gesture, as in `order-testing.js`). It then POSTs the existing train action with
+`Accept: application/json` (`SessionController::start` answers the session's id, URLs and limits instead of
+redirecting; the same create-or-resume, so no duplicate sessions), POSTs the existing practice action (the existing
+`TestAttemptService::start`, so no duplicate Practice Orders) and points the new tab at the server-built Order58
+Practice Order address. The listing stays in its tab. **The panel (redesigned 2026-12-08)** is a compact dark
+voice-call surface, about 320×360: a header ("AI Customer", ⋯ menu, collapse), an animated voice orb whose size follows
+the REAL audio level (the customer's audio while the engine reports speaking, the trainee's microphone while heard),
+ONE status line set only from the voice engine's events (Ready to call / Connecting… / Thinking… / Speaking… /
+Listening… / Call ended / Connection failed / Training completed), the call time, and the controls: before a call
+Start Call; during it mute, red End Call and a volume (speaker) button; after it Call Again — plus a secondary Finish
+Training. Store, order number and order type, Show conversation, Open Practice Order and Cancel Training are in the ⋯
+menu; call/order/training status are kept as data attributes (`window.__aotPanel.status()`), not rows. SVG icons, no
+emoji; the layout follows the window size; collapse leaves one row (status, time, call buttons). One click cannot open
+both the panel and a tab in normal Chrome: `requestWindow()` consumes the click's activation (measured — a tab opened
+after it is blocked unless the site may open pop-ups; a tab opened first makes `requestWindow()` fail), so the panel is
+opened first and, when the browser blocks the tab, the panel shows ONE action (Open Practice Order) and the hint to
+allow pop-ups for the site, after which every Start Training opens both. Confirmations are two-step buttons in
+the panel (no native dialogs). The call is the session page's call (WebRTC to OpenAI Realtime through this server; no
+credential reaches the browser), driven from the listing document and drawn in the panel; audio plays in the panel.
+**Fallbacks:** not a GENUINELY secure page / no Picture-in-Picture / microphone blocked or refused at the prompt /
+no microphone / the window does not appear within 4 s (or appears with no size) → the existing session page, which
+now says why (`call-panel.js` leaves a reason in `sessionStorage`, `session.js` shows it once in
+`[data-session-note]`). "Genuinely secure" = `https:` or a loopback host (`localhost`, `*.localhost`, `127.x.x.x`):
+a page that is secure only through Chrome's flag "Insecure origins treated as secure" (e.g.
+`http://knowledge-forge.local`) reports `isSecureContext`, but Chrome 143 never finishes opening the floating window
+there — reproduced 2026-12-08: `requestWindow()` stalls the page and only the Practice Order tab appears (the bug
+reported from manual testing). Such a page therefore never asks for the window. **Recovery:** while the panel is open
+the row says so with **Show the panel** (focuses it); after it is closed the row offers **Reopen the panel** (same
+session, same Practice Order, no new tab, no call until Start Call — closing the panel ended the earlier call) and
+**Continue on the training page**.
+**Local setup:** use `http://knowledge-forge.localhost` (add it to the vhost's `server_name`; Chrome treats
+`*.localhost` as secure and resolves it to 127.0.0.1 itself — no TLS, no flags), or local HTTPS (mkcert), or
+`php -S 127.0.0.1:<port>`. The chrome://flags insecure-origin entry is not needed and should be removed.
+**Card data:** `ExpectedOrderReader` removes card-like numbers (13–19 digits), security codes and expiry dates from
+every free-text value the AI customer is told (note, item instructions, names); stored orders are unchanged. A first press may only settle the microphone permission in the listing tab (so the prompt is seen);
+once allowed, the next press opens the panel. Closing the
+panel ends the call and leaves a "Continue this training" link to the session page. Leaving the listing ends the
+call. Requires HTTPS (or `localhost`/`127.0.0.1`): on `http://knowledge-forge.local` the fallback is used.
+`SecurityHeadersMiddleware` now also sends `microphone=(self)` for the listing path `/(agent/)?ai-training`.
+
+**Completion.** While the panel is open it calls `GET …/session/{id}/status` (`ai-training.session.status`,
+`agent.ai-training.session.status`; owner-only like every session route) every 10 s for at most 15 minutes. The
+server only globs the demo-order directory for `{sourceOrderId}-*.json` files modified since this practice opened
+(−120 s slack) and returns their NAMES — no file is read, nothing imported, Order58 is not asked. A name the panel
+has not seen triggers the existing **Finish** once (`DemoOrderSyncService::sync()` + `PracticeOrderMatcher` +
+`TrainingScorer`, under the import lock, `complete()` conditional — never twice). Only an order the existing import
+attributed to THIS practice completes the training; another user's order ("taken") or one that cannot be attributed
+because two people were practising ("unlinked") leaves it open with a message. A Practice Order already counted for
+another training is never counted again (`PracticeOrderMatcher`, reason "counted"): a practice stays open for its
+time limit and Start resumes it, so the same person's next training on the same order would otherwise complete on
+the earlier submission — at once, now that the panel checks automatically. States: call running + order not
+submitted = In progress; call ended + not submitted = **Awaiting Order Submission**; order matched while the call is
+running = the customer is told the order was placed, says one short goodbye and calls `end_call`, the line closes
+once it has been heard (12 s safety); both = **Training Completed** with the score (Finish now also returns
+`score`) and View Results. Polling stops on completion, cancellation or after 15 minutes (then manual Finish).
+
+**The customer (scenario version 2, `ExpectedOrderReader`).** Built from the original order through the comparison's
+own `OrderNormalizer`, so conversation and scoring see the same values:
+
+| Original order source | Normalized (`OrderNormalizer`) | AI customer is told | Compared (Order Comparison) | Scored |
+|---|---|---|---|---|
+| `type` | `orderType` | pickup / delivery | Order details → Order type | yes (Order section, 40) |
+| `payment_method` | `paymentMethod` | cash / credit card (method only; never card digits — "pay with the card at the door/pickup") | Order details → Payment method | yes (Order section) |
+| card last four / expiry | `cardLastFour`, `expiryDate` | nothing | Card (display only) | no |
+| `data.reservation.first_name/last_name` | `customer.displayName()` | the name, or "not on the order — never make one up" | Customer → Name | no (unchanged) |
+| `data.reservation.phone` | `customer.phone` | 516-555-0142 style, or "not on the order" | Customer → Phone | no |
+| `data.reservation.instruction` | `customer.instructions` | an order note, mentioned once | — | no |
+| `data.shipping.destination_address` (+ `street2`, or city/state/zip when no destination) | `address.*` (street line is redacted from stored orders) | the full address line and unit (delivery only) | Delivery address fields | no (unchanged) |
+| item lines (`comparison_json`): product, qty, combinations, additionals, instructions | `NormalizedItem` | each item with its quantity and its OWN choices under it | Order items | yes (Items section, 90) |
+| prices, taxes, fees, totals | totals | never spoken | Totals | no |
+
+Missing fields stay null and the customer is told it does not have them. Earlier attempts keep their version 1
+scenario (invented name/phone/street, items via `next_order_item`), which the voice session still understands.
+
+**The voice session (`RealtimeConnector::sessionV2`, model and voice unchanged: `gpt-realtime-2.1` / `marin`).** The
+whole customer goes into the session instructions ONCE (`instructionsV2`), so there is no per-item tool round trip;
+the only tool is `end_call` (the structured end signal; `SessionController::tool` allows it for version 2). Turn
+detection is a setting, `AI_TRAINING_TURN_DETECTION` (`params['training']['turnDetection']` → `RealtimeConnector`
+`$turnDetection`): `semantic_high` (default — `semantic_vad`, eagerness `high`; was `medium`), `semantic_medium` (the
+old value) or `server_vad` (fixed silence: threshold 0.5, 300 ms prefix, 500 ms silence — fastest, but it may answer
+into a natural mid-sentence pause). Interruptions are on in every mode. The transcription prompt was removed (it was
+being echoed back as fake employee speech). The instructions: one item at a time,
+choices when asked (or volunteered before "that's all"), check the order before answering any "anything else?"
+variant, correct wrong read-backs, never narrate ("let me check…"), never invent, never mention prices or order
+numbers, never end on a keyword. `max_output_tokens` 400 (was 500).
+
+**Measured (real calls, synthetic order 8501, synthesized employee voice through Chrome's fake microphone,
+127.0.0.1, `tests/E2E/voice-latency.js`; ms from the employee's audio ending).** Small samples (one call each, 6–10
+turns), so treat them as indicative, not a benchmark:
+
+| Call | Version / turn detection | End of turn detected (P50) | First AI audio sent (P50) | Customer audible P50 / P95 | Tool round trips | Input tokens |
+|---|---|---|---|---|---|---|
+| 1 | v1 / semantic medium (baseline, session page) | 1377 | 2142 | 2935 / 5055 | 629–707 per item | ~25k |
+| 2 | v1 / semantic medium (baseline, session page) | 1010 | 1973 | 2363 / 7304 | 1245–1748 per item | ~23k |
+| 5 | v2 / semantic high (panel, order submitted mid-call) | 1359 | 2020 | 2543 / 4083 | none | 11–18k |
+| 6 | v2 / server_vad (panel) | 874 | 1627 | 2057 / 2557 | none | 18k (15k cached) |
+
+Calls 3–4 (v2, semantic high) were accurate but their audible figure was not captured (harness bug, fixed). The
+main structural gain is removing the per-item tool round trips; `server_vad` was the fastest and steadiest in its one
+call, `semantic_high` stays the default because it waits through natural pauses. Not measured: a real human voice,
+real microphones and networks, barge-in by real speech.
+
+**Tests.** `tests/Unit/Training/CustomerInstructionsTest`, `tests/Integration/Training/CustomerScenarioTest`, the
+route table and security-header tests, and the headed browser tests `tests/E2E/ai-training-panel.js` (panel, tab,
+duplicates, light check, automatic completion, ambiguity, manual Finish, Cancel, closing, fallback, ownership; no
+voice) and `tests/E2E/voice-latency.js` (PAID — owner approval only). Fixture: `tests/E2E/seed-ai-training-voice.php`
+(synthetic customer data). `tests/E2E/ai-training-panel-roles.js` (headed, the trainee test's environment) opens the
+panel as a trainee, an agent, an operation user and an administrator impersonating a trainee and an agent:
+attribution, impersonation stamp, own-mount status check, Cancel, and one automatic completion that fills the agent
+listing's Score cell.
+
 ## 5. Module reference
 
 Every module section follows the same layout so you always know where to look:
@@ -13172,6 +13289,8 @@ The same five steps work for every screen: **URL → `routes.php` → `Web/*/Act
 |---|---|---|---|
 | 2026-10-31 | `379c58a` (`main`) | Generated by Claude Code for the project owner | First complete version. Written from a module-by-module reading of the source and the live development schema. The file was empty before. It supersedes the earlier `docs/PROJECT_GUIDE.md`, `docs/knowledge-foge.txt` and `docs/project_flow.txt` where they disagree ([§13.7](#sec-status-docs)). |
 
+| 2026-12-07 | working tree (uncommitted) | Generated by Claude Code for the project owner | AI Order Training floating AI Customer panel, real-order customer (scenario v2), voice session v2 and automatic completion via the light demo-file check: new [§4.15](#sec-ai-training-panel); routes `ai-training.session.status`, `agent.ai-training.session.status`; microphone allowed on the AI training listing; `AI_TRAINING_TURN_DETECTION` setting (default `semantic_high`); a Practice Order counted for one training never completes another. No migration. |
+| 2026-12-08 | working tree (uncommitted) | Generated by Claude Code for the project owner | Floating panel only on genuinely secure pages (fixes the panel not appearing on `http://knowledge-forge.local` with Chrome's insecure-origin flag); explained fallback on the session page; Show/Reopen the panel; card data removed from the AI customer's free text; outdated selectors in `ai-training.js` / `ai-training-realms.js` updated; Original Order sync range now at most 6 dates (`AI_TRAINING_SYNC_MAX_DATES` default 6 — Order58 refuses 7 since 2026-12-08). No migration. |
 | 2026-12-07 | working tree on `c774de4`+ (uncommitted) | Generated by Claude Code for the project owner | User Management and administrator impersonation ("Login as User"): new [§4.14](#sec-impersonation) (exact list data sources; any account status may be acted as; scoped gate exception; Operation sidebar label); session key `kf.impersonation` and the time limit (§4.3, `AUTH_IMPERSONATION_MAX_MINUTES`); permanent audit tables [impersonation_sessions](#tbl-impersonation_sessions) / [impersonation_events](#tbl-impersonation_events) (§7.50a–b, `M261207140000CreateImpersonationAudit`) and `impersonation_session_id` on `ai_training_attempts` / `order_testing_attempts` (§7.43, `M261207140100AddImpersonationSessionToAttempts`), log category `kf.impersonation` kept (§4.12); routes `admin.users`, `admin.users.impersonate`, `admin.users.sync`, `impersonation.stop` (§8.1, §8.2); Sync Users runs the existing agents sync immediately in the request (`SyncRunRepositoryInterface::startNow()`, §4.14). |
 | 2026-12-07 | working tree on `74632ba` (uncommitted) | Generated by Claude Code for the project owner | Order58 trainees: fourth realm `TRAINEE` (§4.1, §4.6, new [§4.13](#sec-trainee)); `agent_login_activity.user_type` (§7.6); `order_testing_attempts` CHECK admits TRAINEE (§7.43); trainee → agent ownership on the AI Order Training agent mount. Sign-in made Order58-only: the fallback reads the account from the Integration API (`GET /agents?search=`, `GET /agents/{admin_id}`) instead of `order58_agents`, the admin-name check asks Order58, `DbTrustedAgentDirectory` removed (§4.1, §4.2, §5.6, §10). AI Order Training itself is not yet otherwise described in this document. |
 
