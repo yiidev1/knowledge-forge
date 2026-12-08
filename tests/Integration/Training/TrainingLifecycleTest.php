@@ -69,7 +69,7 @@ final class TrainingLifecycleTest extends Unit
         self::assertFalse($first->isStarted());
         self::assertSame(['results' => 0, 'attempts' => 0], $this->counts(), 'a draft is not counted');
         self::assertSame([], $this->history(), 'a draft is not in the results history');
-        self::assertSame(['stage' => 'READY', 'results' => 0], $this->state(self::ME), 'the listing offers Resume Training');
+        self::assertSame(['stage' => 'READY', 'results' => 0, 'last' => null], $this->state(self::ME), 'the listing offers Resume Training');
     }
 
     public function testTheFirstConnectedCallStartsTheAttemptOnceAndCallAgainAddsNothing(): void
@@ -108,7 +108,7 @@ final class TrainingLifecycleTest extends Unit
         self::assertNotSame($a->id, $next->id, 'Start New Training creates a NEW attempt');
         self::assertSame(81.5, $this->repo->find($a->publicId)?->score, 'the completed result is untouched');
         self::assertSame(['results' => 1, 'attempts' => 1], $this->counts(), 'the new draft adds neither');
-        self::assertSame(['stage' => 'READY', 'results' => 1], $this->state(self::ME), 'Resume Training, with one result');
+        self::assertSame(['stage' => 'READY', 'results' => 1, 'last' => 'COMPLETED'], $this->state(self::ME), 'Resume Training, with one result');
     }
 
     public function testCancellingADraftLeavesNoTraceButACancelledStartedAttemptStaysInTheHistory(): void
@@ -127,6 +127,8 @@ final class TrainingLifecycleTest extends Unit
         self::assertCount(1, $history, 'the started attempt stays in the history');
         self::assertSame('CANCELLED', $history[0]->stage());
         self::assertSame(['results' => 0, 'attempts' => 1], $this->counts(), 'a cancelled attempt is history, never a result');
+        // The listing's short label: no open session, the newest outcome is a cancellation after a call.
+        self::assertSame(['stage' => null, 'results' => 0, 'last' => 'CANCELLED'], $this->state(self::ME));
     }
 
     /** The database itself refuses a second open session for one person and order (what a race would do). */
@@ -158,8 +160,8 @@ final class TrainingLifecycleTest extends Unit
         $this->repo->markCallConnected($theirs->id, $this->at('10:05:00'));
         $this->repo->complete($theirs->id, ['score' => 70.0], $this->at('10:30:00'));
 
-        self::assertSame(['stage' => 'READY', 'results' => 0], $this->state(self::ME), 'their result is not mine');
-        self::assertSame(['stage' => null, 'results' => 1], $this->state(self::OTHER));
+        self::assertSame(['stage' => 'READY', 'results' => 0, 'last' => null], $this->state(self::ME), 'their result is not mine');
+        self::assertSame(['stage' => null, 'results' => 1, 'last' => 'COMPLETED'], $this->state(self::OTHER));
         self::assertSame(['results' => 1, 'attempts' => 1], $this->counts(), 'staff see everyone\'s results');
     }
 

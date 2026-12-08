@@ -35,8 +35,8 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var string $today
  * @var list<array{id: int, store: int}> $activeJobs syncs running now, so the dialog can show one again
  * @var array<string, array{results: int, attempts: int}> $attemptCounts results (completed) and counted attempts per order, as the reader may see them
- * @var array<string, array{stage: ?string, results: int}> $trainingStates the reader's OWN training state per order
- * @var array<string, float> $latestScores the reader's own latest scored attempt per order (agent mount only)
+ * @var array<string, array{stage: ?string, results: int, last: ?string}> $trainingStates the reader's OWN training state per order
+ * @var array<string, array{score: float, callSeconds: ?int, attemptId: string}> $latestResults the reader's own latest scored attempt per order — its score and that same attempt's call time (agent mount only)
  * @var string|null $caseOrderSyncUrl
  * @var string|null $caseOrderStatusUrl
  * @var mixed $caseOrderRun
@@ -162,9 +162,8 @@ $showScore = $surface->agentScope;
     <div class="table-wrap aot-table-wrap">
         <table class="table aot-table<?= $showScore ? ' aot-table--scored' : '' ?>">
             <colgroup>
-                <col class="aot-col-order"><col class="aot-col-store"><col class="aot-col-type">
-                <col class="aot-col-status"><col class="aot-col-action"><col class="aot-col-action">
-                <?php if ($showScore): ?><col class="aot-col-score"><?php endif; ?>
+                <col class="aot-col-order"><col class="aot-col-store"><col class="aot-col-type"><col class="aot-col-train">
+                <?php if ($showScore): ?><col class="aot-col-score"><col class="aot-col-time"><?php endif; ?>
                 <col class="aot-col-results">
             </colgroup>
             <thead>
@@ -172,11 +171,10 @@ $showScore = $surface->agentScope;
                     <th scope="col">Order No.</th>
                     <th scope="col">Store</th>
                     <th scope="col">Order Type</th>
-                    <th scope="col">Practice Status</th>
-                    <th scope="col">Practice Order</th>
                     <th scope="col">Training</th>
                     <?php if ($showScore): ?>
                         <th scope="col">Score</th>
+                        <th scope="col">Call Time</th>
                     <?php endif; ?>
                     <th scope="col">Results</th>
                 </tr>
@@ -184,7 +182,7 @@ $showScore = $surface->agentScope;
             <tbody>
                 <?php if ($rows === []): ?>
                     <tr>
-                        <td colspan="<?= $showScore ? 8 : 7 ?>" class="aot-empty">
+                        <td colspan="<?= $showScore ? 7 : 5 ?>" class="aot-empty">
                             <?php if ($query->source === OrderSource::Original && $query->store === null && $query->orderNumber === null && $query->dateFrom === null && $query->dateTo === null && $query->type === null): ?>
                                 No Original Orders have been synchronised yet.<?= $surface->canSync ? ' Use “Sync Order58 Original Orders” to fetch a store\'s orders.' : '' ?>
                             <?php else: ?>
@@ -206,37 +204,21 @@ $showScore = $surface->agentScope;
                     $orderKey = $order->source->value . '|' . $order->accountId . '|' . $order->sourceOrderId;
                     ?>
                     <tr>
-                        <td class="aot-strong">
+                        <td class="aot-strong" data-label="Order No.">
                             #<?= Html::encode((string) $order->sourceOrderId) ?>
                             <?php if ($row['date'] !== null): ?>
                                 <span class="aot-order-date"><?= Html::encode($row['date']) ?></span>
                             <?php endif; ?>
                         </td>
-                        <td><?= Html::encode($order->storeName !== '' ? $order->storeName : 'Store #' . $order->accountId) ?></td>
-                        <td><?= Html::encode(OrderTypeLabel::label($order->type)) ?></td>
-                        <td>
-                            <?php if ($ready): ?>
-                                <span class="badge badge--success">Ready</span>
-                            <?php else: ?>
-                                <span class="badge badge--error" title="<?= Html::encodeAttribute($link->reason) ?>">Not Ready</span>
-                                <span class="aot-reason"><?= Html::encode($link->reason) ?></span>
-                            <?php endif; ?>
-                        </td>
-                        <td>
-                            <?php if ($ready): ?>
-                                <form method="post" action="<?= Html::encodeAttribute($urlGenerator->generate($surface->practiceRoute, $orderArgs)) ?>"
-                                      target="_blank" rel="noopener noreferrer" data-aot-practice>
-                                    <?= $csrfField ?>
-                                    <button class="btn btn--secondary btn--sm" type="submit" data-aot-practice-open>↗ Open</button>
-                                </form>
-                            <?php else: ?>
-                                <span class="aot-reason">—</span>
-                            <?php endif; ?>
-                        </td>
-                        <td>
+                        <td data-label="Store"><?= Html::encode($order->storeName !== '' ? $order->storeName : 'Store #' . $order->accountId) ?></td>
+                        <td data-label="Order Type"><?= Html::encode(OrderTypeLabel::label($order->type)) ?></td>
+                        <td class="aot-train-cell" data-label="Training">
                             <?php
-                            // The reader's own state on this order: a session to resume, or a fresh start.
-                            $mine = $trainingStates[$orderKey] ?? ['stage' => null, 'results' => 0];
+                            // The reader's own state on this order: a session to resume, or a fresh start. Resume
+                            // Training also brings back a closed floating panel (same session, no new call).
+                            $mine = $trainingStates[$orderKey] ?? ['stage' => null, 'results' => 0, 'last' => null];
+                    // One short label: the open session's stage, otherwise the newest outcome (Completed / Cancelled).
+                    $chip = $mine['stage'] ?? ($mine['last'] ?? null);
                     $trainLabel = $mine['stage'] !== null ? 'Resume Training' : ($mine['results'] > 0 ? 'Start New Training' : 'Start Training');
                     ?>
                             <?php if ($ready): ?>
@@ -244,21 +226,32 @@ $showScore = $surface->agentScope;
                                     <?= $csrfField ?>
                                     <button class="btn btn--primary btn--sm" type="submit" data-aot-train-label><?= Html::encode($trainLabel) ?></button>
                                 </form>
-                                <?php if ($mine['stage'] !== null): ?>
-                                    <span class="aot-stage aot-stage--<?= Html::encodeAttribute(strtolower($mine['stage'])) ?>" data-aot-stage><?= Html::encode(TrainingAttempt::stageLabel($mine['stage'])) ?></span>
+                                <?php if ($chip !== null): ?>
+                                    <span class="aot-stage aot-stage--<?= Html::encodeAttribute(strtolower($chip)) ?>" data-aot-stage><?= Html::encode(TrainingAttempt::listLabel($chip)) ?></span>
                                 <?php endif; ?>
                             <?php else: ?>
+                                <?php // Not ready (no phone, no store link…): no training can start; the reason is one hover away.?>
                                 <span class="btn btn--secondary btn--sm" aria-disabled="true"
                                       title="<?= Html::encodeAttribute('Not ready: ' . $link->reason) ?>">Start Training</span>
+                                <span class="aot-stage aot-stage--blocked" title="<?= Html::encodeAttribute($link->reason) ?>" data-aot-not-ready>Not ready</span>
                             <?php endif; ?>
                         </td>
                         <?php if ($showScore): ?>
-                            <?php $latest = $latestScores[$orderKey] ?? null; ?>
-                            <td class="aot-strong" data-aot-score>
-                                <?= $latest === null ? '—' : Html::encode(rtrim(rtrim(number_format($latest, 1), '0'), '.')) . '%' ?>
+                            <?php $latest = $latestResults[$orderKey] ?? null; ?>
+                            <td class="aot-strong" data-label="Score" data-aot-score>
+                                <?= $latest === null ? '—' : Html::encode(rtrim(rtrim(number_format($latest['score'], 1), '0'), '.')) . '%' ?>
+                            </td>
+                            <td class="aot-nowrap" data-label="Call Time" data-aot-call-time>
+                                <?php
+                                // The same attempt as Score: its total connected talk time (all its calls, no idle gaps).
+                                $seconds = $latest['callSeconds'] ?? null;
+                            ?>
+                                <?= $seconds === null ? '—' : Html::encode($seconds >= 3600
+                                    ? sprintf('%d:%02d:%02d', intdiv($seconds, 3600), intdiv($seconds % 3600, 60), $seconds % 60)
+                                    : sprintf('%02d:%02d', intdiv($seconds, 60), $seconds % 60)) ?>
                             </td>
                         <?php endif; ?>
-                        <td>
+                        <td data-label="Results">
                             <?php $counts = $attemptCounts[$orderKey] ?? ['results' => 0, 'attempts' => 0]; ?>
                             <?php if ($counts['results'] > 0): ?>
                                 <a class="btn btn--secondary btn--sm" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultsRoute, $orderArgs)) ?>" data-aot-results>View (<?= $counts['results'] ?>)</a>

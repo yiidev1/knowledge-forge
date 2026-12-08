@@ -70,6 +70,7 @@ async function status(p, attempt) {
     // The fake voice peer: answers the panel's /connect offer, plays a tone on demand and sends engine events.
     const peer = await browser.newPage();
     await peer.evaluate(() => {
+        window.sent = [];
         window.makeAnswer = async (offerSdp) => {
             const pc = new RTCPeerConnection();
             const ctx = new AudioContext();
@@ -80,7 +81,7 @@ async function status(p, attempt) {
             osc.connect(gain); gain.connect(dest); osc.start();
             window.fake = { pc, gain, dc: null };
             dest.stream.getAudioTracks().forEach((t) => pc.addTrack(t, dest.stream));
-            pc.ondatachannel = (e) => { window.fake.dc = e.channel; };
+            pc.ondatachannel = (e) => { window.fake.dc = e.channel; e.channel.onmessage = (m) => { try { const ev = JSON.parse(m.data); window.sent.push({ t: Date.now(), type: ev.type, text: (ev.response && ev.response.instructions) || '' }); } catch (x) { /* */ } }; };
             await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
             await pc.setLocalDescription(await pc.createAnswer());
             await new Promise((r) => { if (pc.iceGatheringState === 'complete') { r(); return; } pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') r(); }); setTimeout(r, 3000); });
@@ -121,12 +122,13 @@ async function status(p, attempt) {
     await p.goto(BASE + listing, { waitUntil: 'networkidle0' });
     check('the listing allows the microphone (for the panel) and supports the panel', await p.evaluate(() => document.featurePolicy.allowsFeature('microphone') && 'documentPictureInPicture' in window && window.isSecureContext));
 
-    console.log('1. Start Training opens the panel and the Practice Order — the listing stays:');
+    console.log('1. Start Training opens the panel and the Practice Order and connects the call by itself — the listing stays:');
     const btn = (o) => 'form[action$="/' + o + '/train"] button';
     const tabs = await startTraining(browser, p, btn(O));
     const attempt = await p.evaluate(() => window.__aotPanel && window.__aotPanel.attempt());
+    const autoLive = await (async () => { for (let i = 0; i < 40; i++) { if (await p.evaluate(() => window.__aotPanel && window.__aotPanel.state() === 'live')) return true; await wait(200); } return false; })();
     const text = await pip(p);
-    check('one press: a compact floating AI Customer panel — orb, one status, Start Call and Finish Training only', !!text && /AI Customer/.test(text) && /Ready to call/.test(text) && /Start Call/.test(text) && /Finish Training/.test(text) && !/Order #|Delivery|Customer speaking|Listening to you|Volume|Not started|Cancel Training|Open Practice Order/.test(text), (text || '').replace(/\s+/g, ' ').slice(0, 140));
+    check('one press: a compact floating AI Customer panel that connects the call by itself — orb, one status, Finish Training, no Start Call', autoLive && connects === 1 && !!text && /AI Customer/.test(text) && /Ready for conversation/.test(text) && /Finish Training/.test(text) && !/Start Call|Connect call|Order #|Delivery|Customer speaking|Volume|Not started|Cancel Training|Open Practice Order/.test(text), connects + ' / ' + (text || '').replace(/\s+/g, ' ').slice(0, 140));
     const shape = await p.evaluate(() => { const w = window.documentPictureInPicture.window; const d = w.document; return { w: w.innerWidth, h: w.innerHeight, orb: !!d.querySelector('canvas.aot-pip__orb'), svg: d.querySelectorAll('button svg').length, emoji: [...d.querySelectorAll('button')].some((b) => /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(b.textContent)), menu: (d.querySelector('.aot-pip__menu') || {}).textContent || '' }; });
     check('about 320×360, an orb, SVG icons (no emoji) and the rest in the ⋯ menu (order, conversation, Practice Order, Cancel)', shape.w >= 300 && shape.w <= 360 && shape.h >= 290 && shape.h <= 420 && shape.orb && shape.svg >= 5 && !shape.emoji && /Order #8501/.test(shape.menu) && /Show conversation/.test(shape.menu) && /Open Practice Order/.test(shape.menu) && /Cancel Training/.test(shape.menu), JSON.stringify(Object.assign({}, shape, { menu: shape.menu.slice(0, 80) })));
     check('…the Practice Order opened in a new tab at the server-built Order58 address', tabs.some((u) => u === 'https://aot-voice-e2e.order58.com/admin/demo/order/make/8501-5165550142'), tabs.join(' | '));
@@ -135,12 +137,17 @@ async function status(p, attempt) {
     await shot(p, 'panel-listing-behind');
 
     const row1 = await p.evaluate((o) => { const tr = document.querySelector('form[action$="/' + o + '/train"]').closest('tr'); return { label: tr.querySelector('[data-aot-train-label]').textContent.trim(), stage: (tr.querySelector('[data-aot-stage]') || {}).textContent || '' }; }, O);
-    check('the row behind the panel now offers Resume Training and says Ready to start — and nothing is counted yet', row1.label === 'Resume Training' && row1.stage === 'Ready to start' && sql("SELECT CONCAT_WS('|', call_started_at IS NULL, status) FROM ai_training_attempts WHERE public_id='" + attempt + "'") === '1|OPEN', JSON.stringify(row1));
+    const rowShape = await p.evaluate((o) => { const tr = document.querySelector('form[action$="/' + o + '/train"]').closest('tr'); const n = tr.querySelector('[data-aot-train-note]'); return { note: n ? n.textContent.trim() : '', height: Math.round(tr.getBoundingClientRect().height) }; }, O);
+    check('the row behind the panel offers Resume Training and says In Progress — the call is counted once', row1.label === 'Resume Training' && row1.stage === 'In Progress' && sql("SELECT CONCAT_WS('|', call_started_at IS NOT NULL, status, JSON_EXTRACT(state_json, '$.connects')) FROM ai_training_attempts WHERE public_id='" + attempt + "'") === '1|OPEN|1', JSON.stringify(row1));
+    check('…and stays compact: no sentence about the floating window under the button', rowShape.note === '' && rowShape.height < 110, JSON.stringify(rowShape));
 
     console.log('2. Duplicates are prevented:');
     await p.click(btn(P));
     await wait(800);
-    check('a second Start Training while the panel is open is refused with a note (no second session)', (await p.evaluate(() => (document.querySelector('[data-aot-train-note]') || {}).textContent || '')).includes('already open') && sql("SELECT COUNT(*) FROM ai_training_attempts WHERE account_id=" + S + " AND status='OPEN'") === '1');
+    const refusedNote = await p.evaluate(() => (document.querySelector('[data-aot-train-note]') || {}).textContent || '');
+    check('a second Start Training while the panel is open is refused with a short note (no second session, no second call)', refusedNote.includes('Finish or cancel the open training first') && sql("SELECT COUNT(*) FROM ai_training_attempts WHERE account_id=" + S + " AND status='OPEN'") === '1' && connects === 1, refusedNote);
+    await wait(5500);
+    check('…and the note clears itself', (await p.evaluate(() => (document.querySelector('[data-aot-train-note]') || {}).textContent || '')) === '');
     const again = await p.evaluate(async (u) => { const f = document.querySelector('form[action$="/8501/train"]'); const r = await fetch(f.action, { method: 'POST', body: new FormData(f), headers: { Accept: 'application/json' } }); return (await r.json()).attemptId; });
     check('starting the same order again resumes the same session', again === attempt, again);
 
@@ -149,10 +156,12 @@ async function status(p, attempt) {
     const press = (q) => p.evaluate((q) => { const b = window.documentPictureInPicture.window.document.querySelector(q); if (b) b.click(); return !!b; }, q);
     const panelStatus = () => p.evaluate(() => window.__aotPanel.status());
     const until = async (fn, ms) => { const end = Date.now() + (ms || 8000); let v; while (Date.now() < end) { v = await fn(); if (v) return v; await wait(200); } return v; };
-    await pipClick(p, 'Start Call');
     const live = await until(() => p.evaluate(() => window.__aotPanel.state() === 'live'));
     const s0 = await panelStatus();
-    check('Start Call connects (one /connect, answered locally) and the status says Thinking… while the customer prepares to speak', !!live && connects === 1 && s0.text === 'Thinking…', connects + ' / ' + s0.text);
+    const sent = await peer.evaluate(() => window.sent);
+    const hello = sent.filter((e) => e.type === 'response.create');
+    check('the call connected by itself (one /connect, answered locally); the employee speaks first — the panel sent no opening reply', !!live && connects === 1 && ['Ready for conversation', 'Listening…', 'Speaking…'].includes(s0.text) && !hello.some((e) => e.text === ''), connects + ' / ' + s0.text + ' / ' + JSON.stringify(hello));
+    check('…and after a few silent seconds the customer was asked to say only "Hello?" — once', hello.length === 1 && /Say only a short, natural "Hello\?"/.test(hello[0].text), JSON.stringify(hello).slice(0, 200));
     const inCall = { mute: await ui('[aria-label="Mute microphone"]'), end: await ui('[aria-label="End call"]'), speaker: await ui('[aria-label="Volume"]'), start: await ui('.aot-pip__start'), timer: await ui('.aot-pip__timer') };
     check('during the call: mute, red End Call, speaker and the call time — and no Start Call', inCall.mute && !inCall.mute.hidden && inCall.end && !inCall.end.hidden && inCall.speaker && !inCall.speaker.hidden && inCall.start.hidden && !inCall.timer.hidden, JSON.stringify(inCall).slice(0, 160));
     await peer.evaluate(() => { window.voice(true); window.emit({ type: 'output_audio_buffer.started' }); window.emit({ type: 'response.output_item.added', item: { type: 'message', id: 'm1' } }); window.emit({ type: 'response.output_audio_transcript.done', item_id: 'm1', transcript: 'Hi, I would like to place an order for pickup.' }); });
@@ -200,6 +209,9 @@ async function status(p, attempt) {
     check('the listing tab was never navigated by the check', new URL(p.url()).pathname === '/ai-training');
 
     console.log('4. A NEW file for this order → the existing import, match and score, once:');
+    // The trainee is in the Order58 tab (here: another tab in front), as when they submit the order.
+    await peer.bringToFront();
+    await wait(300);
     const fresh = demoFile(O, fx.demoId, 0);
     st = await status(p, attempt);
     check('the new file is reported by name', st.body.files.includes(fresh), JSON.stringify(st.body.files));
@@ -207,7 +219,9 @@ async function status(p, attempt) {
     for (let i = 0; i < 20 && (await p.evaluate(() => window.__aotPanel.training())) !== 'COMPLETED'; i++) await wait(500);
     const done = await pip(p);
     const row = sql("SELECT CONCAT_WS('|', status, score IS NOT NULL, demo_order_id IS NOT NULL, finished_at IS NOT NULL) FROM ai_training_attempts WHERE public_id='" + attempt + "'");
-    check('the training completed automatically with the existing scoring', row === 'COMPLETED|1|1|1' && /Training completed/i.test(done || '') && /Your score: \d/.test(done || '') && /View Results/.test(done || ''), row + ' / ' + (done || '').replace(/\s+/g, ' ').slice(0, 200));
+    check('the training completed automatically with the existing scoring; the panel offers ONE View Result', row === 'COMPLETED|1|1|1' && /Training completed/i.test(done || '') && /Your score: \d/.test(done || '') && /View Result/.test(done || ''), row + ' / ' + (done || '').replace(/\s+/g, ' ').slice(0, 200));
+    await wait(1800);
+    check('while the listing tab is behind the Order58 tab it is not navigated (a page cannot bring its own tab forward)', new URL(p.url()).pathname === '/ai-training', new URL(p.url()).pathname);
     const score = sql("SELECT score FROM ai_training_attempts WHERE public_id='" + attempt + "'");
     // The Score column exists on the agent/trainee listing only; there the panel fills it in place.
     const cell = await p.evaluate((o) => { const r = document.querySelector('form[action$="/' + o + '/train"]').closest('tr'); const c = r.querySelector('[data-aot-score]'); return c ? c.textContent.trim() : null; }, O);
@@ -217,14 +231,19 @@ async function status(p, attempt) {
     check('a later poll or a manual Finish never scores twice (same score, one demo order)', fin.status === 'COMPLETED' && String(fin.score) === String(+score) && sql('SELECT COUNT(*) FROM order_testing_demo_orders WHERE store_source_id=' + S + ' AND matched_attempt_id IS NOT NULL') === '1', JSON.stringify(fin));
     await shot(p, 'panel-completed-listing');
     const resultUrl = '/ai-training/attempt/' + attempt + '/result';
-    await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle0' }), pipClick(p, 'View Results')]);
-    check('View Results opens the result in the listing tab', new URL(p.url()).pathname === resultUrl && !!(await p.$('.ot-books')), new URL(p.url()).pathname);
+    // Coming back to the listing tab opens the result by itself (no click on View Result needed).
+    await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle0', timeout: 15000 }), p.bringToFront()]);
+    check('back on the listing tab, the result opens automatically in that same tab — once', new URL(p.url()).pathname === resultUrl && !!(await p.$('.ot-books')) && sql('SELECT COUNT(*) FROM ai_training_attempts WHERE public_id=\'' + attempt + '\' AND status=\'COMPLETED\'') === '1', new URL(p.url()).pathname);
+    await shot(p, 'result-opened-automatically');
 
     console.log('5. Manual Finish, ambiguity and Cancel on the pickup order:');
     await p.goto(BASE + listing, { waitUntil: 'networkidle0' });
     await startTraining(browser, p, btn(P));
     const attempt2 = await p.evaluate(() => window.__aotPanel && window.__aotPanel.attempt());
+    await until(() => p.evaluate(() => window.__aotPanel.state() === 'live'));
     await pipClick(p, 'Finish Training');
+    await wait(300);
+    await pipClick(p, 'End call and finish?');
     await wait(2500);
     check('manual Finish with nothing submitted says so and does not complete', /Waiting for your Practice Order|nothing submitted/i.test(await pip(p)) && sql("SELECT status FROM ai_training_attempts WHERE public_id='" + attempt2 + "'") === 'AWAITING');
     // Somebody else practising the same order at the same moment: the arriving order cannot be attributed.
@@ -245,26 +264,27 @@ async function status(p, attempt) {
     await p.evaluate(() => window.documentPictureInPicture.window && window.documentPictureInPicture.window.close());
     await wait(500);
 
-    console.log('6. Closing the panel mid-training leaves a way back, and reopening creates nothing twice:');
+    console.log('6. Closing the panel mid-training leaves Resume Training, which brings it back without a second session or call:');
     sql("DELETE FROM order_testing_attempts WHERE store_source_id=" + S + " AND initiated_by_id=987650001");
     await p.goto(BASE + listing, { waitUntil: 'networkidle0' });
     await startTraining(browser, p, btn(P));
-    const openRow = await p.evaluate(() => { const n = document.querySelector('[data-aot-train-note]'); return { text: n ? n.textContent : '', show: !!(n && n.querySelector('[data-aot-show]')) }; });
-    check('while the panel is open the row says so and offers Show the panel', /panel is open/.test(openRow.text) && openRow.show, openRow.text);
+    await until(() => p.evaluate(() => window.__aotPanel.state() === 'live'));
+    const openRow = await p.evaluate((o) => { const tr = document.querySelector('form[action$="/' + o + '/train"]').closest('tr'); const n = tr.querySelector('[data-aot-train-note]'); return { note: n ? n.textContent.trim() : '', label: tr.querySelector('[data-aot-train-label]').textContent.trim() }; }, P);
+    check('while the panel is open the row stays compact: Resume Training (which shows the panel), no sentence', openRow.note === '' && openRow.label === 'Resume Training', JSON.stringify(openRow));
     const closedAttempt = await p.evaluate(() => window.__aotPanel.attempt());
     const counts = () => sql("SELECT CONCAT_WS('|', (SELECT COUNT(*) FROM ai_training_attempts WHERE account_id=" + S + " AND status IN ('OPEN','AWAITING')), (SELECT COUNT(*) FROM order_testing_attempts WHERE store_source_id=" + S + " AND status='STARTED'))");
     const before6 = counts();
     await p.evaluate(() => window.documentPictureInPicture.window.close());
-    await wait(800);
-    const back = await p.evaluate(() => { const n = document.querySelector('[data-aot-train-note]'); const a = n && n.querySelector('a'); return { text: n ? n.textContent : '', href: a ? a.getAttribute('href') : '', reopen: !!(n && n.querySelector('[data-aot-reopen]')) }; });
-    check('the listing says the panel was closed, offers Reopen and links to the training page (the fallback)', /panel was closed/.test(back.text) && back.reopen && /\/ai-training\/session\/[0-9a-f]{32}$/.test(back.href), JSON.stringify(back));
-    // The floating panel is itself an about:blank page target; tabs are the other pages.
-    const realTabs = () => browser.targets().filter((t) => t.type() === 'page' && t.url() !== 'about:blank').length;
-    const tabsBefore = realTabs();
-    await p.click('[data-aot-reopen]');
-    await wait(2500);
-    const reopened = await p.evaluate(() => ({ attempt: window.__aotPanel && window.__aotPanel.attempt(), text: window.documentPictureInPicture.window ? window.documentPictureInPicture.window.document.body.textContent : '' }));
-    check('Reopen the panel brings back the SAME training (no new session, no new Practice Order, no new tab, no call)', reopened.attempt === closedAttempt && /Start Call/.test(reopened.text) && /Open Practice Order/.test(reopened.text) && counts() === before6 && realTabs() === tabsBefore, closedAttempt + ' / ' + before6 + ' → ' + counts() + ' / tabs ' + tabsBefore + ' → ' + realTabs() + ' / ' + (/Start Call/.test(reopened.text) && /Open Practice Order/.test(reopened.text)));
+    await wait(1200);
+    const back = await p.evaluate((o) => { const tr = document.querySelector('form[action$="/' + o + '/train"]').closest('tr'); const n = tr.querySelector('[data-aot-train-note]'); return { note: n ? n.textContent.trim() : '', label: tr.querySelector('[data-aot-train-label]').textContent.trim(), stage: (tr.querySelector('[data-aot-stage]') || {}).textContent || '', links: tr.querySelectorAll('[data-aot-train-note] a, [data-aot-train-note] button').length }; }, P);
+    check('closing the panel ends the call and leaves only Resume Training and a compact status (no "panel was closed" sentence or links)', back.note === '' && back.links === 0 && back.label === 'Resume Training' && back.stage === 'Incomplete' && sql("SELECT call_status FROM ai_training_attempts WHERE public_id='" + closedAttempt + "'") === 'ENDED', JSON.stringify(back));
+    const connectsBefore6 = connects;
+    await p.click(btn(P));
+    await wait(3000);
+    await closeOrder58Tabs(browser, p);
+    await p.bringToFront();
+    const reopened = await p.evaluate(() => ({ attempt: window.__aotPanel && window.__aotPanel.attempt(), state: window.__aotPanel && window.__aotPanel.state(), text: window.documentPictureInPicture.window ? window.documentPictureInPicture.window.document.body.textContent : '' }));
+    check('Resume Training brings back the SAME training (no new session, no second Practice Order, and no call by itself — Call Again is offered)', reopened.attempt === closedAttempt && reopened.state !== 'live' && connects === connectsBefore6 && /Call Again/.test(reopened.text) && /Open Practice Order/.test(reopened.text) && counts() === before6, closedAttempt + ' / ' + before6 + ' → ' + counts() + ' / connects ' + connectsBefore6 + ' → ' + connects + ' / ' + reopened.state);
     await shot(p, 'panel-reopened');
     await p.evaluate(() => window.documentPictureInPicture.window.close());
     await wait(500);
@@ -309,11 +329,17 @@ async function status(p, attempt) {
     await p.goto(BASE + listing, { waitUntil: 'networkidle0' });
     const cells = (o) => p.evaluate((o) => { const tr = document.querySelector('form[action$="/' + o + '/train"]').closest('tr'); return { label: tr.querySelector('[data-aot-train-label]').textContent.trim(), stage: (tr.querySelector('[data-aot-stage]') || {}).textContent || '', results: (tr.querySelector('[data-aot-results]') || {}).textContent.trim() }; }, o);
     const cO = await cells(O);
-    check('completed order: Start New Training, View (1) — one result', cO.label === 'Start New Training' && cO.stage === '' && cO.results === 'View (1)', JSON.stringify(cO));
+    check('completed order: Start New Training · Completed, View (1) — one result', cO.label === 'Start New Training' && cO.stage === 'Completed' && cO.results === 'View (1)', JSON.stringify(cO));
+    const cP6 = await cells(P);
+    check('a training whose call ended without an order: Resume Training · Incomplete, and its history link', cP6.label === 'Resume Training' && cP6.stage === 'Incomplete' && /No results yet/.test(cP6.results), JSON.stringify(cP6));
+    // A never-called draft for the next checks (the call-ended training above is removed from the test data).
+    sql("DELETE FROM ai_training_attempts WHERE account_id=" + S + ' AND source_order_id=' + P);
+    await p.evaluate(async (o) => { const f = document.querySelector('form[action$="/' + o + '/train"]'); await fetch(f.action, { method: 'POST', body: new FormData(f), headers: { Accept: 'application/json' } }); }, P);
+    await p.goto(BASE + listing, { waitUntil: 'networkidle0' });
     const cP = await cells(P);
     const pOpen = () => sql("SELECT CONCAT_WS('|', COUNT(*), MIN(public_id)) FROM ai_training_attempts WHERE account_id=" + S + ' AND source_order_id=' + P + " AND status IN ('OPEN','AWAITING')");
     const pBefore = pOpen();
-    check('an open draft (never called): Resume Training · Ready to start, and No results (a cancelled draft is not an attempt)', cP.label === 'Resume Training' && cP.stage === 'Ready to start' && cP.results === 'No results' && pBefore.startsWith('1|'), JSON.stringify(cP) + ' ' + pBefore);
+    check('an open draft (never called): Resume Training · Not Started, and No results (a draft is not an attempt)', cP.label === 'Resume Training' && cP.stage === 'Not Started' && cP.results === 'No results' && pBefore.startsWith('1|'), JSON.stringify(cP) + ' ' + pBefore);
     const twice = await p.evaluate(async (o) => { const f = document.querySelector('form[action$="/' + o + '/train"]'); const go = () => fetch(f.action, { method: 'POST', body: new FormData(f), headers: { Accept: 'application/json' } }).then((r) => r.json()); const [a, b] = await Promise.all([go(), go()]); return [a.attemptId, b.attemptId, a.stage]; }, P);
     check('two Start Training requests at once resume the SAME session (one open row in the database)', twice[0] === twice[1] && pOpen() === pBefore && pBefore.endsWith('|' + twice[0]) && twice[2] === 'READY', JSON.stringify(twice) + ' ' + pOpen());
     const failedCall = await p.evaluate(async (u) => { const t = document.querySelector('input[name="_csrf"]').value; const r = await fetch(u, { method: 'POST', body: 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n', headers: { 'Content-Type': 'application/sdp', 'X-CSRF-Token': t } }); return r.status; }, '/ai-training/session/' + twice[0] + '/connect');
@@ -332,10 +358,14 @@ async function status(p, attempt) {
             await q.type('input[name="password"]', fx.adminPassword);
             await Promise.all([q.waitForNavigation({ waitUntil: 'networkidle0' }), q.click('form button[type="submit"]')]);
             await q.goto(BASE + listing, { waitUntil: 'networkidle0' });
+            const connects9 = connects;
             await startTraining(b3, q, btn(P));
             const resumed = await q.evaluate(() => window.__aotPanel && window.__aotPanel.attempt());
+            for (let i = 0; i < 30 && !(await q.evaluate(() => window.__aotPanel && window.__aotPanel.state() === 'live')); i++) await wait(200);
             const text9 = await pip(q);
-            check('after a browser restart, Resume Training opens the panel on the same session (no new row), Ready to call', !!resumed && pBefore.endsWith('|' + resumed) && pOpen() === pBefore && /Ready to call/.test(text9 || ''), resumed);
+            check('after a browser restart, Resume Training on a never-called draft opens the panel on the same session (no new row) and connects its first call', !!resumed && pBefore.endsWith('|' + resumed) && pOpen() === pBefore && connects === connects9 + 1 && /Ready for conversation|Listening|Speaking/.test(text9 || ''), resumed + ' / ' + (text9 || '').replace(/\s+/g, ' ').slice(0, 80));
+            await q.evaluate(() => window.__aotPanel.endCall());
+            await wait(1500);
         } finally {
             await b3.close();
         }
@@ -364,7 +394,7 @@ async function status(p, attempt) {
         await wait(1500);
         const afterRefresh = row10();
         check('refreshing during a call asks "Leave site?" first (the call is protected from an accidental refresh)', leavePrompt === 'beforeunload', leavePrompt || 'no prompt');
-        check('refreshing during a call ends that call properly (keepalive call-done): attempt still OPEN, started, 1 call', c1 && /^(OPEN|AWAITING)\|ENDED\|page_closed\|1\|/.test(afterRefresh), afterRefresh);
+        check('refreshing during a call ends that call properly (keepalive call-done): attempt still OPEN, started, 1 call', c1 && /^(OPEN|AWAITING)\|ENDED\|page_closed\|2\|/.test(afterRefresh), afterRefresh);
         const startedAt = afterRefresh.split('|')[4];
         // A crash during a call: the browser is killed — no call-done, no unload.
         await startTraining(b4, q, btn(P));
@@ -378,7 +408,7 @@ async function status(p, attempt) {
         // A second window may not start a second call while this one is really live (refused before any provider request).
         const before2 = connects;
         const busy = await q.evaluate(async (u) => { const t = document.querySelector('input[name="_csrf"]').value; const r = await fetch(u, { method: 'POST', body: 'v=0\r\no=- 9 9 IN IP4 127.0.0.1\r\n', headers: { 'Content-Type': 'application/sdp', 'X-CSRF-Token': t } }); return r.status; }, '/ai-training/session/' + pBefore.split('|')[1] + '/connect');
-        check('a live call stays IN_CALL (call number 2) through an automatic check that found a non-matching order', c2 && stillLive === 'live' && /^(OPEN|AWAITING)\|IN_CALL\|.*\|2\|/.test(live), stillLive + ' ' + live);
+        check('a live call stays IN_CALL (call number 3) through an automatic check that found a non-matching order', c2 && stillLive === 'live' && /^(OPEN|AWAITING)\|IN_CALL\|.*\|3\|/.test(live), stillLive + ' ' + live);
         check('a second window\'s call is refused (409) without contacting the voice provider', busy === 409 && connects === before2, 'busy=' + busy);
         b4.process().kill('SIGKILL');
         await wait(2000);
@@ -386,7 +416,7 @@ async function status(p, attempt) {
         await wait(14000); // past AI_TRAINING_CALL_STALE_SECONDS=12
         await p.goto(BASE + listing, { waitUntil: 'networkidle0' });
         const shown = await cells(P);
-        check('after the stale limit the listing shows Awaiting order submission (a disconnected call is not In progress)', shown.label === 'Resume Training' && shown.stage === 'Awaiting order submission', JSON.stringify(shown));
+        check('after the stale limit the listing shows Incomplete (a disconnected call is not In Progress)', shown.label === 'Resume Training' && shown.stage === 'Incomplete', JSON.stringify(shown));
         // Log in again in a fresh browser and resume.
         const b5 = await launch();
         try {
@@ -395,17 +425,17 @@ async function status(p, attempt) {
             const resumedRow = row10();
             const words = sql("SELECT JSON_SEARCH(transcript_json, 'one', 'Can I get two egg rolls?') IS NOT NULL FROM ai_training_attempts WHERE public_id='" + pBefore.split('|')[1] + "'");
             const label = await q.evaluate(() => { const d = window.documentPictureInPicture.window.document; return (d.querySelector('.aot-pip__start') || {}).textContent || ''; });
-            check('resuming closes the disconnected call (ENDED, reason disconnected), keeps its words, start time and attempt — and offers Call Again', /^(OPEN|AWAITING)\|ENDED\|disconnected\|2\|/.test(resumedRow) && resumedRow.endsWith('|' + startedAt) && words === '1' && /Call Again/.test(label) && sql("SELECT COUNT(*) FROM ai_training_attempts WHERE account_id=" + S + ' AND source_order_id=' + P + " AND status IN ('OPEN','AWAITING')") === '1', resumedRow + ' words=' + words + ' ' + label.trim());
+            check('resuming closes the disconnected call (ENDED, reason disconnected), keeps its words, start time and attempt — and offers Call Again', /^(OPEN|AWAITING)\|ENDED\|disconnected\|3\|/.test(resumedRow) && resumedRow.endsWith('|' + startedAt) && words === '1' && /Call Again/.test(label) && sql("SELECT COUNT(*) FROM ai_training_attempts WHERE account_id=" + S + ' AND source_order_id=' + P + " AND status IN ('OPEN','AWAITING')") === '1', resumedRow + ' words=' + words + ' ' + label.trim());
             const c3 = await liveIn(q);
             const third = row10();
-            check('Call Again: call number 3 on the same attempt, the first start time unchanged', c3 && /^(OPEN|AWAITING)\|IN_CALL\|.*\|3\|/.test(third) && third.endsWith('|' + startedAt), third);
+            check('Call Again: call number 4 on the same attempt, the first start time unchanged', c3 && /^(OPEN|AWAITING)\|IN_CALL\|.*\|4\|/.test(third) && third.endsWith('|' + startedAt), third);
             // A late call-done from the crashed call 2 arrives now: it may add words, never end call 3.
-            await q.evaluate(async (u) => { const t = document.querySelector('input[name="_csrf"]').value; const f = new FormData(); f.append('call', '2'); f.append('seconds', '5'); f.append('reason', 'manual'); f.append('transcript', JSON.stringify([{ role: 'customer', text: 'Can I get two egg rolls?' }])); await fetch(u, { method: 'POST', body: f, headers: { 'X-CSRF-Token': t } }); }, '/ai-training/session/' + pBefore.split('|')[1] + '/call-done');
+            await q.evaluate(async (u) => { const t = document.querySelector('input[name="_csrf"]').value; const f = new FormData(); f.append('call', '3'); f.append('seconds', '5'); f.append('reason', 'manual'); f.append('transcript', JSON.stringify([{ role: 'customer', text: 'Can I get two egg rolls?' }])); await fetch(u, { method: 'POST', body: f, headers: { 'X-CSRF-Token': t } }); }, '/ai-training/session/' + pBefore.split('|')[1] + '/call-done');
             const dup = sql("SELECT JSON_LENGTH(JSON_SEARCH(transcript_json, 'all', 'Can I get two egg rolls?')) FROM ai_training_attempts WHERE public_id='" + pBefore.split('|')[1] + "'");
             check('a late event from an older call does not end the live one, nor repeat its words', /^(OPEN|AWAITING)\|IN_CALL\|/.test(row10()) && (dup === '1' || dup === 'NULL' || dup === ''), row10() + ' dup=' + dup);
             await q.evaluate(() => window.__aotPanel.endCall());
             await wait(1500);
-            check('ending call 3 records it (ENDED)', /^(OPEN|AWAITING)\|ENDED\|manual\|3\|/.test(row10()), row10());
+            check('ending call 3 records it (ENDED)', /^(OPEN|AWAITING)\|ENDED\|manual\|4\|/.test(row10()), row10());
         } finally {
             await b5.close();
         }

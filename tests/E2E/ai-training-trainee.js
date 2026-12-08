@@ -19,7 +19,9 @@
  *   DB_NAME=knowledge_forge_test ORDER_TESTING_DEMO_ORDERS_DIR=$KF_DEMO_DIR \
  *     ORDER58_API_BASE_URL=http://127.0.0.1:8099 ORDER58_API_TOKEN=e2e-dummy-token ORDER58_API_MAX_RETRIES=0 \
  *     ORDER58_VALIDATE_API_URL=http://127.0.0.1:8099/validate ORDER58_VALIDATE_API_TOKEN=e2e-dummy-token \
+ *     OPENAI_API_KEY=sk-local-test AI_TRAINING_REALTIME_BASE_URL=http://127.0.0.1:9/v1 PHP_CLI_SERVER_WORKERS=4 \
  *     php -S 127.0.0.1:8080 -t public public/index.php &
+ *   (the two voice overrides make any call fail at once: Start Training connects the call by itself in the panel)
  *   (cd tests/E2E && KF_FIXTURES=... KF_MOCK_USERS=... KF_DEMO_DIR=... node ai-training-trainee.js)
  *   DB_NAME=knowledge_forge_test php tests/E2E/seed-ai-training-trainee.php --cleanup
  *
@@ -92,13 +94,14 @@ const listing = async (p, mount) => {
             number: cells.length ? cells[0].innerText.replace(/\s+/g, ' ').trim() : '',
             date: row && row.querySelector('.aot-order-date') ? row.querySelector('.aot-order-date').textContent.trim() : null,
             score: at >= 0 && cells[at] ? cells[at].textContent.trim() : null,
+            time: heads.indexOf('Call Time') >= 0 && cells[heads.indexOf('Call Time')] ? cells[heads.indexOf('Call Time')].textContent.trim() : null,
             results: cells.length ? cells[cells.length - 1].textContent.replace(/\s+/g, ' ').trim() : '',
         };
     }, O);
 };
 const DAY = new Date(fx.demoTemplate.created_at * 1000).toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric' });
-const AGENT_HEADS = 'Order No.|Store|Order Type|Practice Status|Practice Order|Training|Score|Results';
-const STAFF_HEADS = 'Order No.|Store|Order Type|Practice Status|Practice Order|Training|Results';
+const AGENT_HEADS = 'Order No.|Store|Order Type|Training|Score|Call Time|Results';
+const STAFF_HEADS = 'Order No.|Store|Order Type|Training|Results';
 // Extra attempts on the fixture order, written straight to the test database (finishing `minutes` from now)
 // to play several tries without several calls; removed again by dropAdded().
 const MARK = '__kf_e2e_score__';
@@ -136,7 +139,7 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     {
         let s = await signIn(browser, '__kf_e2e_tr_mirror_conflict_role__');
         let sb = await sidebar(s.p);
-        check('Order58 says active trainee, local table says disabled agent → signs in as a Trainee', pathOf(s.p) === '/agent/ai-training' && sb.role === 'Trainee' && sb.items === 'AI Order Training' && sb.brand === 'Trainee Panel', pathOf(s.p) + ' ' + JSON.stringify(sb));
+        check('Order58 says active trainee, local table says disabled agent → signs in as a Trainee', pathOf(s.p) === '/agent/ai-training' && sb.role === 'Trainee' && sb.items === 'AI Order Training|Last Order Result' && sb.brand === 'Trainee Panel', pathOf(s.p) + ' ' + JSON.stringify(sb));
         await go(s.p, '/agent/ai-training?store=' + S);
         check('…and AI Order Training works for them — the gate does not read the local table', !!(await s.p.$('form[action$="/' + O + '/train"]')));
         check('…recorded as TRAINEE', (activity('__kf_e2e_tr_mirror_conflict_role__') || {}).type === 'TRAINEE');
@@ -170,7 +173,13 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     const trainee = await signIn(browser, '__kf_e2e_tr_trainee__');
     let p = trainee.p;
     let sb = await sidebar(p);
-    check('trainee sidebar: only AI Order Training, Trainee Panel, their name, role Trainee', sb.items === 'AI Order Training' && sb.brand === 'Trainee Panel' && sb.role === 'Trainee' && sb.name === 'E2E Trainee', JSON.stringify(sb));
+    check('trainee sidebar: only AI Order Training and Last Order Result, Trainee Panel, their name, role Trainee', sb.items === 'AI Order Training|Last Order Result' && sb.brand === 'Trainee Panel' && sb.role === 'Trainee' && sb.name === 'E2E Trainee', JSON.stringify(sb));
+    {
+        // Last Order Result before any training is completed: a clean empty state that leads back.
+        const r = await go(p, '/agent/ai-training/last-result');
+        const empty = await p.evaluate(() => ({ text: (document.querySelector('[data-aot-last-empty]') || {}).textContent || '', back: (document.querySelector('[data-aot-last-empty] a') || {}).getAttribute ? document.querySelector('[data-aot-last-empty] a').getAttribute('href') : '', active: (document.querySelector('.sidebar__link--active') || {}).textContent || '' }));
+        check('Last Order Result with no completed training: "No completed training results yet." and a way back', r.status === 200 && empty.text.includes('No completed training results yet.') && empty.back === '/agent/ai-training' && empty.active.includes('Last Order Result'), JSON.stringify(empty).slice(0, 160));
+    }
     const refused = ['/', '/knowledge-bases', '/admin/order58/stores', '/admin/order58/store-chat', '/admin/rule-chat', '/admin/order58/rules/readiness', '/admin/reports/chat',
         '/admin/openai-usage', '/admin/order58/agents', '/admin/order58/call-recordings', '/admin/order58/recent-calls', '/audio-to-text', '/order-testing', '/order-testing/store/' + S,
         '/practice-orders', '/admin/topics', '/ai-training', '/agent', '/agent/rule-chat', '/agent/rule-chat/rules', '/agent/practice-orders', '/agent/practice-orders/store/' + S];
@@ -239,13 +248,20 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     check('another user\'s result, receipt and session are 404', (await go(p, '/agent/ai-training/attempt/' + agentAttempt + '/result')).status === 404 && (await go(p, '/agent/ai-training/attempt/' + agentAttempt + '/receipt')).status === 404 && (await go(p, '/agent/ai-training/session/' + agentAttempt)).status === 404);
     check('and the agent cannot open the trainee\'s result or receipt either', (await go(agent.p, '/agent/ai-training/attempt/' + mine + '/result')).status === 404 && (await go(agent.p, '/agent/ai-training/attempt/' + mine + '/receipt')).status === 404);
     check('a manipulated attempt id is a 404', (await go(p, '/agent/ai-training/attempt/' + 'f'.repeat(32) + '/receipt')).status === 404);
+    {
+        const r = await go(p, '/agent/ai-training/last-result');
+        const page = await p.evaluate(() => ({ receipt: (document.querySelector('a[href$="/receipt"]') || {}).getAttribute ? document.querySelector('a[href$="/receipt"]').getAttribute('href') : '', books: !!document.querySelector('.ot-books .ot-book--original') && !!document.querySelector('.ot-books .ot-book--demo'), score: (document.querySelector('.ot-score__value') || {}).textContent || '', active: (document.querySelector('.sidebar__link--active') || {}).textContent || '' }));
+        check('Last Order Result opens their latest completed result: the same comparison page and score', r.status === 200 && page.books && page.receipt.endsWith('/agent/ai-training/attempt/' + mine + '/receipt') && page.score.trim() === stored + '%' && page.active.includes('Last Order Result'), JSON.stringify(page));
+        const other = await go(agent.p, '/agent/ai-training/last-result');
+        check('…and only ever their own: the agent (no completed training) gets the empty state, never the trainee\'s result', other.status === 200 && (await text(agent.p)).includes('No completed training results yet.') && !(await agent.p.$('.ot-books')));
+    }
     check('the trainee cannot reach the staff mount of the receipt', (await go(p, '/ai-training/attempt/' + mine + '/receipt')).path === '/agent/ai-training');
     check('…nor the Manage Orders comparison or receipt of the same Practice Order', (await go(p, '/order-testing/store/' + S + '/order/' + O + '/demo/' + fx.demoId)).path === '/agent/ai-training' && (await go(p, '/order-testing/store/' + S + '/order/' + O + '/demo/' + fx.demoId + '/receipt')).path === '/agent/ai-training');
     const own = await go(agent.p, '/agent/ai-training/attempt/' + agentAttempt + '/receipt');
     check('an incomplete attempt\'s receipt says it is not available yet', own.status === 200 && (await text(agent.p)).includes('available once this training is completed'));
     console.log('4b. The listing — month and day under the number, and the reader\'s own latest score:');
     let L = await listing(p, '/agent/ai-training');
-    check('trainee listing: no Order Date column; Score sits right before Results', L.heads === AGENT_HEADS, L.heads);
+    check('trainee listing: no Order Date, Practice Status or Practice Order column; Score and Call Time right before Results', L.heads === AGENT_HEADS, L.heads);
     check('…the order\'s month and day under its number — no year, time or timezone', L.date === DAY && L.number === '#' + O + ' ' + DAY && !/\d{4}|:|\b[A-Z]{3}\b/.test(L.date), L.number);
     check('…a single completed attempt shows its stored score; Results unchanged', L.score === stored + '%' && L.results === 'View (1)', L.score + ' vs ' + stored + ', ' + L.results);
     L = await listing(agent.p, '/agent/ai-training');
@@ -257,6 +273,14 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     addAttempt('TRAINEE', T, 'COMPLETED', 12.5, 1);
     L = await listing(p, '/agent/ai-training');
     check('several completed attempts: the latest score, not the highest', L.score === '12.5%', L.score);
+    // Call Time belongs to the SAME attempt as Score: the latest one's total connected time, never a sum.
+    sql("UPDATE ai_training_attempts SET call_seconds=59 WHERE actor_name='" + MARK + "' AND score=99.5");
+    sql("UPDATE ai_training_attempts SET call_seconds=3725 WHERE actor_name='" + MARK + "' AND score=12.5");
+    L = await listing(p, '/agent/ai-training');
+    check('Call Time shows the latest scored attempt\'s own talk time (1:02:05), not the older one\'s or a total', L.score === '12.5%' && L.time === '1:02:05', L.score + ' / ' + L.time);
+    sql("UPDATE ai_training_attempts SET call_seconds=185 WHERE actor_name='" + MARK + "' AND score=12.5");
+    L = await listing(p, '/agent/ai-training');
+    check('…in minutes and seconds under an hour (03:05)', L.time === '03:05', L.time);
     addAttempt('TRAINEE', T, 'OPEN', null, null);
     addAttempt('TRAINEE', T, 'CANCELLED', 77, 3);
     addAttempt('TRAINEE', T, 'COMPLETED', null, 4);
@@ -266,7 +290,7 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     L = await listing(p, '/agent/ai-training');
     check('a valid zero score shows as 0%', L.score === '0%', L.score);
     L = await listing(agent.p, '/agent/ai-training');
-    check('the agent still sees only their own: —', L.score === '—', L.score);
+    check('the agent still sees only their own: — (score and call time)', L.score === '—' && L.time === '—', L.score + ' / ' + L.time);
     dropAdded();
     await go(p, '/agent/ai-training');
     await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle0' }), p.click('.sidebar__logout button')]);

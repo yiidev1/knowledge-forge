@@ -83,9 +83,10 @@ readonly class IndexAction
         // The reader's OWN training state per order (staff train too): Start / Resume / Start New Training.
         $trainingStates = $this->attempts->trainingStatesFor($keys, AttemptOwnership::typesFor($this->testActor->initiatorType()), $this->testActor->initiatorId(), $this->clock->now(), $this->callStaleSeconds);
 
-        // The agent mount's Score column: the reader's own latest scored attempt per order, one query.
-        $latestScores = $surface->agentScope
-            ? $this->attempts->latestScoresFor($keys, AttemptOwnership::typesFor($this->testActor->initiatorType()), $this->testActor->initiatorId())
+        // The agent mount's Score and Call Time columns: the reader's own latest scored attempt per order — one
+        // attempt for both figures — in one query.
+        $latestResults = $surface->agentScope
+            ? $this->attempts->latestResultsFor($keys, AttemptOwnership::typesFor($this->testActor->initiatorType()), $this->testActor->initiatorId())
             : [];
 
         foreach ($page as $order) {
@@ -108,7 +109,7 @@ readonly class IndexAction
             'activeJobs' => $surface->canSync ? $this->activeJobs() : [],
             'attemptCounts' => $attemptCounts,
             'trainingStates' => $trainingStates,
-            'latestScores' => $latestScores,
+            'latestResults' => $latestResults,
         ];
 
         if ($surface->canSync) {

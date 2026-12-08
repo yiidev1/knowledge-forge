@@ -12,6 +12,7 @@ use Yiisoft\Db\Connection\ConnectionInterface;
 use Yiisoft\Db\Exception\IntegrityException;
 use Yiisoft\Db\Query\Query;
 
+use function array_map;
 use function array_slice;
 use function bin2hex;
 use function count;
@@ -539,7 +540,7 @@ final readonly class DbTrainingAttemptRepository
      * @param list<array{0: string, 1: int, 2: int}> $orders    source, account, order
      * @param string|list<string>                $actorType one recorded type, or several that belong to one person
      *
-     * @return array<string, array{stage: ?string, results: int}> "source|account|order" => state; absent = never trained
+     * @return array<string, array{stage: ?string, results: int, last: ?string}> `last`: the newest finished outcome (COMPLETED, or CANCELLED after a call) — for the listing's label "source|account|order" => state; absent = never trained
      */
     public function trainingStatesFor(array $orders, string|array $actorType, int $actorId, ?DateTimeImmutable $now = null, int $staleSeconds = TrainingAttempt::CALL_STALE_SECONDS): array
     {
@@ -559,7 +560,7 @@ final readonly class DbTrainingAttemptRepository
             ->select(['source', 'account_id', 'source_order_id', 'status', 'call_status', 'call_started_at', 'updated_at'])
             ->from(self::TABLE)
             ->where($or)
-            ->andWhere(['actor_type' => $actorType, 'actor_id' => $actorId, 'status' => ['OPEN', 'AWAITING', 'COMPLETED']])
+            ->andWhere(['actor_type' => $actorType, 'actor_id' => $actorId, 'status' => ['OPEN', 'AWAITING', 'COMPLETED', 'CANCELLED']])
             ->orderBy(['id' => SORT_ASC])
             ->all();
 
@@ -571,10 +572,21 @@ final readonly class DbTrainingAttemptRepository
             }
 
             $key = (string) $row['source'] . '|' . (string) $row['account_id'] . '|' . (string) $row['source_order_id'];
-            $states[$key] ??= ['stage' => null, 'results' => 0];
+
+            if ($row['status'] === 'CANCELLED') {
+                // Only a cancelled training that had started counts as an outcome; a cancelled draft is nothing.
+                if ($row['call_started_at'] !== null) {
+                    $states[$key] ??= ['stage' => null, 'results' => 0, 'last' => null];
+                    $states[$key]['last'] = 'CANCELLED';
+                }
+                continue;
+            }
+
+            $states[$key] ??= ['stage' => null, 'results' => 0, 'last' => null];
 
             if ($row['status'] === 'COMPLETED') {
                 $states[$key]['results']++;
+                $states[$key]['last'] = 'COMPLETED';
                 continue;
             }
 
@@ -593,17 +605,29 @@ final readonly class DbTrainingAttemptRepository
     }
 
     /**
-     * One person's latest completed, scored attempt per order for a page of orders, in ONE query — never one
-     * per row, and never re-scored: the score saved when the attempt was completed. "Latest" is the attempt
-     * completed last; an open, awaiting or cancelled attempt, or a completed one without a score, never
-     * replaces it.
+     * The reader's own latest scored attempt per order, newest by completion: its score. One query.
      *
-     * @param list<array{0: string, 1: int, 2: int}> $orders    source, account, order
-     * @param string|list<string>                $actorType one recorded type, or several that belong to one person
+     * @param list<array{0: string, 1: int, 2: int}> $orders
+     * @param string|list<string>                     $actorType
      *
-     * @return array<string, float> "source|account|order" => score; an order with no such attempt is absent
+     * @return array<string, float> order key => score
      */
     public function latestScoresFor(array $orders, string|array $actorType, int $actorId): array
+    {
+        return array_map(static fn(array $r): float => $r['score'], $this->latestResultsFor($orders, $actorType, $actorId));
+    }
+
+    /**
+     * The reader's own latest scored attempt per order, with that SAME attempt's call time — so Score and
+     * Call Time on the listing always describe one attempt. The call time is the attempt's total connected
+     * talk time (every call of the attempt, never the idle time between them). One query for the whole page.
+     *
+     * @param list<array{0: string, 1: int, 2: int}> $orders
+     * @param string|list<string>                     $actorType
+     *
+     * @return array<string, array{score: float, callSeconds: ?int, attemptId: string}> order key => latest result
+     */
+    public function latestResultsFor(array $orders, string|array $actorType, int $actorId): array
     {
         if ($orders === []) {
             return [];
@@ -616,7 +640,7 @@ final readonly class DbTrainingAttemptRepository
         }
 
         $rows = (new Query($this->connection))
-            ->select(['source', 'account_id', 'source_order_id', 'score'])
+            ->select(['source', 'account_id', 'source_order_id', 'score', 'call_seconds', 'public_id'])
             ->from(self::TABLE)
             ->where($or)
             ->andWhere(['actor_type' => $actorType, 'actor_id' => $actorId, 'status' => 'COMPLETED'])
@@ -624,16 +648,48 @@ final readonly class DbTrainingAttemptRepository
             ->orderBy(['finished_at' => SORT_DESC, 'id' => SORT_DESC])
             ->all();
 
-        $scores = [];
+        $results = [];
 
         foreach ($rows as $row) {
             if (is_array($row)) {
                 // Newest first, so the first row of each order is its latest.
-                $scores[(string) $row['source'] . '|' . (string) $row['account_id'] . '|' . (string) $row['source_order_id']] ??= (float) $row['score'];
+                $results[(string) $row['source'] . '|' . (string) $row['account_id'] . '|' . (string) $row['source_order_id']] ??= [
+                    'score' => (float) $row['score'],
+                    'callSeconds' => $row['call_seconds'] === null ? null : (int) $row['call_seconds'],
+                    'attemptId' => (string) $row['public_id'],
+                ];
             }
         }
 
-        return $scores;
+        return $results;
+    }
+
+    /**
+     * The reader's own most recently completed and evaluated attempt (any order): what "Last Order Result"
+     * opens. Completed with its Practice Order linked — never an open, cancelled or unevaluated one. Newest by
+     * completion time, the higher id first when two finished in the same second.
+     *
+     * @param string|list<string>    $actorType
+     * @param callable(int): bool|null $admitsStore a store the reader may still see (agent practice scope)
+     */
+    public function latestCompletedFor(string|array $actorType, int $actorId, ?callable $admitsStore = null): ?TrainingAttempt
+    {
+        $rows = (new Query($this->connection))
+            ->from(self::TABLE)
+            ->where(['actor_type' => $actorType, 'actor_id' => $actorId, 'status' => 'COMPLETED'])
+            ->andWhere(['not', ['demo_order_id' => null]])
+            ->andWhere(['not', ['finished_at' => null]])
+            ->orderBy(['finished_at' => SORT_DESC, 'id' => SORT_DESC])
+            ->limit(50)
+            ->all();
+
+        foreach ($rows as $row) {
+            if (is_array($row) && ($admitsStore === null || $admitsStore((int) $row['account_id']))) {
+                return TrainingAttempt::fromRow($row);
+            }
+        }
+
+        return null;
     }
 
     /** @param string|list<string> $actorType */

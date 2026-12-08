@@ -104,21 +104,25 @@ final class AiTrainingCest
         $I->see('Sync Order58 Original Orders');
         $I->see('Sync Order58 Case Orders');
         $I->see('Sync Demo Orders');
-        foreach (['Order No.', 'Store', 'Order Type', 'Practice Status', 'Practice Order', 'Training', 'Results'] as $heading) {
+        foreach (['Order No.', 'Store', 'Order Type', 'Training', 'Results'] as $heading) {
             $I->see($heading, 'th');
         }
-        // No separate Order Date column, and no Score column on the staff mount.
+        // No Order Date, Practice Status or Practice Order column, and no Score / Call Time on the staff mount.
         $I->dontSee('Order Date', 'th');
+        $I->dontSee('Practice Status', 'th');
+        $I->dontSee('Practice Order', 'th');
         $I->dontSee('Score', 'th');
-        $I->seeNumberOfElements('.aot-table thead th', 7);
+        $I->dontSee('Call Time', 'th');
+        $I->seeNumberOfElements('.aot-table thead th', 5);
 
         $I->see('#' . self::READY);
         $I->see('#' . self::NOT_READY);
         $I->see(self::STORE_NAME);
         $I->see('Pickup');
-        $I->see('Ready', '.badge--success');
-        $I->see('Not Ready', '.badge--error');
-        $I->see('Phone unavailable');
+        // Readiness still decides: a not-ready order shows a compact "Not ready" chip whose reason is one hover away.
+        $I->seeElement('[data-aot-not-ready][title="Phone unavailable"]');
+        $I->see('Not ready', '[data-aot-not-ready]');
+        $I->dontSeeElement('form[data-aot-practice]');
         $I->seeElement('form[action="/ai-training/order/original/' . self::STORE . '/' . self::READY . '/train"]');
         // A not-ready order cannot be started.
         $I->dontSeeElement('form[action="/ai-training/order/original/' . self::STORE . '/' . self::NOT_READY . '/train"]');

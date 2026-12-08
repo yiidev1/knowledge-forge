@@ -85,6 +85,34 @@ final readonly class ResultsController
             return $this->render('missing', [], 404);
         }
 
+        return $this->resultPage($attempt);
+    }
+
+    /**
+     * GET /agent/ai-training/last-result — "Last Order Result": the signed-in person's OWN most recently completed
+     * and evaluated training (newest completion first, the higher id when two finished in the same second), shown
+     * with the result page itself — the same comparison, the same score. Only their own attempts are ever looked
+     * at (the effective identity, so an administrator acting as a user sees that user's result), on a store still
+     * in their practice scope. None yet: a short empty state that leads back to AI Order Training.
+     */
+    public function last(): ResponseInterface
+    {
+        $attempt = $this->attempts->latestCompletedFor(
+            AttemptOwnership::typesFor($this->testActor->initiatorType()),
+            $this->testActor->initiatorId(),
+            fn(int $accountId): bool => !$this->surface()->agentScope || $this->scope->admitsStore($accountId),
+        );
+
+        if ($attempt === null) {
+            return $this->render('last-empty', []);
+        }
+
+        return $this->resultPage($attempt);
+    }
+
+    /** The result page for one attempt the reader may see. */
+    private function resultPage(TrainingAttempt $attempt): ResponseInterface
+    {
         [$demo, $comparison] = $this->compared($attempt);
         // The result as it was scored: the policy its saved result names (v1 when it names none).
         $policy = $demo === null ? null : $this->scorer->policyFor($attempt, $demo);

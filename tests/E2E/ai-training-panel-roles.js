@@ -1,9 +1,11 @@
 /*
  * The floating AI Customer panel for every reader of AI Order Training, in real (headed) Chrome: an agent,
  * a trainee, an operation user (all signed in through the real /login form against the local Order58
- * stand-in) and an administrator using "Login as User" on a trainee and on an agent. No voice call, no
- * OpenAI request (*.openai.com does not resolve) and no request to the real Order58 (*.order58.com does not
- * resolve; the stand-in answers sign-in). Test database and synthetic fixture only.
+ * stand-in) and an administrator using "Login as User" on a trainee and on an agent. No voice call and no
+ * OpenAI request: Start Training connects the call by itself, so the SERVER must be pointed at an address that
+ * does not answer (AI_TRAINING_REALTIME_BASE_URL=http://127.0.0.1:9/v1, OPENAI_API_KEY=sk-local-test) — the
+ * connection then fails at once and the panel offers Connect call. No request reaches the real Order58
+ * (*.order58.com does not resolve; the stand-in answers sign-in). Test database and synthetic fixture only.
  *
  * Per reader: Start Training opens the panel and the Practice Order tab and the listing stays; the session is
  * attributed to that reader (and stamped with the impersonation session while impersonating); the panel's
@@ -11,7 +13,7 @@
  * new demo-order file, and the agent-mount Score cell updates behind the panel without a reload.
  *
  * Same environment as tests/E2E/ai-training-trainee.js (seed-ai-training-trainee.php + mock-order58-auth.php
- * on :8099 + the app on :8080 with the ORDER58_* overrides), then:
+ * on :8099 + the app on :8080 with the ORDER58_* overrides AND the two voice overrides above), then:
  *   (cd tests/E2E && KF_FIXTURES=... KF_MOCK_USERS=... KF_DEMO_DIR=... node ai-training-panel-roles.js)
  */
 const fs = require('fs');
@@ -100,7 +102,7 @@ async function reader(browser, p, label, mount, actor, opts = {}) {
     const tabs = await start(browser, p);
     const attempt = await p.evaluate(() => window.__aotPanel && window.__aotPanel.attempt());
     const text = (await pip(p)) || '';
-    check('Start Training opens the floating panel for this order', /AI Customer/.test(text) && /Start Call/.test(text) && (await p.evaluate(() => window.documentPictureInPicture.window.document.querySelector('.aot-pip__menu').textContent)).includes('Order #' + O), text.replace(/\s+/g, ' ').slice(0, 110));
+    check('Start Training opens the floating panel for this order and tries the call by itself (here the voice service is unreachable, so it offers Connect call)', /AI Customer/.test(text) && /Connection failed|Connecting…/.test(text) && !/Start Call/.test(text) && (await p.evaluate(() => window.documentPictureInPicture.window.document.querySelector('.aot-pip__menu').textContent)).includes('Order #' + O), text.replace(/\s+/g, ' ').slice(0, 110));
     check('…the Practice Order in a new tab, and the listing stays', tabs.some((u) => /^https:\/\/aot-trainee-e2e\.order58\.com\/admin\/demo\/order\/make\//.test(u)) && pathOf(p) === mount, tabs.filter((u) => /order58/.test(u)).join(' | '));
     const r = attempt ? row(attempt) : '';
     const [status, type, id, imp, practice] = r.split('|');
@@ -109,13 +111,16 @@ async function reader(browser, p, label, mount, actor, opts = {}) {
     check('the light check answers on this mount', (await statusOn(p, mount + '/session/' + attempt + '/status')) === 200);
     if (opts.complete) {
         demoFile(O, fx.demoId);
+        // The listing is the tab in front: once the result is saved it opens there by itself.
+        const opened = p.waitForNavigation({ waitUntil: 'networkidle0', timeout: 20000 }).then(() => true, () => false);
         await p.evaluate(() => window.__aotPanel.pollNow());
-        for (let i = 0; i < 30 && (await p.evaluate(() => window.__aotPanel.training())) !== 'COMPLETED'; i++) await wait(500);
-        const done = (await pip(p)) || '';
+        const navigated = await opened;
         const score = sql("SELECT score FROM ai_training_attempts WHERE public_id='" + attempt + "'");
-        check('a new demo-order file completes it once with the existing scoring', row(attempt).startsWith('COMPLETED|') && /Your score: \d/.test(done), score);
-        const cell = await p.evaluate((o) => { const tr = document.querySelector('form[action$="/' + o + '/train"]').closest('tr'); const c = tr.querySelector('[data-aot-score]'); return c ? c.textContent.trim() : null; }, O);
-        check('the Score cell on the agent-mount listing shows the new score without a reload', cell !== null && cell.includes(String(+score)), String(cell));
+        check('a new demo-order file completes it once with the existing scoring', row(attempt).startsWith('COMPLETED|') && score !== '' && score !== 'NULL', score);
+        check('…and its result opens automatically in the listing tab (the Original vs Practice Order comparison)', navigated && pathOf(p) === mount + '/attempt/' + attempt + '/result' && !!(await p.$('.ot-books')), pathOf(p));
+        await p.goto(BASE + mount + '?store=' + S, { waitUntil: 'networkidle0' });
+        const cell = await p.evaluate((o) => { const tr = document.querySelector('form[action$="/' + o + '/train"]').closest('tr'); const c = tr.querySelector('[data-aot-score]'); const t = tr.querySelector('[data-aot-call-time]'); return c ? { score: c.textContent.trim(), time: t ? t.textContent.trim() : null } : null; }, O);
+        check('the agent-mount listing shows that score, and Call Time for the same attempt (no connected call here: —)', cell !== null && cell.score.includes(String(+score)) && cell.time === '—', JSON.stringify(cell));
     } else {
         // The trainee's submitted order is still in the folder. Another person's practice must not take it
         // ("belongs to another practice"), and the same person's next training must not count it twice.

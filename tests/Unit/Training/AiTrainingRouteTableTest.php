@@ -50,6 +50,8 @@ final class AiTrainingRouteTableTest extends TestCase
 
     private const AGENT = [
         'agent.ai-training',
+        // Last Order Result: the reader's own latest completed result.
+        'agent.ai-training.last-result',
         'agent.ai-training.order',
         'agent.ai-training.order.practice',
         'agent.ai-training.order.train',

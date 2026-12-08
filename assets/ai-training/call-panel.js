@@ -6,7 +6,10 @@
  *      click — the panel first, because window.open() consumes the user's gesture (see order-testing.js);
  *   2. creates or resumes the training session (the existing train action, answered as JSON);
  *   3. opens the Practice Order for it (the existing practice action) and points the new tab at it;
- *   4. furnishes the panel: the AI Customer call, the order and training status, Finish and Cancel.
+ *   4. furnishes the panel: the AI Customer call, the order and training status, Finish and Cancel;
+ *   5. connects the call at once when this training's call has never started (the press IS the intent to
+ *      call — no separate Start Call). A training that already had a call offers Call Again instead, and
+ *      nothing else (a reload, the panel reopened, a result opened) ever starts a paid call by itself.
  *
  * The call itself is the session page's call (WebRTC to OpenAI Realtime through this server; no credential
  * reaches the page), driven from this tab and drawn in the floating window, which stays on top while the
@@ -17,7 +20,10 @@
  * whether a demo-order file for this original order has arrived — a local file-name check, no import and
  * no Order58 call. A NEW file triggers the existing Finish once (import, match to THIS practice, score).
  * If it scores while the customer is still on the line, the customer says one short goodbye and hangs up.
- * The training never completes on anything but that existing match.
+ * The training never completes on anything but that existing match. Once the result is saved (and any call
+ * is over) the listing tab opens the result: at once when it is the tab in front, otherwise the moment the
+ * trainee comes back to it — and the panel's View Result brings that tab forward (a press in the panel is a
+ * gesture; without one the browser does not let a page bring its own tab to the front).
  *
  * Every value is written with textContent; every address comes from the server.
  */
@@ -27,6 +33,8 @@
     var FORM = 'form[data-aot-train]';
     var POLL_MS = 10000;
     var POLL_LIMIT_MS = 15 * 60 * 1000;
+    // The employee answers the phone first; if nobody speaks this long after the line opens, the customer says "Hello?".
+    var HELLO_MS = 6000;
     var panel = null;
     /*
      * The Practice Order tab opened for each order, while this listing page lives: Resume Training and the
@@ -87,6 +95,12 @@
         });
     }
 
+    // A one-line note under a row's Training button that removes itself after a few seconds.
+    function flash(form, text) {
+        note(form, text);
+        window.setTimeout(function () { note(form, ''); }, 5000);
+    }
+
     function note(form, text) {
         var row = form.closest('tr');
         var el = row ? row.querySelector('[data-aot-train-note]') : null;
@@ -129,7 +143,9 @@
         }
         event.preventDefault();
         if (panel) {
-            note(form, 'A training is already open in the floating panel. Finish or cancel it first.');
+            // The floating panel is open: Resume Training on its own order shows it again; another order is
+            // refused with a short note that clears itself (the row stays compact).
+            if (panel.form !== form) { flash(form, 'Finish or cancel the open training first.'); }
             focusPanel();
             return;
         }
@@ -206,7 +222,9 @@
             return pipPromise.then(function () {
                 if (me.pipFailed || !me.pip) { fallback(); return null; }
                 render(me);
-                openNote(me);
+                // The press of Start Training is the intent to call: a training whose call never started connects
+                // now (no separate Start Call). One that already had a call waits for Call Again.
+                if (!me.called) { startCall(me); }
                 return openPractice(me);
             }, fallback);
         }).catch(function () {
@@ -361,7 +379,7 @@
         me.ui.orb = el(doc, 'canvas', 'aot-pip__orb');
         me.ui.orb.setAttribute('aria-hidden', 'true');
         stage.appendChild(me.ui.orb);
-        me.ui.state = el(doc, 'p', 'aot-pip__state', 'Ready to call');
+        me.ui.state = el(doc, 'p', 'aot-pip__state', me.called ? 'Call ended' : 'Connecting…');
         me.ui.state.setAttribute('role', 'status');
         me.ui.state.setAttribute('aria-live', 'polite');
         stage.appendChild(me.ui.state);
@@ -388,7 +406,7 @@
         me.ui.done = el(doc, 'div', 'aot-pip__done');
         me.ui.done.hidden = true;
         me.ui.score = el(doc, 'p', 'aot-pip__score');
-        me.ui.results = el(doc, 'button', 'aot-pip__btn aot-pip__btn--primary', 'View Results');
+        me.ui.results = el(doc, 'button', 'aot-pip__btn aot-pip__btn--primary', 'View Result');
         me.ui.results.type = 'button';
         me.ui.done.appendChild(me.ui.score);
         me.ui.done.appendChild(me.ui.results);
@@ -396,7 +414,9 @@
         root.appendChild(stage);
 
         var controls = el(doc, 'div', 'aot-pip__controls');
-        me.ui.start = iconButton(doc, 'aot-pip__btn aot-pip__btn--primary aot-pip__start', 'phone', 'Start Call', true);
+        // Not part of the normal start (the call connects by itself): Call Again after a call, or Connect call
+        // when connecting failed (microphone refused, connection lost) — one clear action, a press in the panel.
+        me.ui.start = iconButton(doc, 'aot-pip__btn aot-pip__btn--primary aot-pip__start', 'phone', 'Connect call', true);
         me.ui.mute = iconButton(doc, 'aot-pip__round', 'mic', 'Mute microphone');
         me.ui.mute.disabled = true;
         me.ui.end = iconButton(doc, 'aot-pip__round aot-pip__round--end', 'hangup', 'End call');
@@ -518,7 +538,10 @@
             });
         });
         me.ui.results.addEventListener('click', function () {
-            if (me.resultUrl) { window.location.assign(me.resultUrl); }
+            if (!me.resultUrl) { return; }
+            // A press in the panel is a gesture: the browser lets this listing tab come to the front.
+            try { window.focus(); } catch (e) { /* the browser may refuse */ }
+            window.location.assign(me.resultUrl);
         });
 
         buttons(me, 'idle');
@@ -591,7 +614,7 @@
         me.root.setAttribute('data-phase', phase);
         me.ui.start.hidden = live || over;
         me.ui.start.disabled = phase === 'connecting' || over;
-        me.ui.start.querySelector('.aot-pip__label').textContent = me.called ? 'Call Again' : 'Start Call';
+        me.ui.start.querySelector('.aot-pip__label').textContent = me.called ? 'Call Again' : 'Connect call';
         me.ui.mute.hidden = !live;
         me.ui.end.hidden = !live;
         me.ui.speaker.hidden = !live;
@@ -645,7 +668,9 @@
 
     function analyser(me, stream) {
         try {
-            var Ctx = me.pip.AudioContext || window.AudioContext;
+            // This tab's own audio context: it was activated by the Start Training press, so it runs even
+            // when the call starts by itself (a context made in the floating window would wait for a click there).
+            var Ctx = window.AudioContext || me.pip.AudioContext;
             var ctx = new Ctx();
             var a = ctx.createAnalyser();
             a.fftSize = 256;
@@ -757,6 +782,7 @@
         switch (e.type) {
             case 'input_audio_buffer.speech_started':
                 c.userSpeaking = true;
+                c.heardEmployee = true;
                 activity(me);
                 setState(me, 'Listening…', 'listening');
                 if (c.ending && !c.orderSubmitted) {
@@ -861,10 +887,10 @@
             throw err;
         }).catch(function (err) {
             var name = (err && err.name) || 'Error';
-            var message = name === 'NotAllowedError' ? 'The microphone is not allowed for this site. Allow it in the address bar of the training tab, then press Start Call again.'
-                : name === 'NotFoundError' ? 'No microphone was found. Connect a microphone or headset, then press Start Call again.'
-                    : name === 'NotReadableError' ? 'The microphone is being used by another app. Close it, then press Start Call again.'
-                        : 'The microphone could not start (' + name + '). Press Start Call again.';
+            var message = name === 'NotAllowedError' ? 'The microphone is not allowed for this site. Allow it in the address bar of the training tab, then press Connect call.'
+                : name === 'NotFoundError' ? 'No microphone was found. Connect a microphone or headset, then press Connect call.'
+                    : name === 'NotReadableError' ? 'The microphone is being used by another app. Close it, then press Connect call.'
+                        : 'The microphone could not start (' + name + '). Press Connect call.';
             throw new Error(message);
         });
     }
@@ -884,17 +910,24 @@
             c.micMeter = analyser(me, mic);
             var pc = new window.RTCPeerConnection();
             c.pc = pc;
-            // The customer's voice plays in the floating window, where the trainee pressed Start Call.
-            c.audio = me.pip.document.createElement('audio');
+            // The customer's voice plays from THIS tab: it was activated by the Start Training press, so the
+            // browser lets it play even though the call starts by itself (the floating window has had no press).
+            c.audio = document.createElement('audio');
             c.audio.autoplay = true;
+            c.audio.hidden = true;
             c.audio.volume = Number(me.ui.volume.value);
             me.audio = c.audio;
-            me.pip.document.body.appendChild(c.audio);
+            document.body.appendChild(c.audio);
             pc.ontrack = function (ev) {
                 c.audio.srcObject = ev.streams[0];
                 c.aiMeter = analyser(me, ev.streams[0]);
                 var p = c.audio.play();
-                if (p && p.catch) { p.catch(function () { say(me, 'info', 'Click in this panel to hear the customer.'); }); }
+                if (p && p.catch) {
+                    p.catch(function () {
+                        say(me, 'info', 'Click in this panel to hear the customer.');
+                        me.pip.document.addEventListener('click', function retry() { me.pip.document.removeEventListener('click', retry); if (c.audio) { c.audio.play().catch(function () { /* still blocked */ }); } say(me, 'info', ''); });
+                    });
+                }
             };
             mic.getAudioTracks().forEach(function (t) { pc.addTrack(t, mic); });
             var dc = pc.createDataChannel('oai-events');
@@ -908,9 +941,13 @@
                 rowState(me, 'IN_PROGRESS');
                 startHeartbeat(me, c);
                 activity(me);
-                // Connected: the customer is preparing their first words (Speaking… follows the real audio).
-                setState(me, 'Thinking…', 'thinking');
-                send(me, { type: 'response.create' });
+                // Connected. Like a real call, the employee speaks first ("Thank you for calling…"): the customer
+                // answers that. If nobody says anything for a few seconds, the customer says only "Hello?".
+                setState(me, 'Ready for conversation', 'listening');
+                c.helloTimer = window.setTimeout(function () {
+                    if (me.call !== c || c.heardEmployee || c.responding || c.aiSpeaking || c.ending) { return; }
+                    send(me, { type: 'response.create', response: { instructions: 'The employee picked up the phone but has not said anything yet. Say only a short, natural "Hello?" and nothing else — nothing about your order.', tool_choice: 'none' } });
+                }, HELLO_MS);
                 if (me.training === 'MATCHED_WAITING_CALL') { goodbye(me); }
             });
             dc.addEventListener('message', function (m) { try { onEvent(me, JSON.parse(m.data)); } catch (err) { /* not ours */ } });
@@ -978,6 +1015,7 @@
         if (!c) { return; }
         me.call = null;
         window.clearTimeout(c.endTimer);
+        window.clearTimeout(c.helloTimer);
         window.clearInterval(c.beat);
         if (me.pip && !me.pip.closed) { me.pip.clearInterval(c.timer); }
         try { if (c.dc) { c.dc.close(); } } catch (e) { /* closed */ }
@@ -1114,7 +1152,9 @@
      * Keep the listing row behind the panel truthful without a reload: the Training button's label and the
      * reader's stage chip follow the session (the same labels the server renders).
      */
-    var STAGE_LABELS = { READY: 'Ready to start', IN_PROGRESS: 'In progress', AWAITING: 'Awaiting order submission' };
+    // The listing's short labels (TrainingAttempt::listLabel): an open session's stage, then the outcome.
+    var STAGE_LABELS = { READY: 'Not Started', IN_PROGRESS: 'In Progress', AWAITING: 'Incomplete' };
+    var OUTCOME_LABELS = { COMPLETED: 'Completed', CANCELLED: 'Cancelled' };
     function rowState(me, stage) {
         var row = me.form && me.form.closest('tr');
         if (!row) { return; }
@@ -1122,14 +1162,15 @@
         var results = ((me.session && me.session.results) || 0) + (stage === 'COMPLETED' ? 1 : 0);
         if (label) { label.textContent = STAGE_LABELS[stage] ? 'Resume Training' : (results > 0 ? 'Start New Training' : 'Start Training'); }
         var chip = row.querySelector('[data-aot-stage]');
-        if (stage === 'COMPLETED' || !STAGE_LABELS[stage]) { if (chip) { chip.parentNode.removeChild(chip); } return; }
+        var text = STAGE_LABELS[stage] || OUTCOME_LABELS[stage];
+        if (!text) { if (chip) { chip.parentNode.removeChild(chip); } return; }
         if (!chip) {
             chip = document.createElement('span');
             chip.setAttribute('data-aot-stage', '');
             me.form.parentNode.insertBefore(chip, me.form.nextSibling);
         }
         chip.className = 'aot-stage aot-stage--' + stage.toLowerCase();
-        chip.textContent = STAGE_LABELS[stage];
+        chip.textContent = text;
     }
 
     function completedView(me) {
@@ -1148,90 +1189,46 @@
         var row = me.form.closest('tr');
         var cell = row ? row.querySelector('[data-aot-score]') : null;
         if (cell && typeof me.score === 'number') { cell.textContent = (Math.round(me.score * 10) / 10) + '%'; }
+        presentResult(me);
+    }
+
+    /*
+     * The result is saved and the call is over: open it in THIS tab (the floating window closes with the page).
+     * At once when this tab is the one in front; otherwise the moment the trainee comes back to it. A page cannot
+     * bring its own tab forward without a press, so the panel's View Result is the one action that does (see
+     * its click handler). Once only.
+     */
+    function presentResult(me) {
+        if (me.presented || !me.resultUrl) { return; }
+        me.presented = true;
+        var url = me.resultUrl;
+        var go = function () { window.location.assign(url); };
+        if (document.visibilityState === 'visible') {
+            window.setTimeout(go, 1200); // a moment to read "Training completed"
+            return;
+        }
+        document.addEventListener('visibilitychange', function shown() {
+            if (document.visibilityState !== 'visible') { return; }
+            document.removeEventListener('visibilitychange', shown);
+            go();
+        });
     }
 
     function closed(me) {
         if (me.call) { hangUp(me, '', 'panel_closed'); }
         stopPolling(me);
         if (panel === me) { panel = null; }
-        if (me.session && me.training !== 'COMPLETED' && me.training !== 'CANCELLED') {
-            noteActions(me.form, 'The AI Customer panel was closed. ', [
-                { label: 'Reopen the panel', reopen: true, run: function () { reopen(me); } },
-                { label: 'Continue on the training page', href: me.session.urls.page },
-            ]);
-        } else {
-            note(me.form, '');
-        }
+        // The row stays compact: its button already reads Resume Training, which brings the panel back for the
+        // SAME training (no new session, no new call); a window that will not open falls back to the training page.
+        note(me.form, '');
     }
 
-    /* ---- recovery: show or reopen the panel without a second session, Practice Order or call --------- */
+    /* ---- recovery: Resume Training on an open panel shows it again (no second session or call) --------- */
 
     function focusPanel() {
         if (panel && panel.pip && !panel.pip.closed) {
             try { panel.pip.focus(); } catch (e) { /* the browser may refuse */ }
         }
-    }
-
-    // A row note with buttons/links after the text, e.g. "The panel was closed. [Reopen] [Continue…]".
-    function noteActions(form, text, actions) {
-        note(form, text);
-        var row = form.closest('tr');
-        var n = row ? row.querySelector('[data-aot-train-note]') : null;
-        if (!n) { return; }
-        actions.forEach(function (a, i) {
-            if (i > 0) { n.appendChild(document.createTextNode(' · ')); }
-            var e;
-            if (a.href) {
-                e = document.createElement('a');
-                e.href = a.href;
-            } else {
-                e = document.createElement('button');
-                e.type = 'button';
-                e.className = 'aot-reason__action';
-                e.addEventListener('click', a.run);
-            }
-            if (a.reopen) { e.setAttribute('data-aot-reopen', ''); }
-            if (a.show) { e.setAttribute('data-aot-show', ''); }
-            e.textContent = a.label;
-            n.appendChild(e);
-        });
-    }
-
-    function openNote(me) {
-        noteActions(me.form, 'The AI Customer panel is open in a floating window. ', [
-            { label: 'Show the panel', show: true, run: focusPanel },
-        ]);
-    }
-
-    /*
-     * Reopen the panel for the SAME training: a press here is a new gesture, so the browser allows the
-     * window. Nothing is created again — the session, its Practice Order and the file names already seen
-     * are carried over, no tab is opened (the panel offers Open Practice Order) and no call starts until
-     * Start Call is pressed (closing the panel ended the earlier call).
-     */
-    function reopen(old) {
-        if (panel) { focusPanel(); return; }
-        if (!supported()) { fallbackReason(genuinelySecure() ? 'unsupported' : 'insecure'); window.location.assign(old.session.urls.page); return; }
-        var asked = window.documentPictureInPicture.requestWindow({ width: 320, height: 360 });
-        var me = { form: old.form, tab: null, pip: null, seen: old.seen || {}, phase: 'preparing', training: 'IN_PROGRESS', finishing: false,
-            session: old.session, token: old.token, practiceUrl: old.practiceUrl };
-        panel = me;
-        note(old.form, '');
-        var gone = function () {
-            if (panel === me) { panel = null; }
-            fallbackReason('window');
-            window.location.assign(old.session.urls.page);
-        };
-        Promise.race([asked, new Promise(function (resolve, reject) { window.setTimeout(function () { reject(new Error('timeout')); }, 4000); })]).then(function (pip) {
-            if (panel !== me || !(pip.innerWidth > 0 && pip.innerHeight > 0)) { try { pip.close(); } catch (e) { /* closed */ } gone(); return; }
-            me.pip = pip;
-            furnish(me);
-            render(me);
-            openNote(me);
-            startPolling(me);
-            poll(me);
-        }, gone);
-        asked.then(function (pip) { if (panel !== me) { try { pip.close(); } catch (e) { /* closed */ } } }, function () { /* refused */ });
     }
 
     // Leaving the listing ends the call cleanly: no microphone or paid connection is left open.

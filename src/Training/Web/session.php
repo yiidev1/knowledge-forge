@@ -45,7 +45,7 @@ $this->setParameter('breadcrumbs', [
         <section class="card aot-steps">
             <h2 class="aot-steps__title">Your training</h2>
             <ol class="aot-steps__list">
-                <li><strong>Talk to the customer.</strong> Press <em>Start Call</em>. The customer calls in — ask what they would like, check sizes and extras, and read the order back.</li>
+                <li><strong>Talk to the customer.</strong> Press <em>Start Call</em> and greet the customer as you would answer the phone. Then ask what you need to know — pickup or delivery, the items, sizes and extras, name, address and payment — and read the order back.</li>
                 <li><strong>Enter the order.</strong> Press <em>Open Practice Order</em>, sign in with your Order58 login, enter the order you heard and submit it. The call keeps running.</li>
                 <li><strong>Finish and see your result.</strong> Come back here and press <em>Finish Training</em>.</li>
             </ol>

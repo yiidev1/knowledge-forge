@@ -206,6 +206,7 @@
         switch (e.type) {
             case 'input_audio_buffer.speech_started':
                 call.userSpeaking = true;
+                call.heardEmployee = true;
                 activity();
                 setState('Listening…', 'listening');
                 if (call.ending) {
@@ -408,9 +409,13 @@
                 }, Math.max(3, Number(limits.heartbeatSeconds) || 20) * 1000);
                 root.setAttribute('data-called', '1');
                 buttons('live');
-                setState('Speaking…', 'speaking');
+                // Like a real call, the employee speaks first; after a few silent seconds the customer says only "Hello?".
+                setState('Ready for conversation', 'listening');
                 activity();
-                send({ type: 'response.create' }); // the customer opens the call
+                me.helloTimer = window.setTimeout(function () {
+                    if (call !== me || me.heardEmployee || me.responding || me.aiSpeaking || me.ending) { return; }
+                    send({ type: 'response.create', response: { instructions: 'The employee picked up the phone but has not said anything yet. Say only a short, natural "Hello?" and nothing else — nothing about your order.', tool_choice: 'none' } });
+                }, 6000);
                 window.requestAnimationFrame(draw);
             });
             dc.addEventListener('message', function (m) { try { onEvent(JSON.parse(m.data)); } catch (err) { /* not ours */ } });
@@ -448,6 +453,7 @@
         window.clearInterval(me.timer);
         window.clearInterval(me.beat);
         window.clearTimeout(me.endTimer);
+        window.clearTimeout(me.helloTimer);
         try { if (me.dc) { me.dc.close(); } } catch (e) { /* closed */ }
         try { if (me.pc) { me.pc.close(); } } catch (e) { /* closed */ }
         if (me.mic) { me.mic.getTracks().forEach(function (t) { t.stop(); }); }

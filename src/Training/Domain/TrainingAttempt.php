@@ -134,6 +134,22 @@ final readonly class TrainingAttempt
         return self::stageLabel($this->stage($now, $staleSeconds));
     }
 
+    /**
+     * The listing's short label for a stage — display only (the stored status and {@see stageLabel()} are unchanged):
+     * a session whose call never connected is "Not Started", a live call "In Progress", a training whose call ended
+     * (or was interrupted) without a submitted order "Incomplete".
+     */
+    public static function listLabel(string $stage): string
+    {
+        return match ($stage) {
+            'READY' => 'Not Started',
+            'IN_PROGRESS' => 'In Progress',
+            'AWAITING' => 'Incomplete',
+            'COMPLETED' => 'Completed',
+            default => 'Cancelled',
+        };
+    }
+
     public static function stageLabel(string $stage): string
     {
         return match ($stage) {

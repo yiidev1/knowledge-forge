@@ -25,21 +25,42 @@
 .aot-filters__actions { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; grid-column: span 2; }
 
 .aot-list__summary { margin: 0 0 .75rem; color: var(--text-muted); font-size: .9rem; }
-.aot-table { width: 100%; table-layout: fixed; min-width: 980px; }
+/* The list measures its own width (the sidebar may or may not be beside it): see the narrow layout below. */
+.aot-list { container-type: inline-size; container-name: aot-list; }
+.aot-table { width: 100%; table-layout: fixed; }
 .aot-table th, .aot-table td { vertical-align: middle; }
-/* Seven columns on the staff mount; the agent mount adds Score before Results. Each set adds up to 100%. */
-.aot-col-order { width: 14%; }
-.aot-col-store { width: 22%; }
-.aot-col-type { width: 10%; }
-.aot-col-status { width: 17%; }
-.aot-col-action { width: 11%; }
-.aot-col-results { width: 15%; }
-.aot-table--scored .aot-col-order { width: 13%; }
-.aot-table--scored .aot-col-store { width: 19%; }
-.aot-table--scored .aot-col-type { width: 9%; }
-.aot-table--scored .aot-col-status { width: 14%; }
+/* Five columns on the staff mount; the agent mount adds Score and Call Time before Results. Each set is 100%. */
+.aot-col-order { width: 16%; }
+.aot-col-store { width: 30%; }
+.aot-col-type { width: 12%; }
+.aot-col-train { width: 22%; }
+.aot-col-results { width: 20%; }
+.aot-table--scored .aot-col-order { width: 14%; }
+.aot-table--scored .aot-col-store { width: 23%; }
+.aot-table--scored .aot-col-type { width: 10%; }
+.aot-table--scored .aot-col-train { width: 19%; }
 .aot-table--scored .aot-col-score { width: 9%; }
-.aot-table--scored .aot-col-results { width: 14%; }
+.aot-table--scored .aot-col-time { width: 10%; }
+.aot-table--scored .aot-col-results { width: 15%; }
+.aot-train-cell .aot-stage { margin-left: 0; }
+/*
+ * Narrow lists (a small window, a phone, a high browser zoom): each order becomes a compact card — label above
+ * value, two per line — instead of a table squeezed past legibility or scrolled sideways.
+ */
+@container aot-list (max-width: 52rem) {
+    .aot-table, .aot-table tbody, .aot-table tr, .aot-table td { display: block; width: auto; }
+    .aot-table colgroup, .aot-table thead { display: none; }
+    .aot-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem 1rem; padding: .8rem .9rem; margin: 0 0 .7rem; border: 1px solid var(--border); border-radius: 10px; }
+    .aot-table td { padding: 0; border: 0; min-width: 0; }
+    .aot-table td[data-label]::before { content: attr(data-label); display: block; margin-bottom: .15rem; font-size: .68rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted); }
+    .aot-table td.aot-empty { grid-column: 1 / -1; }
+    .aot-table .aot-train-cell { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; }
+    .aot-table .aot-train-cell::before { flex-basis: 100%; }
+    .aot-table .aot-train-cell .aot-stage { margin-top: 0; }
+}
+@container aot-list (max-width: 24rem) {
+    .aot-table tbody tr { grid-template-columns: 1fr; }
+}
 .aot-table form { margin: 0; }
 .aot-strong { font-weight: 600; }
 .aot-nowrap { white-space: nowrap; }
@@ -291,18 +312,19 @@ body.aot-pip {
 .aot-pip__panel.is-compact .aot-pip__state { margin: 0; font-size: .9rem; }
 .aot-pip__panel.is-compact .aot-pip__controls { justify-content: flex-start; padding-top: .35rem; }
 
-/* Row note actions next to Start Training: "Show the panel", "Reopen the panel" (link-styled buttons). */
-.aot-reason__action { background: none; border: 0; padding: 0; font: inherit; color: var(--primary, #6366f1); text-decoration: underline; cursor: pointer; }
-.aot-reason__action:hover, .aot-reason__action:focus-visible { color: var(--primary-hover, #4f46e5); }
 
 /* The reader's own training state under the Training button, and the results-history link. */
-.aot-stage { display: inline-block; margin-top: .3rem; padding: .05rem .5rem; border-radius: 999px; font-size: .72rem; font-weight: 600; border: 1px solid var(--border-strong); color: var(--text-muted); }
-.aot-stage--ready { color: var(--text-muted); }
-.aot-stage--in_progress { color: #2563eb; border-color: #93c5fd; }
-.aot-stage--awaiting { color: #b45309; border-color: #fcd34d; }
+.aot-stage { display: inline-flex; align-items: center; gap: .3rem; margin-top: .3rem; font-size: .75rem; font-weight: 600; color: var(--text-muted); }
+.aot-stage::before { content: ""; width: .45rem; height: .45rem; border-radius: 50%; background: currentColor; opacity: .85; }
+.aot-stage--in_progress { color: #2563eb; }
+.aot-stage--awaiting { color: #b45309; }
+.aot-stage--completed { color: #15803d; }
+.aot-stage--blocked { color: #b91c1c; cursor: help; }
 @media (prefers-color-scheme: dark) {
-    .aot-stage--in_progress { color: #93c5fd; border-color: #1e3a8a; }
-    .aot-stage--awaiting { color: #fcd34d; border-color: #78350f; }
+    .aot-stage--in_progress { color: #93c5fd; }
+    .aot-stage--awaiting { color: #fcd34d; }
+    .aot-stage--completed { color: #86efac; }
+    .aot-stage--blocked { color: #fca5a5; }
 }
 .aot-history-link { font-size: .8rem; color: var(--text-muted); }
 .aot-stage, .aot-table [data-aot-train-label] { white-space: nowrap; }
@@ -311,3 +333,7 @@ body.aot-pip {
 .ot-policy { margin: .35rem 0 0; font-size: .72rem; }
 .ot-critical { margin-top: .5rem; padding: .45rem .6rem; border: 1px solid var(--warning-border, #fcd34d); border-radius: 8px; background: var(--warning-bg, #fffbeb); color: var(--warning-text, #92400e); font-size: .78rem; text-align: left; }
 .ot-critical ul { margin: .25rem 0 .2rem 1rem; padding: 0; }
+
+/* Last Order Result before any training is completed. */
+.aot-last-empty { padding: 1.5rem 1.25rem; }
+.aot-last-empty__text { margin: 0 0 .35rem; font-size: 1.05rem; font-weight: 600; }
