@@ -788,3 +788,8 @@
         width: 100%;
     }
 }
+
+/* Unified scoring: the policy label and the serious mistakes under the overall score. */
+.ot-policy { margin: .35rem 0 0; font-size: .72rem; }
+.ot-critical { margin-top: .5rem; padding: .45rem .6rem; border: 1px solid var(--warning-border, #fcd34d); border-radius: 8px; background: var(--warning-bg, #fffbeb); color: var(--warning-text, #92400e); font-size: .78rem; text-align: left; }
+.ot-critical ul { margin: .25rem 0 .2rem 1rem; padding: 0; }

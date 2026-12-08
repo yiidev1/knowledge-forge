@@ -28,6 +28,15 @@
     var POLL_MS = 10000;
     var POLL_LIMIT_MS = 15 * 60 * 1000;
     var panel = null;
+    /*
+     * The Practice Order tab opened for each order, while this listing page lives: Resume Training and the
+     * panel's Open Practice Order bring THAT tab back instead of opening a second one (and never reload it,
+     * which would wipe the order being entered). Only the window reference survives — the browser keeps
+     * `closed` and `focus()` usable across origins — so after a reload of the listing it is gone: a later
+     * resume opens a fresh tab. Finding a tab by name instead would need the Order58 page to keep a link
+     * back to this page (`opener`), which this module deliberately cuts.
+     */
+    var practiceTabs = {};
 
     /*
      * The floating panel needs a GENUINELY secure page: https, or this computer's own loopback address
@@ -65,8 +74,8 @@
         return f ? f.value : '';
     }
 
-    function request(url, method, fields, token) {
-        var init = { method: method, credentials: 'same-origin', headers: { Accept: 'application/json', 'X-Requested-With': 'fetch' } };
+    function request(url, method, fields, token, keepalive) {
+        var init = { method: method, credentials: 'same-origin', keepalive: !!keepalive, headers: { Accept: 'application/json', 'X-Requested-With': 'fetch' } };
         if (method === 'POST') {
             var body = new FormData();
             Object.keys(fields || {}).forEach(function (k) { body.append(k, fields[k]); });
@@ -151,12 +160,14 @@
         var asked = window.documentPictureInPicture.requestWindow({ width: 320, height: 360 });
         var pipPromise = Promise.race([asked, new Promise(function (resolve, reject) { window.setTimeout(function () { reject(new Error('timeout')); }, 4000); })]);
         asked.then(function (pip) { if (panel === null || panel.pipFailed) { try { pip.close(); } catch (e) { /* closed */ } } }, function () { /* refused */ });
-        var tab = window.open('about:blank', '_blank');
-        if (tab) { try { tab.opener = null; } catch (e) { /* read-only */ } }
+        var known = practiceTabs[form.action];
+        var reused = !!(known && !known.closed);
+        var tab = reused ? known : window.open('about:blank', '_blank');
+        if (tab && !reused) { try { tab.opener = null; } catch (e) { /* read-only */ } practiceTabs[form.action] = tab; }
         if (button) { button.disabled = true; }
         note(form, '');
 
-        panel = { form: form, tab: tab, pip: null, seen: {}, phase: 'preparing', training: 'IN_PROGRESS', finishing: false };
+        panel = { form: form, tab: tab, reusedTab: reused, pip: null, seen: {}, phase: 'preparing', training: 'IN_PROGRESS', finishing: false };
         var me = panel;
 
         pipPromise.then(function (pip) {
@@ -180,6 +191,9 @@
                 return;
             }
             me.session = r.data;
+            // A resumed session that already had calls offers "Call Again" — never claims a call is live.
+            me.called = (r.data.calls || 0) > 0;
+            rowState(me, r.data.stage || 'READY');
             me.token = r.data.csrf || csrf(form);
             var fallback = function () {
                 // No panel after all: the existing session page, in this tab, exactly as before.
@@ -218,7 +232,10 @@
                 return;
             }
             me.practiceUrl = url;
-            if (me.tab && !me.tab.closed) {
+            if (me.tab && !me.tab.closed && me.reusedTab) {
+                // The trainee's Practice Order tab is still open: bring it forward, never reload it.
+                try { me.tab.focus(); } catch (e) { /* the browser may refuse */ }
+            } else if (me.tab && !me.tab.closed) {
                 me.tab.location.replace(url);
             } else {
                 // The browser blocked the tab: ONE clear action in the panel (a press there is a new gesture).
@@ -450,13 +467,21 @@
         });
         var openTab = function () {
             closeMenu();
+            var open = practiceTabs[me.form.action];
+            if (open && !open.closed) {
+                // Already open: show that tab (a press here is a gesture), never a second copy.
+                try { open.focus(); } catch (e) { /* the browser may refuse */ }
+                show(me, 'blocked', false);
+                return;
+            }
             if (me.practiceUrl) {
                 var t = me.pip.open(me.practiceUrl, '_blank');
-                if (t) { try { t.opener = null; } catch (e) { /* read-only */ } show(me, 'blocked', false); }
+                if (t) { try { t.opener = null; } catch (e) { /* read-only */ } practiceTabs[me.form.action] = t; show(me, 'blocked', false); }
                 return;
             }
             me.ui.practice.disabled = true;
             me.tab = me.pip.open('about:blank', '_blank');
+            if (me.tab) { try { me.tab.opener = null; } catch (e) { /* read-only */ } practiceTabs[me.form.action] = me.tab; }
             openPractice(me).then(function () { me.ui.practice.disabled = false; });
         };
         me.ui.practice.addEventListener('click', openTab);
@@ -486,6 +511,7 @@
             request(s.urls.cancel, 'POST', {}, me.token).then(function () {
                 me.training = 'CANCELLED';
                 trainingStatus(me, 'Cancelled');
+                rowState(me, 'CANCELLED');
                 setDisabled(me, true);
                 setState(me, 'Training cancelled', 'ended');
                 say(me, 'info', 'You can close this panel.');
@@ -788,11 +814,18 @@
     function tool(me, item) {
         var args = {};
         try { args = JSON.parse(item.arguments || '{}'); } catch (err) { args = {}; }
+        // The customer has said goodbye: the "order placed" prompt must not ask for a second one.
+        if (item.name === 'end_call' && me.call) { me.call.saidGoodbye = true; }
         request(me.session.urls.tool, 'POST', { name: item.name, reason: args.reason || '' }, me.token).then(function (r) {
             if (!me.call) { return; }
             var output = (r.data && r.data.output) || { ok: false };
             send(me, { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify(output) } });
-            if (item.name === 'end_call' && r.data.allow) {
+            // Hang up when the server allows it — and also when the order was already placed during the call (the
+            // attempt is then completed and no longer answers tool calls) or the request failed: prompting the
+            // customer again after a goodbye only made them say goodbye again. Only an explicit refusal (an
+            // earlier scenario with food still to order) keeps the call going.
+            var placed = me.training === 'COMPLETED' || me.call.orderSubmitted;
+            if (item.name === 'end_call' && (r.data.allow || placed || !r.ok)) {
                 // The customer said goodbye: hang up once it has been heard (never cut it off).
                 me.call.ending = true;
                 me.call.endReason = me.call.orderSubmitted ? 'order_submitted' : (args.reason === 'employee_asked' ? 'employee_asked' : 'order_complete');
@@ -872,6 +905,8 @@
                 me.called = true;
                 buttons(me, 'live');
                 callStatus(me, 'In progress');
+                rowState(me, 'IN_PROGRESS');
+                startHeartbeat(me, c);
                 activity(me);
                 // Connected: the customer is preparing their first words (Speaking… follows the real audio).
                 setState(me, 'Thinking…', 'thinking');
@@ -884,13 +919,17 @@
             });
             return pc.createOffer().then(function (offer) {
                 return pc.setLocalDescription(offer).then(function () {
-                    return window.fetch(me.session.urls.connect, {
-                        method: 'POST', body: offer.sdp, credentials: 'same-origin',
-                        headers: { 'Content-Type': 'application/sdp', 'X-CSRF-Token': me.token, 'X-Requested-With': 'fetch' }
-                    });
+                    var headers = { 'Content-Type': 'application/sdp', 'X-CSRF-Token': me.token, 'X-Requested-With': 'fetch' };
+                    // This panel's previous call, which this one replaces (its call-done may still be on the way).
+                    if (me.lastCall) { headers['X-Replaces-Call'] = String(me.lastCall); }
+                    return window.fetch(me.session.urls.connect, { method: 'POST', body: offer.sdp, credentials: 'same-origin', headers: headers });
                 });
             }).then(function (r) {
                 if (!r.ok) { return r.json().catch(function () { return {}; }).then(function (d) { throw new Error(d.error || 'The call could not start.'); }); }
+                // The server's number for this call: heartbeats and call-done name it, so a late event from an
+                // older call can never end this one.
+                c.callNo = Number(r.headers.get('X-Call')) || null;
+                me.lastCall = c.callNo;
                 return r.text();
             }).then(function (sdp) {
                 if (me.call === c) { return pc.setRemoteDescription({ type: 'answer', sdp: sdp }); }
@@ -899,6 +938,28 @@
         }).catch(function (err) {
             hangUp(me, (err && err.message) || 'The call could not start.', 'failed');
         });
+    }
+
+    /*
+     * While a call is live the browser says so every few seconds (with the conversation so far). A call
+     * that stops saying so — a crash, a closed browser, a lost connection — is closed by the server after
+     * the stale limit, its words kept and the attempt left open: the trainee simply presses Call Again.
+     * The timer belongs to THIS window (not the floating one), so closing the panel does not silence it
+     * before the call is hung up; it is cleared with the call.
+     */
+    function startHeartbeat(me, c) {
+        var every = Math.max(3, Number((me.session.limits || {}).heartbeatSeconds) || 20) * 1000;
+        var beat = function () {
+            if (me.call !== c || !c.callNo) { return; }
+            request(me.session.urls.heartbeat, 'POST', {
+                call: c.callNo,
+                transcript: JSON.stringify(c.transcript.filter(function (l) { return l.text !== ''; }))
+            }, me.token).then(function (r) {
+                // Another window took over this training's call: this one stops (its words are kept).
+                if (r.status === 409 && me.call === c) { hangUp(me, 'This call continued in another window.', 'superseded'); }
+            }, function () { /* offline for a moment: the next beat tries again */ });
+        };
+        c.beat = window.setInterval(beat, every);
     }
 
     function toggleMute(me) {
@@ -917,6 +978,7 @@
         if (!c) { return; }
         me.call = null;
         window.clearTimeout(c.endTimer);
+        window.clearInterval(c.beat);
         if (me.pip && !me.pip.closed) { me.pip.clearInterval(c.timer); }
         try { if (c.dc) { c.dc.close(); } } catch (e) { /* closed */ }
         try { if (c.pc) { c.pc.close(); } } catch (e) { /* closed */ }
@@ -928,11 +990,13 @@
             if (sl.entry.text === '' && sl.li.parentNode) { sl.li.parentNode.removeChild(sl.li); }
         });
         if (c.connectedAt) {
+            // keepalive: the call's record is saved even when the page is being closed.
             request(me.session.urls.callDone, 'POST', {
+                call: c.callNo || '',
                 seconds: Math.round((Date.now() - c.connectedAt) / 1000),
                 reason: reason,
                 transcript: JSON.stringify(c.transcript.filter(function (l) { return l.text !== ''; }))
-            }, me.token);
+            }, me.token, true);
         }
         if (!me.ui) { me.phase = 'ended'; return; }
         buttons(me, reason === 'failed' ? 'idle' : 'ended');
@@ -943,6 +1007,7 @@
             completedView(me);
         } else if (me.training !== 'CANCELLED' && reason !== 'failed') {
             trainingStatus(me, 'Awaiting Order Submission');
+            rowState(me, 'AWAITING');
             // The call is over: the order may already be waiting.
             if (me.polling) { poll(me); }
         }
@@ -1028,6 +1093,8 @@
         c.endDeadline = Date.now() + 12000;
         var ask = function () {
             if (me.call !== c) { return; }
+            // The customer already said goodbye (and asked to end the call): just let the line close.
+            if (c.saidGoodbye) { maybeEnd(me); return; }
             if (c.aiSpeaking || c.responding || c.userSpeaking) {
                 // Let the current sentence (theirs or the customer's) finish first.
                 window.setTimeout(ask, 300);
@@ -1043,8 +1110,31 @@
         window.setTimeout(function () { if (me.call === c) { maybeEnd(me); } }, 12000);
     }
 
+    /*
+     * Keep the listing row behind the panel truthful without a reload: the Training button's label and the
+     * reader's stage chip follow the session (the same labels the server renders).
+     */
+    var STAGE_LABELS = { READY: 'Ready to start', IN_PROGRESS: 'In progress', AWAITING: 'Awaiting order submission' };
+    function rowState(me, stage) {
+        var row = me.form && me.form.closest('tr');
+        if (!row) { return; }
+        var label = row.querySelector('[data-aot-train-label]');
+        var results = ((me.session && me.session.results) || 0) + (stage === 'COMPLETED' ? 1 : 0);
+        if (label) { label.textContent = STAGE_LABELS[stage] ? 'Resume Training' : (results > 0 ? 'Start New Training' : 'Start Training'); }
+        var chip = row.querySelector('[data-aot-stage]');
+        if (stage === 'COMPLETED' || !STAGE_LABELS[stage]) { if (chip) { chip.parentNode.removeChild(chip); } return; }
+        if (!chip) {
+            chip = document.createElement('span');
+            chip.setAttribute('data-aot-stage', '');
+            me.form.parentNode.insertBefore(chip, me.form.nextSibling);
+        }
+        chip.className = 'aot-stage aot-stage--' + stage.toLowerCase();
+        chip.textContent = STAGE_LABELS[stage];
+    }
+
     function completedView(me) {
         me.training = 'COMPLETED';
+        rowState(me, 'COMPLETED');
         trainingStatus(me, 'Training Completed');
         orderStatus(me, 'Submitted and matched');
         callStatus(me, 'Ended');

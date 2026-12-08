@@ -16,6 +16,8 @@ use App\OrderTesting\Domain\Comparison\SectionScore;
 use function array_sum;
 use function count;
 use function in_array;
+use function max;
+use function min;
 use function trim;
 
 /**
@@ -111,6 +113,41 @@ final readonly class ComparisonScorer
     ];
 
     /**
+     * Version 2, the unified policy (see {@see ScoringPolicy}): the four sections, exactly 100.
+     */
+    public const V2_SECTIONS = [
+        self::CUSTOMER => 15.0,
+        self::ORDER => 20.0,
+        self::ADDRESS => 15.0,
+        self::ITEMS => 50.0,
+    ];
+
+    /** Version 2: the fields inside each header section, each section's own 100 (fields the original holds share it). */
+    public const V2_FIELDS = [
+        self::CUSTOMER => ['Customer name' => 100.0],
+        self::ORDER => ['Order type' => 45.0, 'Payment method' => 45.0, 'Order note' => 10.0],
+        self::ADDRESS => ['Street address' => 50.0, 'Unit' => 10.0, 'City' => 15.0, 'State' => 10.0, 'ZIP code' => 15.0],
+    ];
+
+    /**
+     * Version 2: header fields where a value the original does NOT have is a mistake, not a gap in the source —
+     * an apartment / unit sends the driver to a door the customer never gave, an order note tells the kitchen or
+     * the driver something the customer never asked for. Such a value is counted as wrong (its weight joins the
+     * section). Every other value only the submitted order has (a customer name the original lacks, a city the
+     * source left out) is shown and not charged; a section that does not apply (the address of a pickup) never is.
+     */
+    public const V2_EXTRA_COUNTS = ['Unit', 'Order note'];
+
+    /** Version 2: inside a matched item line, 100. Product is the base credit for having the right product. */
+    public const V2_FACETS = [
+        'Product' => 20.0,
+        'Quantity' => 40.0,
+        'Combinations' => 15.0,
+        'Additions' => 15.0,
+        'Item instructions' => 10.0,
+    ];
+
+    /**
      * What a matched line's agreement is made of.
      *
      * `Options` is deliberately absent: it is the union of Additions and Combinations, so scoring all
@@ -154,8 +191,12 @@ final readonly class ComparisonScorer
         return $shares;
     }
 
-    public function score(OrderComparison $comparison): ComparisonScore
+    public function score(OrderComparison $comparison, ?ScoringPolicy $policy = null): ComparisonScore
     {
+        if ($policy?->isUnified() ?? false) {
+            return $this->unifiedScore($comparison);
+        }
+
         $sections = [];
 
         foreach ($comparison->sections as $section) {
@@ -522,6 +563,335 @@ final readonly class ComparisonScorer
         }
 
         return null;
+    }
+
+    /* ---- Version 2: the unified policy (Manage Orders, Practice Orders and AI Order Training) ---------- */
+
+    /**
+     * Score = Σ(section % × section weight) ÷ Σ(weights of the sections that apply), kept within 0–100.
+     *
+     * Applicability is decided from the ORIGINAL order only — a wrong order type typed by the trainee can
+     * never switch the delivery address on or off. Within a section, a field counts when the original
+     * holds it: missing from the submitted order = a miss; only in the submitted order = shown, not charged
+     * (the source often lacks it); blank on both = not shown. Items: every line on either side is one unit;
+     * a missing line and an extra line each earn 0 and an extra line adds to the denominator, so adding
+     * anything never raises the score. An original without products is not scorable — never a 100%.
+     */
+    private function unifiedScore(OrderComparison $comparison): ComparisonScore
+    {
+        $original = $comparison->original;
+        $reason = $this->unavailableReason($comparison);
+
+        if ($reason === null && !$this->originalHasProducts($comparison)) {
+            $reason = 'The original order has no products to compare against, so it cannot be scored.';
+        }
+
+        $isDelivery = $original !== null && EquivalenceRules::orderType($original->orderType) === 'delivery';
+        $sections = [];
+        $byTitle = [];
+
+        foreach ($comparison->sections as $section) {
+            if ($section->title === self::TOTALS) {
+                $sections[] = $this->fieldSection(self::TOTALS, $section->fields);
+
+                continue;
+            }
+
+            $applies = $section->title !== self::ADDRESS || $isDelivery;
+            $byTitle[$section->title] = $this->unifiedFieldSection($section->title, $section->fields, $applies);
+        }
+
+        $byTitle[self::ITEMS] = $this->unifiedItemSection($comparison);
+
+        // Shares among the sections that apply (a pickup order: 17.65 / 23.53 / 58.82), printed as "Worth …".
+        $applicable = 0.0;
+
+        foreach (self::V2_SECTIONS as $title => $weight) {
+            if (isset($byTitle[$title]) && $byTitle[$title]->percent !== null) {
+                $applicable += $weight;
+            }
+        }
+
+        $ordered = [];
+        $weighted = 0.0;
+
+        foreach ([self::CUSTOMER, self::ORDER, self::ADDRESS, self::ITEMS] as $title) {
+            $section = $byTitle[$title] ?? null;
+
+            if ($section === null) {
+                continue;
+            }
+
+            $share = $section->percent !== null && $applicable > 0 ? self::V2_SECTIONS[$title] / $applicable * 100 : 0.0;
+            $ordered[] = new SectionScore(
+                title: $section->title,
+                percent: $section->percent,
+                matched: $section->matched,
+                different: $section->different,
+                missing: $section->missing,
+                extra: $section->extra,
+                notApplicable: $section->notApplicable,
+                scoredUnits: $section->scoredUnits,
+                visibleUnits: $section->visibleUnits,
+                hiddenAbsences: $section->hiddenAbsences,
+                extraIsScored: $section->extraIsScored,
+                unit: $section->unit,
+                informationalOnly: $section->informationalOnly,
+                weight: $share,
+            );
+
+            if ($section->percent !== null) {
+                $weighted += $section->percent * $share / 100;
+            }
+        }
+
+        $overall = $reason !== null || $applicable <= 0.0 ? null : max(0.0, min(100.0, $weighted));
+
+        return new ComparisonScore(
+            $overall,
+            $reason,
+            [...$ordered, ...$sections],
+            self::V2_SECTIONS,
+            ScoringPolicy::V2,
+            $reason === null ? $this->criticalErrors($comparison, $isDelivery) : [],
+        );
+    }
+
+    /**
+     * One header section under version 2: field weights from {@see V2_FIELDS}; a field
+     * counts only when the original holds it (and is not reference-only).
+     *
+     * @param list<FieldComparison> $fields
+     */
+    private function unifiedFieldSection(string $title, array $fields, bool $applies): SectionScore
+    {
+        $weights = self::V2_FIELDS[$title] ?? [];
+        $matched = $different = $missing = $extra = $notApplicable = $visible = $hidden = 0;
+        $earned = $possible = 0.0;
+        $scored = 0;
+
+        foreach ($fields as $field) {
+            if (self::bothBlank($field)) {
+                $hidden++;
+
+                continue;
+            }
+
+            $visible++;
+            $weight = $weights[$field->label] ?? null;
+
+            if (!$applies || $weight === null || $field->status === ComparisonStatus::Uncomparable) {
+                $notApplicable++;
+
+                continue;
+            }
+
+            switch ($field->status) {
+                case ComparisonStatus::Match:
+                    $matched++;
+                    $scored++;
+                    $earned += $weight;
+                    $possible += $weight;
+
+                    break;
+                case ComparisonStatus::Different:
+                    $different++;
+                    $scored++;
+                    $possible += $weight;
+
+                    break;
+                case ComparisonStatus::MissingInDemo:
+                    $missing++;
+                    $scored++;
+                    $possible += $weight;
+
+                    break;
+                case ComparisonStatus::ExtraInDemo:
+                    $extra++;
+
+                    // Only in the submitted order: usually the source lacks it — shown, not charged. On a field
+                    // where it changes the delivery or the order (V2_EXTRA_COUNTS), it is a mistake: counted.
+                    if (self::unifiedExtraCounts($field)) {
+                        $scored++;
+                        $possible += $weight;
+                    }
+
+                    break;
+                case ComparisonStatus::Uncomparable:
+                    break;
+            }
+        }
+
+        return new SectionScore(
+            title: $title,
+            percent: $possible > 0 ? $earned / $possible * 100 : null,
+            matched: $matched,
+            different: $different,
+            missing: $missing,
+            extra: $extra,
+            notApplicable: $notApplicable,
+            scoredUnits: $scored,
+            visibleUnits: $visible,
+            hiddenAbsences: $hidden,
+            extraIsScored: false,
+            unit: 'field',
+        );
+    }
+
+    /**
+     * Whether a field's value that only the submitted order has counts as wrong under version 2: a field named
+     * in {@see V2_EXTRA_COUNTS}, holding something real (a unit the address rules can read, a note that is more
+     * than "please" / "thank you"). Pages use it to word the row.
+     */
+    public static function unifiedExtraCounts(FieldComparison $field): bool
+    {
+        if ($field->status !== ComparisonStatus::ExtraInDemo || !in_array($field->label, self::V2_EXTRA_COUNTS, true)) {
+            return false;
+        }
+
+        return match ($field->label) {
+            'Unit' => EquivalenceRules::unit($field->demo) !== '',
+            default => EquivalenceRules::freeText($field->demo) !== '',
+        };
+    }
+
+    /** Order items under version 2: the same units as before, with {@see V2_FACETS}. */
+    private function unifiedItemSection(OrderComparison $comparison): SectionScore
+    {
+        $matched = $different = $missing = $extra = $notApplicable = 0;
+        $units = [];
+
+        foreach ($comparison->items as $item) {
+            switch (self::itemVerdict($item)) {
+                case ComparisonStatus::Match:
+                    $matched++;
+                    $units[] = $this->unifiedFacetScore($item);
+
+                    break;
+                case ComparisonStatus::Different:
+                    $different++;
+                    $units[] = $this->unifiedFacetScore($item);
+
+                    break;
+                case ComparisonStatus::MissingInDemo:
+                    $missing++;
+                    $units[] = 0.0;
+
+                    break;
+                case ComparisonStatus::ExtraInDemo:
+                    $extra++;
+                    $units[] = 0.0;
+
+                    break;
+                case ComparisonStatus::Uncomparable:
+                    $notApplicable++;
+
+                    break;
+            }
+        }
+
+        return new SectionScore(
+            title: self::ITEMS,
+            percent: $comparison->itemsWereCompared() && $units !== [] && $this->originalHasProducts($comparison) ? array_sum($units) / count($units) * 100 : null,
+            matched: $matched,
+            different: $different,
+            missing: $missing,
+            extra: $extra,
+            notApplicable: $notApplicable,
+            scoredUnits: count($units),
+            visibleUnits: count($comparison->items),
+            hiddenAbsences: 0,
+            extraIsScored: true,
+            unit: 'item',
+        );
+    }
+
+    /** One matched line's share, 0..1: earned facet weight ÷ the weight of the facets in play. */
+    private function unifiedFacetScore(ItemComparison $item): float
+    {
+        $weight = $earned = 0.0;
+
+        foreach ($item->fields as $field) {
+            $facet = self::V2_FACETS[$field->label] ?? null;
+
+            // Blank on both sides: not in play. Blank only in the original and filled in the submitted
+            // order (an extra size, add-on or instruction): in play, and charged.
+            if ($facet === null || $field->status === ComparisonStatus::Uncomparable || self::bothBlank($field)) {
+                continue;
+            }
+
+            $weight += $facet;
+
+            if ($field->status === ComparisonStatus::Match) {
+                $earned += $facet;
+            }
+        }
+
+        return $weight > 0 ? $earned / $weight : 0.0;
+    }
+
+    private function originalHasProducts(OrderComparison $comparison): bool
+    {
+        foreach ($comparison->items as $item) {
+            if ($item->original !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The serious mistakes, in words. They never change the percentage (no pass/fail rule is applied).
+     *
+     * @return list<string>
+     */
+    private function criticalErrors(OrderComparison $comparison, bool $isDelivery): array
+    {
+        $errors = [];
+        $field = static function (OrderComparison $c, string $section, string $label): ?FieldComparison {
+            foreach ($c->sections as $s) {
+                if ($s->title === $section) {
+                    foreach ($s->fields as $f) {
+                        if ($f->label === $label) {
+                            return $f;
+                        }
+                    }
+                }
+            }
+
+            return null;
+        };
+        $wrong = static fn(?FieldComparison $f): bool => $f !== null && ($f->status === ComparisonStatus::Different || $f->status === ComparisonStatus::MissingInDemo);
+
+        if ($wrong($field($comparison, self::ORDER, 'Order type'))) {
+            $errors[] = 'Wrong order type (pickup / delivery).';
+        }
+
+        if ($wrong($field($comparison, self::ORDER, 'Payment method'))) {
+            $errors[] = 'Wrong payment method.';
+        }
+
+        if ($isDelivery && ($wrong($field($comparison, self::ADDRESS, 'Street address')) || $wrong($field($comparison, self::ADDRESS, 'ZIP code')))) {
+            $errors[] = 'Wrong or missing delivery address.';
+        }
+
+        $missing = $extra = 0;
+
+        foreach ($comparison->items as $item) {
+            $missing += $item->status === ComparisonStatus::MissingInDemo ? 1 : 0;
+            $extra += $item->status === ComparisonStatus::ExtraInDemo ? 1 : 0;
+        }
+
+        if ($missing > 0) {
+            $errors[] = $missing === 1 ? 'A product is missing.' : $missing . ' products are missing.';
+        }
+
+        if ($extra > 0) {
+            $errors[] = $extra === 1 ? 'A product was added that was not ordered.' : $extra . ' products were added that were not ordered.';
+        }
+
+        return $errors;
     }
 
     /** The template's own rule for whether a row is drawn at all. */

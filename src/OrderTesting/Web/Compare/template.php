@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use App\OrderTesting\Application\Comparison\ComparisonScorer;
+use App\OrderTesting\Application\Comparison\ScoringPolicy;
+use App\OrderTesting\Web\UnifiedScoringExplained;
 use App\OrderTesting\Domain\Comparison\ComparisonScore;
 use App\OrderTesting\Domain\Comparison\ComparisonSection;
 use App\OrderTesting\Domain\Comparison\ComparisonStatus;
@@ -282,6 +284,11 @@ foreach ($score->weighting as $weighted => $share) {
 $weightTotal = number_format(array_sum($score->weighting), 2);
 
 $overallPercent = $score->displayPercent();
+/** Version 2 (the unified policy) labels its reference-only rows instead of judging them. */
+$unified = $score->version === ScoringPolicy::V2;
+$referenceOnly = $unified ? ScoringPolicy::REFERENCE_ONLY : [];
+/** Version 2: a unit or order note the original does not have is counted as wrong — and worded so. */
+$countedExtra = static fn(FieldComparison $f): bool => $unified && ComparisonScorer::unifiedExtraCounts($f);
 $overallTone = $overallPercent === null
     ? 'unknown'
     : ($overallPercent >= 90 ? 'good' : ($overallPercent >= 70 ? 'fair' : 'poor'));
@@ -423,10 +430,17 @@ $panel = static function (
     $list,
     $paymentFields,
     $showFeeRow,
+    $referenceOnly,
+    $countedExtra,
 ): string {
     $isDemo = $side === 'demo';
     $pick = static fn(FieldComparison $f): ?string => $isDemo ? $f->demo : $f->original;
-    $mark = static fn(FieldComparison|ItemComparison $c): string => $isDemo ? $verdict($c) : '';
+    $mark = static fn(FieldComparison|ItemComparison $c): string => !$isDemo ? ''
+        : ($c instanceof FieldComparison && isset($referenceOnly[$c->label])
+            ? '<span class="ot-mark ot-mark--note">' . Html::encode($referenceOnly[$c->label]) . '</span>'
+            : ($c instanceof FieldComparison && $countedExtra($c)
+                ? '<span class="ot-mark ot-mark--extra">Not on the original (counted)</span>'
+                : $verdict($c)));
 
     // A row with nothing to say beside its value prints no verdict slot, so its value sits where the
     // same value sits on the original panel — the totals in particular end flush with each other.
@@ -440,7 +454,7 @@ $panel = static function (
 
     // A demo row that disagrees is tinted as well as labelled, so a reader scanning the column finds the
     // few rows that matter without reading every value.
-    $tint = static fn(FieldComparison $f): string => $isDemo && $f->status !== ComparisonStatus::Match
+    $tint = static fn(FieldComparison $f): string => $isDemo && $f->status !== ComparisonStatus::Match && !isset($referenceOnly[$f->label])
         ? ' ot-book__line--' . $f->status->modifier()
         : '';
 
@@ -707,6 +721,7 @@ $panel = static function (
         <span class="ot-score__scope">
             <?= $score->isAvailable() ? 'this demo order' : 'see the note below' ?>
         </span>
+        <?= UnifiedScoringExplained::summary($score) ?>
     </div>
 </div>
 
@@ -786,6 +801,12 @@ $panel = static function (
 ?>
 <details class="ot-books__note">
     <summary>How this score is calculated</summary>
+    <?php if ($unified): ?>
+        <?= UnifiedScoringExplained::details($score) ?>
+    <?php else: ?>
+    <p class="util-muted">
+        This order was submitted before the unified scoring went live, so it keeps the earlier method below.
+    </p>
     <p class="util-muted">
         Each scored section counts the rows shown in it: a row that agrees counts in full, one that differs
         or is missing from the demo counts as nothing. A field both orders left empty is not shown and not
@@ -830,4 +851,5 @@ $panel = static function (
         comparison is made on the amounts as recorded. The figure is this demo order measured against this
         original, and nothing wider: not the trainee, not the call, not the store.
     </p>
+    <?php endif; ?>
 </details>

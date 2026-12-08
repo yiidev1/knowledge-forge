@@ -33,6 +33,15 @@ final readonly class ComparisonScore
         public ?string $unavailableReason,
         public array $sections,
         public array $weighting = [],
+        /** Which scoring policy produced this score (1 = the earlier method, 2 = the unified policy). */
+        public int $version = 1,
+        /**
+         * Serious mistakes, in words (version 2): a wrong order type or payment method, a wrong delivery
+         * address, products missing or added. Shown to the reader; they do not change the percentage.
+         *
+         * @var list<string>
+         */
+        public array $criticalErrors = [],
     ) {}
 
     public function isAvailable(): bool

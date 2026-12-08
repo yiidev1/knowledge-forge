@@ -42,6 +42,11 @@ use function trim;
  *
  * **No provider call.** The page reads two local tables; `ORDER58_ITEM_SYNC_ENABLED` is off and nothing
  * here presses the sync button.
+ *
+ * **The earlier scoring method (version 1), kept as a regression suite.** These demo orders carry no
+ * submission time, and an order that cannot be proved to be submitted after the unified scoring's go-live
+ * keeps version 1 — so every score, label and row assertion here pins the historical method. The unified
+ * method (version 2) on the same pages is covered by {@see UnifiedScoringCest}.
  */
 final class OrderTestingItemComparisonCest
 {

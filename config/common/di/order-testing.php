@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\OrderTesting\Application\Comparison\ComparisonScorer;
+use App\OrderTesting\Application\Comparison\ScoringPolicies;
 use App\OrderTesting\Application\Playback\PlaybackTracker;
 use App\OrderTesting\Domain\Playback\PlaybackRepositoryInterface;
 use App\OrderTesting\Infrastructure\DbPlaybackRepository;
@@ -38,6 +39,8 @@ use Yiisoft\Definitions\DynamicReference;
  * @var array $params
  */
 return [
+    // One answer, for every module, to "which scoring policy does this submitted order get?".
+    ScoringPolicies::class => static fn(): ScoringPolicies => new ScoringPolicies((string) ($params['app/order-testing']['scoringV2Since'] ?? '')),
     OrderNormalizer::class => OrderNormalizer::class,
     OrderComparator::class => OrderComparator::class,
 

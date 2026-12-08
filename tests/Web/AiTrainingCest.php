@@ -197,7 +197,8 @@ final class AiTrainingCest
         $this->signIn($I);
         $I->amOnPage('/ai-training');
 
-        $I->seeElement('dialog#aot-sync-dialog[data-aot-max-dates="7"]');
+        // Order58 answers at most 6 inclusive dates (7 are refused with HTTP 400 since 2026-12-08).
+        $I->seeElement('dialog#aot-sync-dialog[data-aot-max-dates="6"]');
         $I->seeElement('#aot-sync-store option[value="' . self::STORE . '"]');
         $I->seeElement('form[action="/order-testing/sync-demo-orders"] input[name="return"][value="ai-training"]');
     }
@@ -291,7 +292,7 @@ final class AiTrainingCest
         $token = $I->grabValueFrom('form[action="/order-testing/sync-demo-orders"] input[name="_csrf"]');
         $I->haveHttpHeader('Accept', 'application/json');
 
-        $I->sendAjaxPostRequest('/ai-training/sync', ['_csrf' => $token, 'store' => (string) self::STORE, 'date_from' => '2026-11-01', 'date_to' => '2026-11-08']);
+        $I->sendAjaxPostRequest('/ai-training/sync', ['_csrf' => $token, 'store' => (string) self::STORE, 'date_from' => '2026-11-01', 'date_to' => '2026-11-07']);
         $I->seeResponseCodeIs(422);
         Assert::assertArrayHasKey('dates', json_decode($I->grabPageSource(), true)['errors'] ?? []);
 
@@ -315,7 +316,7 @@ final class AiTrainingCest
         $token = $I->grabValueFrom('form[action="/order-testing/sync-demo-orders"] input[name="_csrf"]');
         $I->haveHttpHeader('Accept', 'application/json');
 
-        $I->sendAjaxPostRequest('/ai-training/sync', ['_csrf' => $token, 'store' => (string) self::STORE, 'date_from' => '2026-11-01', 'date_to' => '2026-11-07']);
+        $I->sendAjaxPostRequest('/ai-training/sync', ['_csrf' => $token, 'store' => (string) self::STORE, 'date_from' => '2026-11-01', 'date_to' => '2026-11-06']);
         $I->seeResponseCodeIs(200);
         $first = json_decode($I->grabPageSource(), true);
         Assert::assertFalse($first['joined']);

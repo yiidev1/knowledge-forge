@@ -297,6 +297,9 @@ final class OrderTestingBoundariesTest extends TestCase
             'src/OrderTesting/Domain/Comparison/SectionScore.php',
             'src/OrderTesting/Web/Compare/Action.php',
             'src/OrderTesting/Web/Compare/template.php',
+            // The unified scoring's explanation and serious-mistakes list, shared by the comparison page and
+            // the AI Order Training result: a reader of the score, like the template above.
+            'src/OrderTesting/Web/UnifiedScoringExplained.php',
             // Practice Attempts: carries the score from the one service above, never its own.
             'src/OrderTesting/Application/Practice/PracticeHistoryBuilder.php',
             'src/OrderTesting/Domain/Practice/DemoOutcome.php',

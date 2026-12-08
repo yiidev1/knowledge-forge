@@ -8,6 +8,8 @@ use App\OrderTesting\Application\Comparison\ComparisonScorer;
 use App\OrderTesting\Application\Comparison\DemoOrderNormalizer;
 use App\OrderTesting\Application\Comparison\OrderComparator;
 use App\OrderTesting\Application\Comparison\OrderNormalizer;
+use App\OrderTesting\Application\Comparison\ScoringPolicies;
+use App\OrderTesting\Application\Comparison\ScoringPolicy;
 use App\OrderTesting\Domain\Comparison\ComparisonScore;
 use App\OrderTesting\Domain\Comparison\ItemAvailability;
 use App\OrderTesting\Domain\Comparison\NormalizedItem;
@@ -18,6 +20,7 @@ use App\Shared\Order58\Items\CanonicalItem;
 use App\Training\Domain\TrainingAttempt;
 
 use function is_array;
+use function is_numeric;
 use function round;
 
 /**
@@ -39,10 +42,27 @@ final readonly class TrainingScorer
         private DemoOrderNormalizer $demoNormalizer,
         private OrderComparator $comparator,
         private ComparisonScorer $scorer,
+        private ScoringPolicies $policies = new ScoringPolicies(),
     ) {}
 
-    public function comparison(TrainingAttempt $attempt, DemoOrder $demo): OrderComparison
+    /**
+     * The policy for this attempt: the one its saved result names (a result never changes), otherwise the
+     * one that applies to the submitted order — the same answer Manage Orders and Practice Orders get for it.
+     */
+    public function policyFor(TrainingAttempt $attempt, DemoOrder $demo): ScoringPolicy
     {
+        $saved = $attempt->result['version'] ?? null;
+
+        if ($attempt->status === 'COMPLETED') {
+            return ScoringPolicy::forVersion(is_numeric($saved) ? (int) $saved : ScoringPolicy::V1);
+        }
+
+        return $this->policies->forDemo($demo);
+    }
+
+    public function comparison(TrainingAttempt $attempt, DemoOrder $demo, ?ScoringPolicy $policy = null): OrderComparison
+    {
+        $policy ??= $this->policyFor($attempt, $demo);
         $items = [];
 
         foreach ((array) ($attempt->expected['items'] ?? []) as $stored) {
@@ -61,12 +81,31 @@ final readonly class TrainingScorer
             $this->orderNormalizer->fromJson((string) ($attempt->expected['payload'] ?? '{}')),
             $this->demoNormalizer->normalize($demo),
             $original,
+            $policy,
         );
     }
 
-    /** @return array{score: ?float, full: ComparisonScore} */
-    public function score(OrderComparison $comparison): array
+    /**
+     * The training score.
+     *
+     * Version 2 (the unified policy): exactly the score Manage Orders and Practice Orders give the same
+     * submitted order — all four sections, {@see ScoringPolicy}. Version 1 (results before it went live): the
+     * earlier training formula, Items 90 and Order details 40 of the shared engine's sections.
+     *
+     * @return array{score: ?float, full: ComparisonScore, version: int}
+     */
+    public function score(OrderComparison $comparison, ?ScoringPolicy $policy = null): array
     {
+        $policy ??= ScoringPolicy::v1();
+
+        if ($policy->isUnified()) {
+            $full = $this->scorer->score($comparison, $policy);
+
+            // The whole percentage every page shows for this order (Manage Orders, Practice Orders, here) —
+            // the same rounding everywhere; the exact value is kept in the saved breakdown.
+            return ['score' => $full->overall === null ? null : (float) $full->displayPercent(), 'full' => $full, 'version' => ScoringPolicy::V2];
+        }
+
         $full = $this->scorer->score($comparison);
         $sum = 0.0;
         $weights = 0.0;
@@ -80,6 +119,44 @@ final readonly class TrainingScorer
             }
         }
 
-        return ['score' => $weights > 0 ? round($sum / $weights, 1) : null, 'full' => $full];
+        return ['score' => $weights > 0 ? round($sum / $weights, 1) : null, 'full' => $full, 'version' => ScoringPolicy::V1];
+    }
+
+    /**
+     * What a new result saves next to its score: the policy version, each section's percent, its share of
+     * the overall, its counts and the critical mistakes — so the result can always be explained as it was.
+     *
+     * @param array{score: ?float, full: ComparisonScore, version: int} $scored
+     *
+     * @return array<string, mixed>
+     */
+    public static function breakdown(array $scored): array
+    {
+        $sections = [];
+
+        foreach ($scored['full']->sections as $section) {
+            if ($section->informationalOnly) {
+                continue;
+            }
+
+            $sections[] = [
+                'title' => $section->title,
+                'percent' => $section->percent === null ? null : round($section->percent, 2),
+                'share' => round($section->weight, 2),
+                'matched' => $section->matched,
+                'different' => $section->different,
+                'missing' => $section->missing,
+                'extra' => $section->extra,
+                'scored' => $section->scoredUnits,
+            ];
+        }
+
+        return [
+            'version' => $scored['version'],
+            'overall' => $scored['full']->overall === null ? null : round($scored['full']->overall, 2),
+            'training' => $scored['score'],
+            'sections' => $sections,
+            'critical' => $scored['full']->criticalErrors,
+        ];
     }
 }

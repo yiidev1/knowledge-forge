@@ -189,6 +189,9 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     const agent = await signIn(browser, '__kf_e2e_tr_agent__');
     const agentAttempt = await startTraining(agent.p);
     check('(an agent starts one too, recorded as AGENT)', sql("SELECT actor_type FROM ai_training_attempts WHERE public_id='" + agentAttempt + "'") === 'AGENT');
+    // A counted attempt: its first AI call connected (simulated on the row — no voice call here). A session
+    // that was only opened is a draft and never appears in anyone's results history.
+    sql("UPDATE ai_training_attempts SET call_started_at=UTC_TIMESTAMP(), call_status='ENDED', state_json=JSON_SET(state_json, '$.connects', 1) WHERE public_id='" + agentAttempt + "'");
     const mine = await startTraining(p);
     check('trainee starts a session, recorded as TRAINEE with their name', !!mine && sql("SELECT CONCAT(actor_type,'|',actor_id,'|',actor_name) FROM ai_training_attempts WHERE public_id='" + mine + "'") === 'TRAINEE|' + id('__kf_e2e_tr_trainee__') + '|E2E Trainee');
     const policy = ((await p.goto(p.url(), { waitUntil: 'networkidle0' })).headers()['permissions-policy']) || '';
@@ -302,6 +305,7 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     {
         let s = await signIn(browser, '__kf_e2e_tr_promoted__');
         const traineeEra = await startTraining(s.p);
+        sql("UPDATE ai_training_attempts SET call_started_at=UTC_TIMESTAMP(), call_status='ENDED' WHERE public_id='" + traineeEra + "'");
         fx.mock.users.__kf_e2e_tr_promoted__.user_type = 'agent';
         writeMockUsers();
         await go(s.p, '/agent/ai-training');

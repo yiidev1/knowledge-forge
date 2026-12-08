@@ -294,3 +294,20 @@ body.aot-pip {
 /* Row note actions next to Start Training: "Show the panel", "Reopen the panel" (link-styled buttons). */
 .aot-reason__action { background: none; border: 0; padding: 0; font: inherit; color: var(--primary, #6366f1); text-decoration: underline; cursor: pointer; }
 .aot-reason__action:hover, .aot-reason__action:focus-visible { color: var(--primary-hover, #4f46e5); }
+
+/* The reader's own training state under the Training button, and the results-history link. */
+.aot-stage { display: inline-block; margin-top: .3rem; padding: .05rem .5rem; border-radius: 999px; font-size: .72rem; font-weight: 600; border: 1px solid var(--border-strong); color: var(--text-muted); }
+.aot-stage--ready { color: var(--text-muted); }
+.aot-stage--in_progress { color: #2563eb; border-color: #93c5fd; }
+.aot-stage--awaiting { color: #b45309; border-color: #fcd34d; }
+@media (prefers-color-scheme: dark) {
+    .aot-stage--in_progress { color: #93c5fd; border-color: #1e3a8a; }
+    .aot-stage--awaiting { color: #fcd34d; border-color: #78350f; }
+}
+.aot-history-link { font-size: .8rem; color: var(--text-muted); }
+.aot-stage, .aot-table [data-aot-train-label] { white-space: nowrap; }
+
+/* Unified scoring: the policy label and the serious mistakes under the overall score (shared with Manage Orders). */
+.ot-policy { margin: .35rem 0 0; font-size: .72rem; }
+.ot-critical { margin-top: .5rem; padding: .45rem .6rem; border: 1px solid var(--warning-border, #fcd34d); border-radius: 8px; background: var(--warning-bg, #fffbeb); color: var(--warning-text, #92400e); font-size: .78rem; text-align: left; }
+.ot-critical ul { margin: .25rem 0 .2rem 1rem; padding: 0; }

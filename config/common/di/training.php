@@ -82,6 +82,7 @@ return [
             'model' => (string) $training['realtimeModel'],
             'voice' => (string) $training['realtimeVoice'],
             'turnDetection' => (string) ($training['turnDetection'] ?? 'semantic_high'),
+            'baseUrl' => (string) ($training['realtimeBaseUrl'] ?? 'https://api.openai.com/v1'),
         ],
     ],
     App\Training\Web\SessionController::class => [
@@ -89,7 +90,14 @@ return [
             'maxCallSeconds' => (int) $training['maxCallSeconds'],
             'silenceAskSeconds' => (int) $training['silenceAskSeconds'],
             'silenceEndSeconds' => (int) $training['silenceEndSeconds'],
+            'callStaleSeconds' => (int) ($training['callStaleSeconds'] ?? 120),
         ],
+    ],
+    App\Training\Web\IndexAction::class => [
+        '__construct()' => ['callStaleSeconds' => (int) ($training['callStaleSeconds'] ?? 120)],
+    ],
+    App\Training\Web\ResultsController::class => [
+        '__construct()' => ['callStaleSeconds' => (int) ($training['callStaleSeconds'] ?? 120)],
     ],
 
     App\Training\Application\OriginalOrderSyncRunner::class => [

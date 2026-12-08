@@ -1,18 +1,20 @@
 /*
  * AI Order Training — Start Training with the floating AI Customer panel, in HEADED Chrome (Document
- * Picture-in-Picture needs a real window). Nothing paid: the call's /connect request is answered in the
- * browser by a local FAKE voice peer (a second RTCPeerConnection with a tone and a data channel that sends
- * the voice engine's events), so the server never contacts OpenAI. Run the server with OPENAI_BASE_URL
- * pointing nowhere as a second safety net. Real voice: voice-latency.js, with the owner's approval only.
- * Synthetic fixture, test database.
+ * Picture-in-Picture needs a real window). Nothing paid and nothing reaches OpenAI: the server's voice
+ * provider base URL points at a stand-in run by THIS script (AI_TRAINING_REALTIME_BASE_URL), which answers
+ * the call with a local FAKE voice peer (a second RTCPeerConnection with a tone and a data channel that sends
+ * the voice engine's events). The whole server path runs: connect → call number → heartbeats → call-done.
+ * Real voice: voice-latency.js, with the owner's approval only. Synthetic fixture, test database.
  *
  *   KF_FIXTURES=$(DB_NAME=knowledge_forge_test php tests/E2E/seed-ai-training-voice.php)
- *   server: DB_NAME=knowledge_forge_test ORDER_TESTING_DEMO_ORDERS_DIR=$KF_DEMO_DIR OPENAI_BASE_URL=http://127.0.0.1:9 php -S 127.0.0.1:8080 -t public public/index.php
+ *   server: DB_NAME=knowledge_forge_test ORDER_TESTING_DEMO_ORDERS_DIR=$KF_DEMO_DIR OPENAI_API_KEY=sk-local-test \
+ *     AI_TRAINING_REALTIME_BASE_URL=http://127.0.0.1:8098/v1 AI_TRAINING_CALL_STALE_SECONDS=12 php -S 127.0.0.1:8080 -t public public/index.php
  *   (cd tests/E2E && KF_FIXTURES=... KF_DEMO_DIR=... node ai-training-panel.js)
  */
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const http = require('http');
 const puppeteer = require('puppeteer-core');
 
 const BASE = process.env.KF_BASE || 'http://127.0.0.1:8080';
@@ -87,17 +89,26 @@ async function status(p, attempt) {
         window.emit = (ev) => { const dc = window.fake && window.fake.dc; if (!dc || dc.readyState !== 'open') return false; dc.send(JSON.stringify(ev)); return true; };
         window.voice = (on) => { window.fake.gain.gain.value = on ? 0.6 : 0; };
     });
+    // The voice provider stand-in the SERVER talks to (never OpenAI): a client secret, then the call answered by
+    // the fake peer. An offer marked "o=- 1 1" is refused, as a provider that never answered.
     let connects = 0;
-    await p.setRequestInterception(true);
-    p.on('request', async (req) => {
-        if (req.method() === 'POST' && /\/session\/[0-9a-f]{32}\/connect$/.test(new URL(req.url()).pathname)) {
-            connects++;
-            const sdp = await peer.evaluate((o) => window.makeAnswer(o), req.postData() || '');
-            req.respond({ status: 200, contentType: 'application/sdp', body: sdp });
-            return;
-        }
-        req.continue();
+    const provider = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', (d) => { body += d; });
+        req.on('end', async () => {
+            if (req.url.endsWith('/realtime/client_secrets')) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ value: 'ek_local_test' })); return; }
+            if (req.url.endsWith('/realtime/calls')) {
+                if (body.includes('o=- 1 1 ')) { res.writeHead(500); res.end(); return; }
+                connects++;
+                const sdp = await peer.evaluate((o) => window.makeAnswer(o), body).catch(() => '');
+                res.writeHead(201, { 'Content-Type': 'application/sdp' });
+                res.end(sdp);
+                return;
+            }
+            res.writeHead(404); res.end();
+        });
     });
+    await new Promise((r) => provider.listen(8098, '127.0.0.1', r));
     await p.bringToFront();
     await p.setViewport({ width: 1480, height: 900 });
     const errors = [];
@@ -122,6 +133,9 @@ async function status(p, attempt) {
     check('…and the listing stayed in its own tab', new URL(p.url()).pathname + new URL(p.url()).search === listing);
     check('the session exists once, with its Practice Order linked and the real customer (scenario v2)', !!attempt && sql("SELECT CONCAT_WS('|', status, practice_attempt_id IS NOT NULL, JSON_UNQUOTE(JSON_EXTRACT(scenario_json,'$.version')), JSON_UNQUOTE(JSON_EXTRACT(scenario_json,'$.name')), JSON_UNQUOTE(JSON_EXTRACT(scenario_json,'$.payment'))) FROM ai_training_attempts WHERE public_id='" + attempt + "'") === 'OPEN|1|2|Jamie Carter|credit card', attempt);
     await shot(p, 'panel-listing-behind');
+
+    const row1 = await p.evaluate((o) => { const tr = document.querySelector('form[action$="/' + o + '/train"]').closest('tr'); return { label: tr.querySelector('[data-aot-train-label]').textContent.trim(), stage: (tr.querySelector('[data-aot-stage]') || {}).textContent || '' }; }, O);
+    check('the row behind the panel now offers Resume Training and says Ready to start — and nothing is counted yet', row1.label === 'Resume Training' && row1.stage === 'Ready to start' && sql("SELECT CONCAT_WS('|', call_started_at IS NULL, status) FROM ai_training_attempts WHERE public_id='" + attempt + "'") === '1|OPEN', JSON.stringify(row1));
 
     console.log('2. Duplicates are prevented:');
     await p.click(btn(P));
@@ -163,8 +177,8 @@ async function status(p, attempt) {
     await press('[aria-label="End call"]');
     await wait(1200);
     const ended = { s: await panelStatus(), again: await ui('.aot-pip__start'), timer: await ui('.aot-pip__timer'), mute: await ui('[aria-label="Mute microphone"]') };
-    const saved = sql("SELECT CONCAT_WS('|', call_status, JSON_SEARCH(transcript_json, 'one', 'Hi, I would like to place an order for pickup.') IS NOT NULL) FROM ai_training_attempts WHERE public_id='" + attempt + "'");
-    check('End Call → Call ended, the final duration and Call Again (the conversation is saved)', ended.s.text === 'Call ended' && /Call Again/.test(ended.again.text) && !ended.again.hidden && /^\d\d:\d\d$/.test(ended.timer.text) && !ended.timer.hidden && ended.mute.hidden && saved === 'ENDED|1', JSON.stringify(ended.s) + ' ' + ended.timer.text + ' ' + saved);
+    const saved = sql("SELECT CONCAT_WS('|', call_status, JSON_SEARCH(transcript_json, 'one', 'Hi, I would like to place an order for pickup.') IS NOT NULL, call_started_at IS NOT NULL, JSON_EXTRACT(state_json, '$.connects')) FROM ai_training_attempts WHERE public_id='" + attempt + "'");
+    check('End Call → Call ended, the final duration and Call Again (the conversation is saved)', ended.s.text === 'Call ended' && /Call Again/.test(ended.again.text) && !ended.again.hidden && /^\d\d:\d\d$/.test(ended.timer.text) && !ended.timer.hidden && ended.mute.hidden && saved === 'ENDED|1|1|1', JSON.stringify(ended.s) + ' ' + ended.timer.text + ' ' + saved);
     await pipClick(p, 'Call Again');
     const live2 = await until(() => p.evaluate(() => window.__aotPanel.state() === 'live'));
     check('Call Again connects once more — never two calls at once', !!live2 && connects === 2, String(connects));
@@ -288,6 +302,112 @@ async function status(p, attempt) {
             if (flagged) { await q.screenshot({ path: SHOTS ? path.join(SHOTS, 'fallback-explained.png') : '/dev/null' }).catch(() => {}); }
         } finally {
             await b2.close();
+        }
+    }
+
+    console.log('9. The listing follows the lifecycle (after a reload — server-rendered), and Resume reuses the session:');
+    await p.goto(BASE + listing, { waitUntil: 'networkidle0' });
+    const cells = (o) => p.evaluate((o) => { const tr = document.querySelector('form[action$="/' + o + '/train"]').closest('tr'); return { label: tr.querySelector('[data-aot-train-label]').textContent.trim(), stage: (tr.querySelector('[data-aot-stage]') || {}).textContent || '', results: (tr.querySelector('[data-aot-results]') || {}).textContent.trim() }; }, o);
+    const cO = await cells(O);
+    check('completed order: Start New Training, View (1) — one result', cO.label === 'Start New Training' && cO.stage === '' && cO.results === 'View (1)', JSON.stringify(cO));
+    const cP = await cells(P);
+    const pOpen = () => sql("SELECT CONCAT_WS('|', COUNT(*), MIN(public_id)) FROM ai_training_attempts WHERE account_id=" + S + ' AND source_order_id=' + P + " AND status IN ('OPEN','AWAITING')");
+    const pBefore = pOpen();
+    check('an open draft (never called): Resume Training · Ready to start, and No results (a cancelled draft is not an attempt)', cP.label === 'Resume Training' && cP.stage === 'Ready to start' && cP.results === 'No results' && pBefore.startsWith('1|'), JSON.stringify(cP) + ' ' + pBefore);
+    const twice = await p.evaluate(async (o) => { const f = document.querySelector('form[action$="/' + o + '/train"]'); const go = () => fetch(f.action, { method: 'POST', body: new FormData(f), headers: { Accept: 'application/json' } }).then((r) => r.json()); const [a, b] = await Promise.all([go(), go()]); return [a.attemptId, b.attemptId, a.stage]; }, P);
+    check('two Start Training requests at once resume the SAME session (one open row in the database)', twice[0] === twice[1] && pOpen() === pBefore && pBefore.endsWith('|' + twice[0]) && twice[2] === 'READY', JSON.stringify(twice) + ' ' + pOpen());
+    const failedCall = await p.evaluate(async (u) => { const t = document.querySelector('input[name="_csrf"]').value; const r = await fetch(u, { method: 'POST', body: 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n', headers: { 'Content-Type': 'application/sdp', 'X-CSRF-Token': t } }); return r.status; }, '/ai-training/session/' + twice[0] + '/connect');
+    check('a call that fails to connect (the voice provider never answered) starts nothing: still a draft, nothing counted', failedCall === 502 && sql("SELECT CONCAT_WS('|', call_started_at IS NULL, call_status) FROM ai_training_attempts WHERE public_id='" + twice[0] + "'") === '1|NOT_STARTED', String(failedCall));
+    await p.goto(BASE + '/ai-training/order/original/' + S + '/' + P + '/results', { waitUntil: 'networkidle0' });
+    check('its results page lists no attempt — a draft is not history', /No training attempts yet/.test(await p.evaluate(() => document.body.innerText)));
+    // Resume in a FRESH browser, as after closing and reopening Chrome (one browser opening many floating
+    // windows in a row can stall Chrome itself — seen in long automated runs, not in the application).
+    {
+        const b3 = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', headless: false, args: ['--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--host-resolver-rules=MAP *.order58.com ~NOTFOUND , MAP *.openai.com ~NOTFOUND'] });
+        try {
+            const q = (await b3.pages())[0];
+            await q.setViewport({ width: 1480, height: 900 });
+            await q.goto(BASE + '/login', { waitUntil: 'networkidle0' });
+            await q.type('input[name="username"]', fx.admin);
+            await q.type('input[name="password"]', fx.adminPassword);
+            await Promise.all([q.waitForNavigation({ waitUntil: 'networkidle0' }), q.click('form button[type="submit"]')]);
+            await q.goto(BASE + listing, { waitUntil: 'networkidle0' });
+            await startTraining(b3, q, btn(P));
+            const resumed = await q.evaluate(() => window.__aotPanel && window.__aotPanel.attempt());
+            const text9 = await pip(q);
+            check('after a browser restart, Resume Training opens the panel on the same session (no new row), Ready to call', !!resumed && pBefore.endsWith('|' + resumed) && pOpen() === pBefore && /Ready to call/.test(text9 || ''), resumed);
+        } finally {
+            await b3.close();
+        }
+    }
+
+    console.log('10. Refresh, crash and a second window during a call — the database stays truthful:');
+    {
+        const row10 = () => sql("SELECT CONCAT_WS('|', status, call_status, IFNULL(call_end_reason,'-'), JSON_EXTRACT(state_json, '$.connects'), DATE_FORMAT(call_started_at, '%H:%i:%s')) FROM ai_training_attempts WHERE public_id='" + pBefore.split('|')[1] + "'");
+        const launch = () => puppeteer.launch({ executablePath: '/usr/bin/google-chrome', headless: false, args: ['--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--host-resolver-rules=MAP *.order58.com ~NOTFOUND , MAP *.openai.com ~NOTFOUND'] });
+        const signInTo = async (b) => { const q = (await b.pages())[0]; await q.setViewport({ width: 1480, height: 900 }); await q.goto(BASE + '/login', { waitUntil: 'networkidle0' }); await q.type('input[name="username"]', fx.admin); await q.type('input[name="password"]', fx.adminPassword); await Promise.all([q.waitForNavigation({ waitUntil: 'networkidle0' }), q.click('form button[type="submit"]')]); await q.goto(BASE + listing, { waitUntil: 'networkidle0' }); return q; };
+        const liveIn = async (q) => { await q.evaluate(() => { const b = window.documentPictureInPicture.window.document.querySelector('.aot-pip__start'); if (b) b.click(); }); for (let i = 0; i < 40; i++) { if (await q.evaluate(() => window.__aotPanel && window.__aotPanel.state() === 'live')) return true; await wait(250); } return false; };
+        const b4 = await launch();
+        let q = await signInTo(b4);
+        await startTraining(b4, q, btn(P));
+        // Refresh during a call: the page's own hang-up records the call (sent with keepalive).
+        const c1 = await liveIn(q);
+        await peer.evaluate(() => { window.emit({ type: 'response.output_item.added', item: { type: 'message', id: 'r1' } }); window.emit({ type: 'response.output_audio_transcript.done', item_id: 'r1', transcript: 'Hello, this is a pickup order.' }); });
+        await wait(800);
+        // During a live call the listing asks "Leave site?" (beforeunload). A person refreshing answers it
+        // ("Reload"); unanswered, the navigation never starts — which is what made this step time out.
+        let leavePrompt = '';
+        const answer = async (d) => { leavePrompt = d.type(); await d.accept(); };
+        q.on('dialog', answer);
+        await q.reload({ waitUntil: 'networkidle0' });
+        q.off('dialog', answer);
+        await wait(1500);
+        const afterRefresh = row10();
+        check('refreshing during a call asks "Leave site?" first (the call is protected from an accidental refresh)', leavePrompt === 'beforeunload', leavePrompt || 'no prompt');
+        check('refreshing during a call ends that call properly (keepalive call-done): attempt still OPEN, started, 1 call', c1 && /^(OPEN|AWAITING)\|ENDED\|page_closed\|1\|/.test(afterRefresh), afterRefresh);
+        const startedAt = afterRefresh.split('|')[4];
+        // A crash during a call: the browser is killed — no call-done, no unload.
+        await startTraining(b4, q, btn(P));
+        const c2 = await liveIn(q);
+        await peer.evaluate(() => { window.emit({ type: 'response.output_item.added', item: { type: 'message', id: 'r2' } }); window.emit({ type: 'response.output_audio_transcript.done', item_id: 'r2', transcript: 'Can I get two egg rolls?' }); });
+        // Past one automatic check (10 s): it finds section 5's ambiguous Practice Order file and must NOT cut
+        // the running call; meanwhile heartbeats (every 3 s here) keep the call live and save the line.
+        await wait(11500);
+        const stillLive = await q.evaluate(() => window.__aotPanel.state());
+        const live = row10();
+        // A second window may not start a second call while this one is really live (refused before any provider request).
+        const before2 = connects;
+        const busy = await q.evaluate(async (u) => { const t = document.querySelector('input[name="_csrf"]').value; const r = await fetch(u, { method: 'POST', body: 'v=0\r\no=- 9 9 IN IP4 127.0.0.1\r\n', headers: { 'Content-Type': 'application/sdp', 'X-CSRF-Token': t } }); return r.status; }, '/ai-training/session/' + pBefore.split('|')[1] + '/connect');
+        check('a live call stays IN_CALL (call number 2) through an automatic check that found a non-matching order', c2 && stillLive === 'live' && /^(OPEN|AWAITING)\|IN_CALL\|.*\|2\|/.test(live), stillLive + ' ' + live);
+        check('a second window\'s call is refused (409) without contacting the voice provider', busy === 409 && connects === before2, 'busy=' + busy);
+        b4.process().kill('SIGKILL');
+        await wait(2000);
+        check('right after the crash the row still says IN_CALL (nothing is guessed early)', /^(OPEN|AWAITING)\|IN_CALL\|/.test(row10()), row10());
+        await wait(14000); // past AI_TRAINING_CALL_STALE_SECONDS=12
+        await p.goto(BASE + listing, { waitUntil: 'networkidle0' });
+        const shown = await cells(P);
+        check('after the stale limit the listing shows Awaiting order submission (a disconnected call is not In progress)', shown.label === 'Resume Training' && shown.stage === 'Awaiting order submission', JSON.stringify(shown));
+        // Log in again in a fresh browser and resume.
+        const b5 = await launch();
+        try {
+            q = await signInTo(b5);
+            await startTraining(b5, q, btn(P));
+            const resumedRow = row10();
+            const words = sql("SELECT JSON_SEARCH(transcript_json, 'one', 'Can I get two egg rolls?') IS NOT NULL FROM ai_training_attempts WHERE public_id='" + pBefore.split('|')[1] + "'");
+            const label = await q.evaluate(() => { const d = window.documentPictureInPicture.window.document; return (d.querySelector('.aot-pip__start') || {}).textContent || ''; });
+            check('resuming closes the disconnected call (ENDED, reason disconnected), keeps its words, start time and attempt — and offers Call Again', /^(OPEN|AWAITING)\|ENDED\|disconnected\|2\|/.test(resumedRow) && resumedRow.endsWith('|' + startedAt) && words === '1' && /Call Again/.test(label) && sql("SELECT COUNT(*) FROM ai_training_attempts WHERE account_id=" + S + ' AND source_order_id=' + P + " AND status IN ('OPEN','AWAITING')") === '1', resumedRow + ' words=' + words + ' ' + label.trim());
+            const c3 = await liveIn(q);
+            const third = row10();
+            check('Call Again: call number 3 on the same attempt, the first start time unchanged', c3 && /^(OPEN|AWAITING)\|IN_CALL\|.*\|3\|/.test(third) && third.endsWith('|' + startedAt), third);
+            // A late call-done from the crashed call 2 arrives now: it may add words, never end call 3.
+            await q.evaluate(async (u) => { const t = document.querySelector('input[name="_csrf"]').value; const f = new FormData(); f.append('call', '2'); f.append('seconds', '5'); f.append('reason', 'manual'); f.append('transcript', JSON.stringify([{ role: 'customer', text: 'Can I get two egg rolls?' }])); await fetch(u, { method: 'POST', body: f, headers: { 'X-CSRF-Token': t } }); }, '/ai-training/session/' + pBefore.split('|')[1] + '/call-done');
+            const dup = sql("SELECT JSON_LENGTH(JSON_SEARCH(transcript_json, 'all', 'Can I get two egg rolls?')) FROM ai_training_attempts WHERE public_id='" + pBefore.split('|')[1] + "'");
+            check('a late event from an older call does not end the live one, nor repeat its words', /^(OPEN|AWAITING)\|IN_CALL\|/.test(row10()) && (dup === '1' || dup === 'NULL' || dup === ''), row10() + ' dup=' + dup);
+            await q.evaluate(() => window.__aotPanel.endCall());
+            await wait(1500);
+            check('ending call 3 records it (ENDED)', /^(OPEN|AWAITING)\|ENDED\|manual\|3\|/.test(row10()), row10());
+        } finally {
+            await b5.close();
         }
     }
 

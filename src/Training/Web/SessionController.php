@@ -41,11 +41,12 @@ use Yiisoft\Yii\View\Renderer\WebViewRenderer;
 use function array_slice;
 use function basename;
 use function count;
+use function ctype_digit;
 use function filemtime;
 use function glob;
+use function intdiv;
 use function str_contains;
 use function is_array;
-use function is_string;
 use function json_decode;
 use function max;
 use function mb_substr;
@@ -90,6 +91,7 @@ final readonly class SessionController
         private int $maxCallSeconds = 600,
         private int $silenceAskSeconds = 25,
         private int $silenceEndSeconds = 20,
+        private int $callStaleSeconds = TrainingAttempt::CALL_STALE_SECONDS,
     ) {}
 
     /** POST …/order/{source}/{sourceId}/{orderId}/train — create or resume, then open the session. */
@@ -128,13 +130,21 @@ final readonly class SessionController
             $built['expected'],
             $built['scenario'],
             $this->clock->now(),
+            AttemptOwnership::typesFor($this->testActor->initiatorType()),
         );
+        $attempt = $this->settled($attempt);
 
         if ($json) {
             // The floating AI Customer panel: the same session, described for the script that draws it.
             return $this->json->json(200, [
                 'attemptId' => $attempt->publicId,
                 'status' => $attempt->status,
+                // Where the session is (READY = a draft, nothing counted yet) and how many calls it had, so a
+                // resumed panel says "Call Again" — never that an old call is still live.
+                'stage' => $attempt->stage($this->clock->now(), $this->callStaleSeconds),
+                'calls' => (int) ($attempt->state['connects'] ?? 0),
+                // The reader's completed results on this order, so the listing row can offer Start New Training.
+                'results' => $this->attempts->trainingStatesFor([[$source->value, $accountId, $orderId]], AttemptOwnership::typesFor($this->testActor->initiatorType()), $this->testActor->initiatorId())[$source->value . '|' . $accountId . '|' . $orderId]['results'] ?? 0,
                 'storeName' => $order->storeName !== '' ? $order->storeName : 'Store #' . $accountId,
                 'orderNumber' => $orderId,
                 'orderTypeLabel' => OrderTypeLabel::label($order->type),
@@ -160,6 +170,7 @@ final readonly class SessionController
             'finish' => $url('.finish'),
             'cancel' => $url('.cancel'),
             'status' => $url('.status'),
+            'heartbeat' => $url('.heartbeat'),
             'result' => $this->urlGenerator->generate($surface->resultRoute, ['attemptId' => $attempt->publicId]),
             'back' => $this->urlGenerator->generate($surface->indexRoute),
         ];
@@ -172,7 +183,22 @@ final readonly class SessionController
             'maxCallSeconds' => $this->maxCallSeconds,
             'silenceAskSeconds' => $this->silenceAskSeconds,
             'silenceEndSeconds' => $this->silenceEndSeconds,
+            // A live call's heartbeat interval: a quarter of the stale limit, at most 20 s.
+            'heartbeatSeconds' => max(3, min(20, intdiv($this->callStaleSeconds, 4))),
         ];
+    }
+
+    /**
+     * The attempt with a disconnected call closed (crash, closed browser, lost network): its saved
+     * conversation kept, the attempt left open — so Resume shows Call Again, never a phantom live call.
+     */
+    private function settled(TrainingAttempt $attempt): TrainingAttempt
+    {
+        if ($attempt->callStatus === 'IN_CALL' && $this->attempts->settleStaleCall($attempt->id, $this->clock->now(), $this->callStaleSeconds)) {
+            return $this->attempts->find($attempt->publicId) ?? $attempt;
+        }
+
+        return $attempt;
     }
 
     /**
@@ -225,6 +251,7 @@ final readonly class SessionController
             return $this->notFound();
         }
 
+        $attempt = $this->settled($attempt);
         $order = $this->orders->find($attempt->source, $attempt->accountId, $attempt->sourceOrderId, $surface->agentScope);
 
         return $this->viewRenderer
@@ -260,27 +287,65 @@ final readonly class SessionController
             return $this->json->json(422, ['error' => 'The browser did not send a call offer.']);
         }
 
+        // The browser's own previous call, if it is replacing it (a call-done that may not have arrived yet).
+        $replacesHeader = trim($request->getHeaderLine('X-Replaces-Call'));
+        $replaces = ctype_digit($replacesHeader) ? (int) $replacesHeader : null;
+        $now = $this->clock->now();
+
+        // Checked BEFORE the paid provider request: another window's live call is never doubled.
+        if ($this->attempts->callBlocked($attempt, $now, $this->callStaleSeconds, $replaces)) {
+            return $this->json->json(409, ['error' => 'A call for this training is already running in another window. End it there, or wait a moment and press Call Again.']);
+        }
+
         $this->session->close();
 
         try {
-            $answer = $this->realtime->answer($offer, $attempt->scenario);
+            /** @var array<string, mixed> $scenario */
+            $scenario = $attempt->scenario;
+            $answer = $this->realtime->answer($offer, $scenario);
         } catch (RuntimeException $e) {
             $this->logger->warning('AI training call could not connect.', ['reason' => 'ai_training_connect_failed', 'error_class' => $e::class]);
 
             return $this->json->json(502, ['error' => $e->getMessage() . ' Try again in a moment.']);
         }
 
-        $now = $this->clock->now();
-        $this->attempts->update($attempt->id, [
-            'call_status' => 'IN_CALL',
-            'call_started_at' => DbDateTime::format($now),
-            'state_json' => ['connects' => $connects + 1] + $attempt->state,
-        ], $now);
+        // The first connected call starts (and counts) the attempt; every call gets its own number.
+        $marked = $this->attempts->markCallConnected($attempt->id, $this->clock->now(), $this->callStaleSeconds, $replaces);
+
+        if (!$marked['ok']) {
+            return $marked['reason'] === 'busy'
+                ? $this->json->json(409, ['error' => 'A call for this training is already running in another window. End it there, or wait a moment and press Call Again.'])
+                : $this->json->json(404, ['error' => 'This training session is not available.']);
+        }
 
         return $this->responseFactory->createResponse(200)
             ->withHeader('Content-Type', 'application/sdp')
             ->withHeader('Cache-Control', 'no-store')
+            ->withHeader('X-Call', (string) $marked['call'])
             ->withBody(\GuzzleHttp\Psr7\Utils::streamFor($answer));
+    }
+
+    /**
+     * POST …/heartbeat — the live call is still running (every few seconds from the trainee's browser),
+     * with the conversation so far. 409 when this call is no longer the live one.
+     */
+    public function heartbeat(ServerRequestInterface $request): ResponseInterface
+    {
+        $attempt = $this->owned(mustBeOpen: true);
+
+        if ($attempt === null) {
+            return $this->json->json(404, ['error' => 'This training session is not available.']);
+        }
+
+        $form = FormData::fromRequest($request);
+        $call = (int) $form->string('call');
+        $lines = DbTrainingAttemptRepository::transcriptLines(json_decode($form->string('transcript'), true));
+
+        if (!$this->attempts->heartbeat($attempt->id, $call, $lines, $this->clock->now())) {
+            return $this->json->json(409, ['error' => 'This call is no longer the live call of this training.']);
+        }
+
+        return $this->json->json(200, ['ok' => true]);
     }
 
     /** POST …/tool — the AI customer's two tools, answered here so the rules are the application's. */
@@ -368,27 +433,15 @@ final readonly class SessionController
         }
 
         $form = FormData::fromRequest($request);
-        $seconds = min($this->maxCallSeconds + 60, max(0, (int) $form->string('seconds')));
-        $lines = json_decode($form->string('transcript'), true);
-        $transcript = $attempt->transcript;
-
-        foreach (is_array($lines) ? array_slice($lines, 0, 400) : [] as $line) {
-            if (is_array($line) && is_string($line['text'] ?? null) && trim($line['text']) !== '') {
-                $transcript[] = [
-                    'role' => ($line['role'] ?? '') === 'customer' ? 'customer' : 'agent',
-                    'text' => mb_substr(trim($line['text']), 0, 1000),
-                ];
-            }
-        }
-
-        $now = $this->clock->now();
-        $this->attempts->update($attempt->id, [
-            'call_status' => 'ENDED',
-            'call_ended_at' => DbDateTime::format($now),
-            'call_seconds' => (int) ($attempt->callSeconds ?? 0) + $seconds,
-            'call_end_reason' => mb_substr($form->string('reason'), 0, 32) ?: 'ended',
-            'transcript_json' => $transcript,
-        ], $now);
+        $callText = $form->string('call');
+        $this->attempts->recordCallEnd(
+            $attempt->id,
+            ctype_digit($callText) ? (int) $callText : null,
+            min($this->maxCallSeconds + 60, max(0, (int) $form->string('seconds'))),
+            DbTrainingAttemptRepository::transcriptLines(json_decode($form->string('transcript'), true)),
+            $form->string('reason'),
+            $this->clock->now(),
+        );
 
         return $this->json->json(200, ['ok' => true]);
     }
@@ -445,9 +498,9 @@ final readonly class SessionController
 
         $now = $this->clock->now();
 
-        if ($attempt->callStatus === 'IN_CALL') {
-            $this->attempts->update($attempt->id, ['call_status' => 'ENDED', 'call_ended_at' => DbDateTime::format($now), 'call_end_reason' => 'finish'], $now);
-        }
+        // A live call is NOT ended here: a manual Finish hangs up in the browser first (and records the call);
+        // the automatic check must never cut a running conversation — when the order matches, the customer says
+        // goodbye and the browser hangs up; when it does not, the call simply goes on.
 
         if ($attempt->practiceAttemptId === null) {
             return $this->json->json(200, ['status' => 'OPEN', 'message' => 'Open Practice Order, enter the customer\'s order and submit it — then press Finish Training.']);
@@ -474,16 +527,25 @@ final readonly class SessionController
             return $this->json->json(200, ['status' => 'AWAITING', 'reason' => $found['reason'], 'message' => $found['message']]);
         }
 
-        $demo = DbDemoOrderRepository::fromRow($row);
-        $comparison = $this->scorer->comparison($attempt, $demo);
-        $scored = $this->scorer->score($comparison);
+        try {
+            $demo = DbDemoOrderRepository::fromRow($row);
+            // The policy that applies to the submitted order — the same one Manage Orders and Practice
+            // Orders use for it — and a result that saves its version and breakdown.
+            $policy = $this->scorer->policyFor($attempt, $demo);
+            $scored = $this->scorer->score($this->scorer->comparison($attempt, $demo, $policy), $policy);
+        } catch (Throwable $e) {
+            // Evaluation failed: nothing is saved, the attempt stays open, and Finish can simply be pressed again.
+            $this->logger->error('AI training evaluation failed.', ['reason' => 'ai_training_evaluation_failed', 'error_class' => $e::class, 'attempt' => $attempt->publicId]);
+
+            return $this->json->json(500, ['status' => 'OPEN', 'error' => 'The result could not be calculated. Press Finish Training again in a moment.']);
+        }
 
         // Conditional on the attempt still being open: of two simultaneous requests, one saves the result
         // and the other simply answers with it.
         $this->attempts->complete($attempt->id, [
             'demo_order_id' => (int) $row['id'],
             'score' => $scored['score'],
-            'result_json' => ['overall' => $scored['full']->overall, 'training' => $scored['score']],
+            'result_json' => TrainingScorer::breakdown($scored),
             'failure_reason' => null,
             'finished_at' => DbDateTime::format($now),
         ], $now);
@@ -508,7 +570,8 @@ final readonly class SessionController
         }
 
         $now = $this->clock->now();
-        $this->attempts->update($attempt->id, ['status' => 'CANCELLED', 'call_status' => 'ENDED', 'finished_at' => DbDateTime::format($now)], $now);
+        // Keeps a live call's saved conversation (history), then cancels.
+        $this->attempts->endCallFor($attempt->id, 'cancelled', $now, ['status' => 'CANCELLED', 'finished_at' => DbDateTime::format($now)]);
 
         return $this->json->json(200, ['url' => $this->urlGenerator->generate($this->surface()->indexRoute)]);
     }

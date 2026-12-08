@@ -20,6 +20,7 @@
     var limits = JSON.parse(root.getAttribute('data-limits') || '{}');
     var $ = function (s) { return root.querySelector(s); };
     var call = null;
+    var lastCall = null; // this page's previous call number (a new call replaces it)
 
     function token() {
         var f = root.querySelector('input[name="_csrf"]');
@@ -267,7 +268,8 @@
             if (!call) { return; }
             var output = (r.data && r.data.output) || { ok: false };
             send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify(output) } });
-            if (item.name === 'end_call' && r.data.allow) {
+            // A failed request after a goodbye ends the call too: prompting again only repeats the goodbye.
+            if (item.name === 'end_call' && (r.data.allow || !r.ok)) {
                 // The server agrees the order is complete: hang up once the goodbye has been heard.
                 call.ending = true;
                 call.endReason = args.reason === 'employee_asked' ? 'employee_asked' : 'order_complete';
@@ -398,6 +400,12 @@
             dc.addEventListener('open', function () {
                 me.connectedAt = Date.now();
                 me.timer = window.setInterval(tick, 1000);
+                // The live call's heartbeat (see call-panel.js): a call that stops beating is closed by the server.
+                me.beat = window.setInterval(function () {
+                    if (call !== me || !me.callNo || !urls.heartbeat) { return; }
+                    post(urls.heartbeat, { call: me.callNo, transcript: JSON.stringify(me.transcript.filter(function (l) { return l.text !== ''; })) })
+                        .then(function (r) { if (r.status === 409 && call === me) { hangUp('This call continued in another window.', 'superseded'); } }, function () { /* next beat */ });
+                }, Math.max(3, Number(limits.heartbeatSeconds) || 20) * 1000);
                 root.setAttribute('data-called', '1');
                 buttons('live');
                 setState('Speaking…', 'speaking');
@@ -413,15 +421,16 @@
             });
             return pc.createOffer().then(function (offer) {
                 return pc.setLocalDescription(offer).then(function () {
-                    return window.fetch(urls.connect, {
-                        method: 'POST', body: offer.sdp, credentials: 'same-origin',
-                        headers: { 'Content-Type': 'application/sdp', 'X-CSRF-Token': token(), 'X-Requested-With': 'fetch' }
-                    });
+                    var headers = { 'Content-Type': 'application/sdp', 'X-CSRF-Token': token(), 'X-Requested-With': 'fetch' };
+                    if (lastCall) { headers['X-Replaces-Call'] = String(lastCall); }
+                    return window.fetch(urls.connect, { method: 'POST', body: offer.sdp, credentials: 'same-origin', headers: headers });
                 });
             }).then(function (r) {
                 if (!r.ok) {
                     return r.json().catch(function () { return {}; }).then(function (d) { throw new Error(d.error || 'The call could not start.'); });
                 }
+                me.callNo = Number(r.headers.get('X-Call')) || null;
+                lastCall = me.callNo;
                 return r.text();
             }).then(function (sdp) {
                 if (call === me) { return pc.setRemoteDescription({ type: 'answer', sdp: sdp }); }
@@ -437,6 +446,7 @@
         if (!me) { return; }
         call = null;
         window.clearInterval(me.timer);
+        window.clearInterval(me.beat);
         window.clearTimeout(me.endTimer);
         try { if (me.dc) { me.dc.close(); } } catch (e) { /* closed */ }
         try { if (me.pc) { me.pc.close(); } } catch (e) { /* closed */ }
@@ -449,6 +459,7 @@
         [me.micMeter, me.aiMeter].forEach(function (m) { if (m && m.ctx) { m.ctx.close(); } });
         if (me.connectedAt) {
             post(urls.callDone, {
+                call: me.callNo || '',
                 seconds: Math.round((Date.now() - me.connectedAt) / 1000),
                 reason: reason,
                 transcript: JSON.stringify(me.transcript.filter(function (l) { return l.text !== ''; }))

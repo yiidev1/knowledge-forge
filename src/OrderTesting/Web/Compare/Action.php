@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\OrderTesting\Web\Compare;
 
 use App\OrderTesting\Application\Comparison\ComparisonScorer;
+use App\OrderTesting\Application\Comparison\ScoringPolicies;
 use App\OrderTesting\Application\Comparison\DemoOrderNormalizer;
 use App\OrderTesting\Application\Comparison\OrderComparator;
 use App\OrderTesting\Application\Practice\PracticeResultVisibility;
@@ -68,6 +69,7 @@ readonly class Action
         private DemoOrderNormalizer $demoNormalizer,
         private OrderComparator $comparator,
         private ComparisonScorer $scorer,
+        private ScoringPolicies $policies,
         /*
          * Whether this demo order is the reader's own.
          *
@@ -119,12 +121,16 @@ readonly class Action
             );
         }
 
+        // The scoring policy of THIS submitted order: the unified one when it was submitted after the
+        // unified policy went live, the earlier one before — the same answer AI Order Training gets.
+        $policy = $this->policies->forDemo($demo);
         $comparison = $this->comparator->compare(
             $this->sourceOrders->find($sourceId, $sourceOrderId),
             $this->demoNormalizer->normalize($demo),
             // Local tables only, and two bounded queries. Rendering a comparison never calls the
             // provider: the item fetch is a deliberate action with its own lock and lease.
             $this->originalItems->read($sourceId, $sourceOrderId),
+            $policy,
         );
 
         return $this->viewRenderer
@@ -137,7 +143,7 @@ readonly class Action
                 'attempt' => $attempt,
                 'comparison' => $comparison,
                 // One comparison, one score, both realms. Nothing about the reader enters this.
-                'score' => $this->scorer->score($comparison),
+                'score' => $this->scorer->score($comparison, $policy),
             ]);
     }
 

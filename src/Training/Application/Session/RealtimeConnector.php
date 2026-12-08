@@ -16,6 +16,7 @@ use function is_scalar;
 use function is_string;
 use function json_decode;
 use function json_encode;
+use function rtrim;
 use function sprintf;
 use function trim;
 
@@ -54,6 +55,7 @@ final readonly class RealtimeConnector
         private string $model,
         private string $voice,
         private string $turnDetection = 'semantic_high',
+        private string $baseUrl = 'https://api.openai.com/v1',
     ) {}
 
     public function isConfigured(): bool
@@ -67,7 +69,7 @@ final readonly class RealtimeConnector
         $secret = $this->clientSecret($this->session($scenario));
 
         try {
-            $response = $this->http->request('POST', 'https://api.openai.com/v1/realtime/calls', [
+            $response = $this->http->request('POST', rtrim($this->baseUrl, '/') . '/realtime/calls', [
                 'headers' => ['Authorization' => 'Bearer ' . $secret, 'Content-Type' => 'application/sdp'],
                 'body' => $offerSdp,
                 'http_errors' => false,
@@ -89,7 +91,7 @@ final readonly class RealtimeConnector
     private function clientSecret(array $session): string
     {
         try {
-            $response = $this->http->request('POST', 'https://api.openai.com/v1/realtime/client_secrets', [
+            $response = $this->http->request('POST', rtrim($this->baseUrl, '/') . '/realtime/client_secrets', [
                 'headers' => ['Authorization' => 'Bearer ' . $this->apiKey, 'Content-Type' => 'application/json'],
                 'body' => json_encode(['expires_after' => ['anchor' => 'created_at', 'seconds' => 60], 'session' => $session], JSON_THROW_ON_ERROR),
                 'http_errors' => false,
@@ -284,7 +286,7 @@ final readonly class RealtimeConnector
             # Finishing the order
             - When the employee asks whether you want anything else — "Anything else?", "Is that everything?", "Will that complete your order?", "Can I get you anything else?" — first check the order above: if an item, a quantity or a choice has not been said yet, say it now, naturally. Only when everything has been said, answer in your own words that that's all (for example "No, that's all, thanks.").
             - Let them read the order back, and correct anything that is wrong.
-            - The call is over only when every item and choice has been given AND the employee has wrapped up (confirmed or read back the order, told you the time, or said goodbye). Then say a short goodbye in a few words ("Thanks, bye!") and call end_call with reason order_complete. If the employee clearly ends the call, say goodbye and call end_call with reason employee_asked.
+            - The call is over only when every item and choice has been given AND the employee has wrapped up (confirmed or read back the order, told you the time, or said goodbye). Then say a short goodbye in a few words ("Thanks, bye!") — never announce or describe it ("let me say goodbye") — and call end_call with reason order_complete. Say goodbye once. If the employee clearly ends the call, say goodbye and call end_call with reason employee_asked.
             - Never call end_call just because someone said "thank you", "okay" or "anything else".
 
             # Start of the call

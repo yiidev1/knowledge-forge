@@ -261,6 +261,13 @@ final class Environment
         'AI_TRAINING_MAX_CALL_SECONDS' => ['type' => 'int', 'default' => 600, 'min' => 60, 'max' => 3600],
         'AI_TRAINING_SILENCE_ASK_SECONDS' => ['type' => 'int', 'default' => 25, 'min' => 5, 'max' => 300],
         'AI_TRAINING_SILENCE_END_SECONDS' => ['type' => 'int', 'default' => 20, 'min' => 5, 'max' => 300],
+        // A live call proves it is alive with a heartbeat from the trainee's browser (every quarter of this, at
+        // most 20 s). A call silent for longer than this — a crashed or closed browser, a lost connection —
+        // is treated as disconnected: the attempt stays open and resumable, the trainee gets Call Again.
+        'AI_TRAINING_CALL_STALE_SECONDS' => ['type' => 'int', 'default' => 120, 'min' => 10, 'max' => 3600],
+        // The voice provider's API base. Only ever changed for automated tests, which point it at a local stand-in
+        // so that no request reaches OpenAI.
+        'AI_TRAINING_REALTIME_BASE_URL' => ['type' => 'string', 'default' => 'https://api.openai.com/v1'],
 
         // The receipt endpoint of that same order-data API, with its own credential so it can be
         // rotated on its own. Both default to empty, and an empty token means the View Receipt column
@@ -353,6 +360,11 @@ final class Environment
         // segment named `mix_orders` — see DemoOrderDirectory — but configuration should not rely on
         // that alone. Production sets this explicitly in its own `.env`.
         'ORDER_TESTING_DEMO_ORDERS_DIR' => ['type' => 'string', 'default' => '@runtime/order-testing/demo_mix_orders'],
+        // When the unified order scoring (version 2: Customer 15, Order 20, Delivery address 15, Items 50)
+        // went live, as a UTC date-time ("2026-12-08 12:00:00"). Orders submitted from then on are scored
+        // with it in Manage Orders, Practice Orders and AI Order Training; orders submitted before keep the
+        // earlier method, so no result ever shown changes. Empty = not live yet (everything stays version 1).
+        'ORDER_SCORING_V2_SINCE' => ['type' => 'string', 'default' => ''],
         // How long one Demo URL click holds its source order. Only one attempt may be open per store
         // and source order at a time — Order58 returns no correlation token, so the open attempt is the
         // only thing that can attribute an arriving demo order to a person. Without an expiry, one

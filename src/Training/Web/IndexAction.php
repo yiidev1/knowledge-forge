@@ -49,6 +49,7 @@ readonly class IndexAction
         private SyncSettings $settings,
         private DbTrainingAttemptRepository $attempts,
         private TestActorInterface $testActor,
+        private int $callStaleSeconds = 120,
     ) {}
 
     public function __invoke(ServerRequestInterface $request): ResponseInterface
@@ -79,6 +80,9 @@ readonly class IndexAction
             $surface->agentScope ? $this->testActor->initiatorId() : null,
         );
 
+        // The reader's OWN training state per order (staff train too): Start / Resume / Start New Training.
+        $trainingStates = $this->attempts->trainingStatesFor($keys, AttemptOwnership::typesFor($this->testActor->initiatorType()), $this->testActor->initiatorId(), $this->clock->now(), $this->callStaleSeconds);
+
         // The agent mount's Score column: the reader's own latest scored attempt per order, one query.
         $latestScores = $surface->agentScope
             ? $this->attempts->latestScoresFor($keys, AttemptOwnership::typesFor($this->testActor->initiatorType()), $this->testActor->initiatorId())
@@ -103,6 +107,7 @@ readonly class IndexAction
             'today' => $this->clock->now()->setTimezone($this->timeZone->zone())->format('Y-m-d'),
             'activeJobs' => $surface->canSync ? $this->activeJobs() : [],
             'attemptCounts' => $attemptCounts,
+            'trainingStates' => $trainingStates,
             'latestScores' => $latestScores,
         ];
 

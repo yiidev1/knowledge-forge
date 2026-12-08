@@ -6,6 +6,7 @@ namespace App\OrderTesting\Web\Receipt;
 
 use App\OrderTesting\Application\Comparison\DemoOrderNormalizer;
 use App\OrderTesting\Application\Comparison\OrderComparator;
+use App\OrderTesting\Application\Comparison\ScoringPolicies;
 use App\OrderTesting\Application\Comparison\ReceiptComparison;
 use App\OrderTesting\Application\Practice\PracticeResultVisibility;
 use App\OrderTesting\Domain\DemoOrder;
@@ -62,6 +63,7 @@ readonly class Action
         private StoreReaderInterface $stores,
         private DemoOrderNormalizer $demoNormalizer,
         private OrderComparator $comparator,
+        private ScoringPolicies $policies,
         /*
          * Whether this demo order is the reader's own.
          *
@@ -109,6 +111,7 @@ readonly class Action
             // Local tables only, and two bounded queries. Rendering a receipt never calls the provider:
             // the item fetch is a deliberate action elsewhere, with its own lock and lease.
             $this->originalItems->read($sourceId, $sourceOrderId),
+            $this->policies->forDemo($demo),
         );
 
         return $this->viewRenderer

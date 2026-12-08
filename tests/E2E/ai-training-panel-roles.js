@@ -147,7 +147,11 @@ async function reader(browser, p, label, mount, actor, opts = {}) {
         await reader(browser, tr.p, 'Trainee (signed in through Order58)', '/agent/ai-training', { type: 'TRAINEE', id: U.__kf_e2e_tr_trainee__.admin_id }, { complete: true });
         await tr.ctx.close();
 
+        const traineeDone = sql("SELECT public_id FROM ai_training_attempts WHERE actor_type='TRAINEE' AND status='COMPLETED' AND account_id=" + S + ' ORDER BY id DESC LIMIT 1');
         const ag = await signIn(browser, '__kf_e2e_tr_agent__'); watch(ag.p);
+        await ag.p.goto(BASE + '/agent/ai-training?store=' + S, { waitUntil: 'networkidle0' });
+        const forged = await ag.p.evaluate(async (u) => { const t = document.querySelector('input[name="_csrf"]').value; const out = {}; for (const a of ['cancel', 'finish', 'call-done']) { const r = await fetch(u + a, { method: 'POST', headers: { Accept: 'application/json', 'X-CSRF-Token': t }, body: new FormData() }); out[a] = r.status; } return out; }, '/agent/ai-training/session/' + traineeDone + '/');
+        check('another user\'s session cannot be cancelled, finished or written through direct requests (404, row unchanged)', forged.cancel === 404 && forged.finish === 404 && forged['call-done'] === 404 && sql("SELECT status FROM ai_training_attempts WHERE public_id='" + traineeDone + "'") === 'COMPLETED', JSON.stringify(forged));
         await reader(browser, ag.p, 'Agent (signed in through Order58)', '/agent/ai-training', { type: 'AGENT', id: U.__kf_e2e_tr_agent__.admin_id });
         check('an agent cannot use the staff mount\'s status address', (await statusOn(ag.p, '/ai-training/session/' + '0'.repeat(32) + '/status')) !== 200);
         await ag.ctx.close();

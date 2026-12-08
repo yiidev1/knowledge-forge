@@ -44,6 +44,7 @@ final readonly class ResultsController
         private DbTrainingAttemptRepository $attempts,
         private TrainingScorer $scorer,
         private ConnectionInterface $connection,
+        private int $callStaleSeconds = 120,
     ) {}
 
     /** GET …/order/{source}/{sourceId}/{orderId}/results */
@@ -68,7 +69,8 @@ final readonly class ResultsController
             $mine ? $this->testActor->initiatorId() : null,
         );
 
-        return $this->render('results', ['order' => $order, 'attempts' => $attempts]);
+        // A call whose browser went away is shown as disconnected (Awaiting order submission), not In progress.
+        return $this->render('results', ['order' => $order, 'attempts' => $attempts, 'now' => new \DateTimeImmutable(), 'staleSeconds' => $this->callStaleSeconds]);
     }
 
     /**
@@ -84,13 +86,15 @@ final readonly class ResultsController
         }
 
         [$demo, $comparison] = $this->compared($attempt);
+        // The result as it was scored: the policy its saved result names (v1 when it names none).
+        $policy = $demo === null ? null : $this->scorer->policyFor($attempt, $demo);
 
         return $this->render('result', [
             'attempt' => $attempt,
             'storeName' => $this->storeName($attempt),
             'demo' => $demo,
             'comparison' => $comparison,
-            'score' => $comparison === null ? null : $this->scorer->score($comparison),
+            'score' => $comparison === null ? null : $this->scorer->score($comparison, $policy),
         ]);
     }
 
@@ -139,7 +143,7 @@ final readonly class ResultsController
 
         $demo = DbDemoOrderRepository::fromRow($row);
 
-        return [$demo, $this->scorer->comparison($attempt, $demo)];
+        return [$demo, $this->scorer->comparison($attempt, $demo, $this->scorer->policyFor($attempt, $demo))];
     }
 
     private function storeName(TrainingAttempt $attempt): string

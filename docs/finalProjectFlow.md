@@ -1183,6 +1183,52 @@ panel ends the call and leaves a "Continue this training" link to the session pa
 call. Requires HTTPS (or `localhost`/`127.0.0.1`): on `http://knowledge-forge.local` the fallback is used.
 `SecurityHeadersMiddleware` now also sends `microphone=(self)` for the listing path `/(agent/)?ai-training`.
 
+**Lifecycle (2026-12-08).** One row in `ai_training_attempts` is one training session for one person and one order
+(`source`, `account_id`, `source_order_id` — the full identity); the stage is DERIVED from existing columns, no new
+column or migration (`TrainingAttempt::stage()`):
+
+| Stage | Stored as | Listing (reader's own) | Counted? |
+|---|---|---|---|
+| Not started | no open row | **Start Training** (or **Start New Training** after a result) | — |
+| Ready to start (draft) | `OPEN`, `call_started_at` NULL | **Resume Training** · "Ready to start" | no attempt, no result |
+| In progress | open, `call_status` IN_CALL, `call_started_at` set | **Resume Training** · "In progress" | attempt |
+| Awaiting order submission | open, call ENDED (or `AWAITING` after a Finish that found no order) | **Resume Training** · "Awaiting order submission" | attempt |
+| Evaluating | inside one Finish request (import → match → score → conditional `complete()`); nothing persisted until it succeeds | — | — |
+| Completed | `COMPLETED` + score | **Start New Training** | attempt + result |
+| Cancelled | `CANCELLED` (explicit, two-step) | Start (New) Training | a cancelled draft: nothing; a cancelled started attempt: history only |
+
+- **Start / resume:** `openOrCreate()` reuses the person's open session (across their agent/trainee types); a UNIQUE key on
+  (person, order, open slot) makes a double click, a second tab or two simultaneous requests resume the same row.
+- **The attempt starts** when the first call connects (`markCallConnected()`: atomic; sets `call_started_at` only the first
+  time and counts the connection), so Call Again never adds an attempt or moves the start. A call that fails before the
+  provider answers counts nothing.
+- **Closing the panel, reloading, closing the browser or losing the connection never cancels**; the call is hung up and
+  its record saved (`call-done` is sent with `keepalive`), the session stays resumable. Only Cancel Training cancels.
+- **Results:** View (n) counts COMPLETED results only (staff: everyone's; agent/trainee: their own); when there are counted
+  attempts but no result yet, the cell links to the history ("No results yet · history"). The results page lists counted
+  attempts only (drafts never), numbered per trainee in start order, dated by their first call, with their stage.
+- **Panel:** a resumed session that already had calls offers Call Again (never claims a live call); the row behind the
+  panel follows the session (label + stage chip) without a reload.
+- **Disconnected calls (crash, closed browser, lost network, shut-down computer):** every connected call gets a NUMBER
+  (`X-Call` on the connect answer). While live, the browser POSTs `…/session/{id}/heartbeat` (every quarter of
+  `AI_TRAINING_CALL_STALE_SECONDS`, default 120 s, at most 20 s) with the conversation so far, kept in
+  `state_json.live`. A call not heard from within the limit is DISCONNECTED: shown as "Awaiting order submission"
+  (derived, `TrainingAttempt::hasLiveCall()`), and closed on the next resume/page/connect (`settleStaleCall()`:
+  ENDED, reason `disconnected`, ended at its last heartbeat, saved words folded into the transcript, attempt OPEN,
+  first start time and call count unchanged) — the trainee presses Call Again. Nothing depends on unload events.
+  A second window cannot start a second call while one is really live (409, checked BEFORE the paid provider
+  request); a browser replacing its own previous call names it (`X-Replaces-Call`). Heartbeats and call-done name
+  their call: a late event from an older call adds its words once (per-call counts in `state_json.folded`) and
+  never ends a newer call. Call writes are transactional (`SELECT … FOR UPDATE`).
+- **Practice Order tab reuse:** within one listing page, Resume Training and Open Practice Order bring back the tab
+  already opened for that order (`closed`/`focus()` stay usable across origins) and never reload it. After the
+  listing page is reloaded the reference is gone, so a resume opens a fresh tab — finding a tab by name would need
+  the Order58 page to keep `window.opener`, which is deliberately cut (reverse-tabnabbing protection).
+- **Evaluation failure:** an exception while comparing/scoring answers 500 JSON, saves nothing and leaves the attempt
+  open; Finish can be pressed again. `complete()` stays conditional, so a retry never scores twice.
+- **Tests and the provider:** `AI_TRAINING_REALTIME_BASE_URL` (default `https://api.openai.com/v1`) exists so the
+  browser tests point the server at a local stand-in — no request reaches OpenAI.
+
 **Completion.** While the panel is open it calls `GET …/session/{id}/status` (`ai-training.session.status`,
 `agent.ai-training.session.status`; owner-only like every session route) every 10 s for at most 15 minutes. The
 server only globs the demo-order directory for `{sourceOrderId}-*.json` files modified since this practice opened
@@ -1202,20 +1248,27 @@ once it has been heard (12 s safety); both = **Training Completed** with the sco
 **The customer (scenario version 2, `ExpectedOrderReader`).** Built from the original order through the comparison's
 own `OrderNormalizer`, so conversation and scoring see the same values:
 
-| Original order source | Normalized (`OrderNormalizer`) | AI customer is told | Compared (Order Comparison) | Scored |
+| Original order source | Normalized (`OrderNormalizer`) | AI customer is told | Compared (Order Comparison) | Scored — version 2 (version 1) |
 |---|---|---|---|---|
-| `type` | `orderType` | pickup / delivery | Order details → Order type | yes (Order section, 40) |
-| `payment_method` | `paymentMethod` | cash / credit card (method only; never card digits — "pay with the card at the door/pickup") | Order details → Payment method | yes (Order section) |
+| `type` | `orderType` | pickup / delivery | Order details → Order type | yes — Order details 20, Order type 45 of it (v1: Order section, 40 of 130) |
+| `payment_method` | `paymentMethod` | cash / credit card (method only; never card digits — "pay with the card at the door/pickup") | Order details → Payment method | yes — Order details, Payment method 45 of it (v1: Order section) |
 | card last four / expiry | `cardLastFour`, `expiryDate` | nothing | Card (display only) | no |
-| `data.reservation.first_name/last_name` | `customer.displayName()` | the name, or "not on the order — never make one up" | Customer → Name | no (unchanged) |
-| `data.reservation.phone` | `customer.phone` | 516-555-0142 style, or "not on the order" | Customer → Phone | no |
-| `data.reservation.instruction` | `customer.instructions` | an order note, mentioned once | — | no |
-| `data.shipping.destination_address` (+ `street2`, or city/state/zip when no destination) | `address.*` (street line is redacted from stored orders) | the full address line and unit (delivery only) | Delivery address fields | no (unchanged) |
-| item lines (`comparison_json`): product, qty, combinations, additionals, instructions | `NormalizedItem` | each item with its quantity and its OWN choices under it | Order items | yes (Items section, 90) |
+| `data.reservation.first_name/last_name` | `customer.displayName()` | the name, or "not on the order — never make one up" | Customer → Customer name | yes — Customer details 15 (v1: no) |
+| `data.reservation.phone` | `customer.phone` | 516-555-0142 style, or "not on the order" | Customer → Phone | no — filled in automatically by Order58 |
+| `data.reservation.instruction` | `customer.instructions` | an order note, mentioned once | Order details → Order note | yes — Order note 10 of Order details (v1: no) |
+| `data.shipping.destination_address` (+ `street2`, or city/state/zip when no destination) | `address.*` (street line is redacted from stored orders) | the full address line and unit (delivery only) | Delivery address fields | yes — Delivery address 15, delivery only (v1: no) |
+| item lines (`comparison_json`): product, qty, combinations, additionals, instructions | `NormalizedItem` | each item with its quantity and its OWN choices under it | Order items | yes — Order items 50 (v1: Items 90 of 130) |
 | prices, taxes, fees, totals | totals | never spoken | Totals | no |
 
 Missing fields stay null and the customer is told it does not have them. Earlier attempts keep their version 1
 scenario (invented name/phone/street, items via `next_order_item`), which the voice session still understands.
+
+**Scoring.** A training result is scored by the same engine and the same policy as Manage Orders and Practice Orders
+([§5.14.5 C2](#mod-order-testing)): the same submitted order gets the same score on all three pages. A new result
+saves `result_json.version` and its breakdown (`TrainingScorer::breakdown()`); a completed result is always read with
+the version it saved, and results saved before versions existed are version 1 — the earlier training formula
+(Order items 90 + Order details 40 of the engine's sections, `TrainingScorer::SCORED`), labelled "Earlier scoring
+method (v1)" on the result page. Nothing already stored is recalculated or overwritten.
 
 **The voice session (`RealtimeConnector::sessionV2`, model and voice unchanged: `gpt-realtime-2.1` / `marin`).** The
 whole customer goes into the session instructions ONCE (`instructionsV2`), so there is no per-item tool round trip;
@@ -7572,7 +7625,7 @@ Workflow:
 | Layer | File | Class::method | Responsibility |
 |---|---|---|---|
 | Config | `config/common/di/order-testing.php` | — | Wires every port in this module. Resolves `DemoOrderDirectory` from `params['app/order-testing']['demoOrdersDir']` through the alias resolver. Names the single lock file `@runtime/order-testing-import.lock`. Passes `attemptTtlMinutes` to `TestAttemptService`. |
-| Config | `config/common/params.php` (`app/order-testing`), `src/Environment.php` | — | Environment variable **names** `ORDER_TESTING_DEMO_ORDERS_DIR` (string; spec default `@runtime/order-testing/demo_mix_orders`) and `ORDER_TESTING_ATTEMPT_TTL_MINUTES` (int; default 60, min 5, max 1440). |
+| Config | `config/common/params.php` (`app/order-testing`), `src/Environment.php` | — | Environment variable **names** `ORDER_TESTING_DEMO_ORDERS_DIR` (string; spec default `@runtime/order-testing/demo_mix_orders`), `ORDER_TESTING_ATTEMPT_TTL_MINUTES` (int; default 60, min 5, max 1440) and `ORDER_SCORING_V2_SINCE` (string, UTC date-time; default empty = unified scoring not live; see §5.14.5 C2). |
 | Console | `src/OrderTesting/Console/ImportDemoOrdersCommand.php` | `execute()` | `kf:order-testing:import-demo-orders [--limit=N] [--dry-run]`. Calls `DemoOrderSyncService`. |
 | Console | `src/OrderTesting/Console/BackfillPaymentDetailsCommand.php` | `execute()`, `orders()`, `demo()`, `merge()` | `kf:order-testing:payment-details:backfill [--write] [--source=orders\|demo\|both] [--store=ID]`. Adds card last four, expiry and billing ZIP into stored payloads. Dry run unless `--write` is given. |
 | Application (import) | `src/OrderTesting/Application/DemoOrderSyncService.php` | `sync(?int $limit): SyncOutcome` | Resolves the directory, takes a non-blocking `flock` on the lock file, runs the importer and always releases the lock in `finally`. Has three outcomes: ran, busy or unusable. |
@@ -7779,7 +7832,12 @@ flowchart TD
   - `status()`: both null → `Match`; only original null → `ExtraInDemo`; only demo null → `MissingInDemo`; otherwise equal → `Match`, else `Different`.
   - There is no fuzzy matching anywhere.
 
-##### C. Scoring rules — exact (`ComparisonScorer`)
+##### C. Scoring rules — exact (`ComparisonScorer`) — version 1
+
+> **Version 1 is the earlier method.** It applies only to orders submitted in Order58 **before** `ORDER_SCORING_V2_SINCE`
+> (and to every order while that setting is empty). Orders submitted at or after it use the unified **version 2** in
+> [C2](#mod-order-testing) below, on Manage Orders, Practice Orders and AI Order Training alike. Nothing here was
+> changed: a result already shown keeps its number.
 
 **Sections and weights.** Each section has a relative weight, `RELATIVE_SECTION_WEIGHTS`. `weighting()` turns these into shares of 100 by computing `weight / 180 × 100`:
 
@@ -7857,7 +7915,163 @@ Other display rules:
 - **Compare-page tones**: ≥ 90 `good`, ≥ 70 `fair`, otherwise `poor`. The overall badge is `unknown` when the overall is `null`.
 - Practice Results uses a **different** band scale (§5.15.5).
 
-##### D. Worked examples
+##### C2. Unified scoring — version 2 (Manage Orders, Practice Orders and AI Order Training)
+
+**In plain words.** Every submitted order is marked out of 100 by one set of rules, wherever it is looked at. Half
+the marks are for the products (the right products, the right quantities, the right size and extras, the right
+instructions). The other half is for the customer's name, the order details (pickup or delivery, cash or card, the
+order note) and, for a delivery, the address. Something the original order does not have is not marked: its share
+goes to the rest — but something the trainee adds that would change the order or the delivery (a product, a size,
+an extra, an instruction, an apartment number, an order note the customer never gave) counts as wrong. A
+missing product costs its whole line, and a product nobody ordered also costs a whole line, so adding things
+always lowers a score. Writing the same thing differently ("Ave" for "Avenue", "take-out" for
+"pickup", "please" in an instruction) is not a mistake. The phone number (filled in automatically), the card, the
+prices and the totals are shown but never marked. Serious mistakes are listed under the score for review; they do not
+change it, and there is no pass/fail rule.
+
+**Which version applies** (`ScoringPolicies`, one rule for every module). The setting `ORDER_SCORING_V2_SINCE` (UTC
+date-time, `params['app/order-testing']['scoringV2Since']`, bound in `config/common/di/order-testing.php`) is the
+go-live moment. An order submitted in Order58 at or after it (`DemoOrder::$orderCreatedAt`) is scored by version 2;
+before it, by version 1 ([C](#mod-order-testing)). Empty or unreadable = version 2 is not live and every order stays
+version 1. An order without a submission time also stays version 1 (it cannot be proved to be new). Locally the
+setting is `ORDER_SCORING_V2_SINCE="2026-12-08 00:00:00"` (set 2026-12-08); the Web test suite pins the same value
+for its own server (`tests/Web.suite.yml`), so its results never depend on `.env`. Manage Orders and Practice Orders store no
+score (it is computed per view), so the same order always gets the same version. AI Order Training saves
+`result_json.version` with each new result and reads a completed result with the version it saved (no version saved
+= version 1) — a result is never rescored under a newer method (`TrainingScorer::policyFor()`).
+
+**Sections** (`ComparisonScorer::V2_SECTIONS`). Whether a section applies is decided from the **original** order only;
+what was typed can never switch a section on or off.
+
+| Section | Weight | Applies when |
+|---|---|---|
+| Customer details (`Customer`) | 15 | the original has a customer name |
+| Order details (`Order`) | 20 | always (at least one of its fields is on the original) |
+| Delivery address (`Delivery address`) | 15 | the original is a delivery (`EquivalenceRules::orderType()` = delivery) and holds an address |
+| Order items (`Order items`) | 50 | always — an original with no products is not scorable at all |
+| Totals | — | never scored (shown for reference) |
+
+A section that does not apply leaves the denominator; the others share its weight in proportion. A pickup order:
+Customer 15/85 = **17.65**, Order 20/85 = **23.53**, Items 50/85 = **58.82**. The page prints the shares that applied.
+
+**Fields inside a section** (`V2_FIELDS`, each section's own 100; fields the original holds share it):
+
+| Section | Field: weight | Not scored (shown only) |
+|---|---|---|
+| Customer details | Customer name 100 | Phone ("Filled in automatically"), Email, Customer count |
+| Order details | Order type 45 · Payment method 45 · Order note 10 | Status; Card, Expiration date, Billing ZIP |
+| Delivery address | Street address 50 · Unit 10 · City 15 · State 10 · ZIP code 15 | Destination (the one-line address, used only to read the parts) |
+
+Field states: `Match` earns its weight; `Different` or `MissingInDemo` (the original has it, the submitted order not)
+earns 0; blank on both sides = not shown, not counted. `ExtraInDemo` (only the submitted order has it):
+- **Unit** and **Order note** (`ComparisonScorer::V2_EXTRA_COUNTS`): **counted as wrong** — an apartment the customer
+  never gave sends the driver to the wrong door, a note the customer never asked for changes the order. Its weight
+  joins the section (a delivery with no unit on the original and "Apt 5" typed: Address 90%). A "note" that is only
+  "please" / "thank you" is not a note. The page words the row "Not on the original (counted)".
+- every other field (a customer name, city or ZIP the source lacks): shown, **not charged** — the source often
+  lacks it.
+- **Genuinely not applicable** is decided before any of this: a section that does not apply (the address of a
+  pickup, the customer details of an order with no name) never charges anything typed into it.
+
+Section % = earned ÷ weight in play.
+
+**Address parts** (`AddressParts::of()`): structured fields first; otherwise read from the one-line address
+("61 Test Avenue, Freeport, NY 11520, USA" → street, city, state, ZIP; a trailing country is dropped). The original's
+street line is redacted from stored orders, so its one-line address is normally where the street is found. A street
+field holding the whole line (an address picker writes that into Order58's street field) is read the same way. Units
+come from the unit field, a comma part that is only a unit ("61 Test Avenue, Apt 2, Freeport…"), or the end of the
+street line ("61 Test Ave Apt 2B", "#4", "Suite 200", "101 S Bergen Pl 2nd Fl", "Floor 3", "Bldg 3") — a label AND a
+number or single letter at the very end, so "100 2nd Ave", "12 Floral Ave" and "1 Unit Rd" stay street names.
+
+**Units compared** (`EquivalenceRules::unitsEqual()`): apartment / unit / suite / room / "#" are one kind ("Apt 2" =
+"#2" = "Unit 2" = "Suite 2" = "2"; "Apt 2B" = "apt 2-b"; "Apt 02" = "Apt 2"); floors another ("2nd Fl" = "2nd Floor"
+= "Floor 2" = "Fl. 2" = "second floor"); buildings a third ("Bldg 3" = "Building 3"). Never equal: different numbers
+("Apt 2" ≠ "Apt 12"), an apartment and a floor ("Apt 2" ≠ "2nd Fl"), two floors, a building on one side only, other
+words that differ. A floor written beside an apartment both sides agree on, on one side only, is a description
+("Apt 2" = "Apt 2, 3rd Fl").
+
+**Order items.**
+1. **Combine identical lines first** (`ItemConsolidator`, both sides): same product (catalogue id, else name), same
+   size/combination, same extras, same instruction (filler words ignored), same deleted flag → one line, quantities
+   added (two lines of Egg Roll ×1 = Egg Roll ×2). The same product with different options stays separate lines.
+2. **Pair** the lines (`ItemMatcher`, unchanged: catalogue id, then name).
+3. **Every line on either side is one unit.** A paired line earns its facet value (0–1). A missing product earns 0. A
+   product that was not ordered earns 0 **and adds a unit**, so it always lowers the score. A wrong product is one
+   missing line plus one extra line.
+4. **Facets of a paired line** (`V2_FACETS`): Product 20 · Quantity 40 · Size/combination 15 · Extras/add-ons 15 ·
+   Item instructions 10. A facet blank on both sides is not in play; the line's value = earned ÷ weight in play. A size,
+   extra or instruction that only the submitted order has **is in play and charged** (never ignored). Unit price,
+   Options and Product SN are not scored.
+5. Items % = Σ units ÷ number of units × 100.
+
+**Not scorable** (overall `null`, the reason shown, never 0 and never 100): no original in the mirror; the original's
+lines not fetched (or the last fetch failed with nothing stored); the original has no products.
+
+**Overall** = Σ(section % × weight) ÷ Σ(weights of the sections that apply), clamped to 0–100. The engine does not
+round. Every page prints the same whole percentage (`ComparisonScore::displayPercent()`: half up, never 0 for a
+non-zero score, never 100 for an imperfect one) — Manage Orders, Practice Orders and AI Order Training alike; a new
+training result stores that figure as its `score` and the exact value (two decimals) in its breakdown.
+
+**Equivalent writing** (`EquivalenceRules`) — formatting is forgiven, a different value is always different:
+
+| Field | Accepted as equal |
+|---|---|
+| everything | case, punctuation, repeated spaces |
+| Customer name | word order and an honorific ("Carter, Jamie" = "Mr. Jamie Carter"); "Jamie Carver" ≠ "Jamie Carter" |
+| Order type | delivery / pickup ("take-out", "pick up", "carry out", "to go") / dine-in |
+| Payment method | cash / card ("credit card", "debit", "visa" …) |
+| Order note, item instruction | "please", "pls", "plz", "thanks", "thank you", "kindly" ignored |
+| Street | USPS suffixes and directions ("Avenue" = "Ave", "North" = "N" …) |
+| Unit | "Apt 2" = "#2" = "Unit 2" = "2"; "2nd Fl" = "Floor 2" (see Units compared) |
+| State | full name = code ("New York" = "NY") |
+| ZIP | first five digits (ZIP+4 = ZIP) |
+
+**Serious mistakes** (`ComparisonScore::$criticalErrors`, listed under the score by `UnifiedScoringExplained`): wrong
+order type; wrong payment method; wrong or missing street or ZIP on a delivery; missing products; products added that
+were not ordered. They never change the percentage.
+
+**Worked examples** (all in `tests/Unit/OrderTesting/UnifiedScoringTest.php`; base = a delivery with a name, note,
+full address and three lines: Egg Roll ×2, Pizza ×1 Large + Extra cheese + "Well done", Soda ×3):
+
+| Case | Arithmetic | Overall |
+|---|---|---|
+| Everything right | — | **100.00** |
+| Wrong last name | Customer 0 → 100 − 15 | **85.00** |
+| Wrong order type | Order 55% → 100 − 9 | **91.00** |
+| Wrong street | Address 50% → 100 − 7.5 | **92.50** |
+| Egg Roll ×3 instead of ×2 | line 20/60; items (⅓+1+1)/3 = 77.78% → 50 + 38.89 | **88.89** |
+| Pizza Small instead of Large | line 85/100; items 95% | **97.50** |
+| An extra on Egg Roll (original has none) | line 60/75 = 0.8; items 93.33% | **96.67** |
+| Soda missing | items 2/3 | **83.33** |
+| One extra product | items 3/4 | **87.50** |
+| Spring Roll instead of Egg Roll | 4 units: 0+1+1+0 → items 50% | **75.00** |
+| Pickup original, Egg Roll ×3 | (77.78×50 + 100×35) / 85 | **86.93** |
+| An apartment the original delivery does not have | Address 90% → 100 − 1.5 | **98.50** |
+| An order note the original does not have | Order 90% → 100 − 2 | **98.00** |
+| Everything wrong | — | **0.00** |
+| The regression pair (#15275271 / demo #16635331) | no customer name → Customer N/A; Order 100, Address 100, Items 4.8333/7 = 69.05% → (2000 + 1500 + 3452.4)/85 | **81.79** (version 1: 79.80) |
+
+**Code map.** `src/OrderTesting/Application/Comparison/`: `ScoringPolicy` (version, labels, reference-only rows),
+`ScoringPolicies` (which version applies), `EquivalenceRules`, `AddressParts`, `ItemConsolidator`;
+`OrderComparator::compare(…, ?ScoringPolicy)` (`unifiedSections()`, consolidated items); `ComparisonScorer::score(…,
+?ScoringPolicy)` (`unifiedScore()`, `V2_SECTIONS` / `V2_FIELDS` / `V2_FACETS` — the only place weights are declared);
+`ComparisonScore::$version`, `$criticalErrors`; `src/OrderTesting/Web/UnifiedScoringExplained.php` (the label, the
+serious mistakes and the "How this score is calculated" text, printed from the weight tables). Callers that pass the
+policy: `Web/Compare/Action`, `Web/Receipt/Action`, `Application/Practice/{PractitionerScorer, PracticeHistoryBuilder,
+PractitionerHistory}`, `Training\Application\Session\TrainingScorer` (via `SessionController::finish()` and
+`ResultsController`). No database change: training already stores `result_json`.
+
+**Saved with a new training result** (`TrainingScorer::breakdown()`, in `ai_training_attempts.result_json`): `version`,
+`overall` (2 decimals), `training` (the score shown — the same whole percentage as every other page), `sections[]`
+(`title`, `percent`, `share`, `matched`, `different`, `missing`, `extra`, `scored`) and `critical[]`.
+
+**Limitations.** A customer name, city, state or ZIP only the submitted order has is shown, not charged (the source
+often lacks them). The address reader understands the US one-line format; unit words beyond the listed ones
+("Lot", "Trlr", "Penthouse", "Rear") are compared as plain words. Products are paired by catalogue id or exact
+interpreted name, so a misspelled product without a shared id is a wrong product. The abbreviation and filler lists
+are finite. Manage Orders and Practice Orders depend on Order58's submission time to pick the version.
+
+##### D. Worked examples (version 1)
 
 *Example 1* (constructed to exercise every rule; delivery order with all items synced):
 
@@ -8315,7 +8529,7 @@ Live schema facts:
 - Attempts with no demo order produce no row, and Unmatched demo orders never reach a practitioner. Both follow from the INNER join.
 - **Counts at the top:** Practitioners (distinct `type:id`), Imported results (all demo orders of the source order), Unmatched (`matched_attempt_id IS NULL`, highlighted when > 0).
 - **Scores** (`PractitionerScorer::forPage`):
-  - Nothing is stored. Each score is `normalize → compare → score` (§5.14.5 C).
+  - Nothing is stored. Each score is `normalize → compare → score` with the version that applies to the order (§5.14.5 C2 from `ORDER_SCORING_V2_SINCE`, §5.14.5 C before it).
   - The original order and its items are read once per page.
   - Budget = `300 − rows on page`. One comparison per row is reserved for **Latest**.
   - For each row in display order, `cap = min(tries, 60)`. Best is *exact* when `cap ≥ tries` and the remaining budget is ≥ cap. In that case all tries are scored and the budget goes down by cap. Otherwise only the newest try is scored.
@@ -13293,6 +13507,7 @@ The same five steps work for every screen: **URL → `routes.php` → `Web/*/Act
 | 2026-12-08 | working tree (uncommitted) | Generated by Claude Code for the project owner | Floating panel only on genuinely secure pages (fixes the panel not appearing on `http://knowledge-forge.local` with Chrome's insecure-origin flag); explained fallback on the session page; Show/Reopen the panel; card data removed from the AI customer's free text; outdated selectors in `ai-training.js` / `ai-training-realms.js` updated; Original Order sync range now at most 6 dates (`AI_TRAINING_SYNC_MAX_DATES` default 6 — Order58 refuses 7 since 2026-12-08). No migration. |
 | 2026-12-07 | working tree on `c774de4`+ (uncommitted) | Generated by Claude Code for the project owner | User Management and administrator impersonation ("Login as User"): new [§4.14](#sec-impersonation) (exact list data sources; any account status may be acted as; scoped gate exception; Operation sidebar label); session key `kf.impersonation` and the time limit (§4.3, `AUTH_IMPERSONATION_MAX_MINUTES`); permanent audit tables [impersonation_sessions](#tbl-impersonation_sessions) / [impersonation_events](#tbl-impersonation_events) (§7.50a–b, `M261207140000CreateImpersonationAudit`) and `impersonation_session_id` on `ai_training_attempts` / `order_testing_attempts` (§7.43, `M261207140100AddImpersonationSessionToAttempts`), log category `kf.impersonation` kept (§4.12); routes `admin.users`, `admin.users.impersonate`, `admin.users.sync`, `impersonation.stop` (§8.1, §8.2); Sync Users runs the existing agents sync immediately in the request (`SyncRunRepositoryInterface::startNow()`, §4.14). |
 | 2026-12-07 | working tree on `74632ba` (uncommitted) | Generated by Claude Code for the project owner | Order58 trainees: fourth realm `TRAINEE` (§4.1, §4.6, new [§4.13](#sec-trainee)); `agent_login_activity.user_type` (§7.6); `order_testing_attempts` CHECK admits TRAINEE (§7.43); trainee → agent ownership on the AI Order Training agent mount. Sign-in made Order58-only: the fallback reads the account from the Integration API (`GET /agents?search=`, `GET /agents/{admin_id}`) instead of `order58_agents`, the admin-name check asks Order58, `DbTrustedAgentDirectory` removed (§4.1, §4.2, §5.6, §10). AI Order Training itself is not yet otherwise described in this document. |
+| 2026-12-08 | working tree on `4e4285b` (uncommitted) | Generated by Claude Code for the project owner | Unified scoring (version 2) for Manage Orders, Practice Orders and AI Order Training: new [§5.14.5 C2](#mod-order-testing) (sections Customer 15 / Order 20 / Delivery address 15 / Items 50, normalisation, item facets 20/40/15/15/10, identical lines combined, extra lines and extra options charged, tolerant equivalence rules, serious-mistake indicators without pass/fail, worked examples); version 1 kept for orders submitted before `ORDER_SCORING_V2_SINCE` (new setting, empty = not live) and for saved training results; training saves `result_json.version` + breakdown; AI Training scoring table updated; an unexpected unit or order note counts as wrong; unit / suite / floor formats ("2nd Fl"); an order without a submission time keeps version 1; every page prints the same whole percentage; local `.env` go-live `2026-12-08 00:00:00`, pinned for the Web suite in `tests/Web.suite.yml`; new `tests/Web/UnifiedScoringCest.php`; the panel browser test answers the listing's "Leave site?" prompt when refreshing during a call; real-voice test (4 synthetic orders, 2026-12-08) found the AI customer saying goodbye two or three times when the order was matched during the call (its `end_call` was answered 404 because the attempt had just completed, and the panel re-prompted it) — the panel (and session page) now hang up after a goodbye once the order is placed or the tool request fails, never ask for a second goodbye, and the instructions forbid announcing it. No migration. |
 
 ### 16.1 How to keep this document current
 

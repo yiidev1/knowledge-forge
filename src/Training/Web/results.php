@@ -18,6 +18,8 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var TrainingSurface $surface
  * @var TrainingOrder $order
  * @var list<TrainingAttempt> $attempts
+ * @var DateTimeImmutable $now
+ * @var int $staleSeconds seconds without a heartbeat before a live call counts as disconnected
  */
 
 $assetManager->register(TrainingAsset::class);
@@ -40,21 +42,31 @@ $duration = static fn(?int $s): string => $s === null ? '—' : sprintf('%d:%02d
 </div>
 <div class="card">
     <?php if ($attempts === []): ?>
-        <p class="aot-empty">No training attempts yet. Press Start Training on this order to make the first one.</p>
+        <p class="aot-empty">No training attempts yet. An attempt starts when its first AI customer call connects.</p>
     <?php else: ?>
         <div class="table-wrap">
             <table class="table">
                 <thead><tr><th>Attempt</th><th>Trainee</th><th>Role</th><th>Date</th><th>Call</th><th>Score</th><th>Status</th><th></th></tr></thead>
                 <tbody>
-                <?php foreach ($attempts as $i => $a): ?>
+                <?php $seq = []; ?>
+                <?php foreach ($attempts as $a): ?>
+                    <?php
+                    // Numbered per trainee, in the order their attempts started (counted attempts only).
+                    $who = $a->actorType . ':' . $a->actorId;
+                    $seq[$who] = ($seq[$who] ?? 0) + 1;
+                    $stage = $a->stage($now, $staleSeconds);
+                    $badge = match ($stage) {
+                        'COMPLETED' => 'badge--success', 'AWAITING' => 'badge--warning', 'CANCELLED' => 'badge--muted', default => 'badge--info',
+                    };
+                    ?>
                     <tr>
-                        <td>#<?= $i + 1 ?></td>
+                        <td>#<?= $seq[$who] ?></td>
                         <td><?= Html::encode($a->actorName !== '' ? $a->actorName : '—') ?></td>
                         <td><?= Html::encode(ucfirst(strtolower($a->actorType))) ?></td>
-                        <td class="aot-nowrap"><?= Html::encode($a->createdAt->format('M j, Y g:i A')) ?> UTC</td>
+                        <td class="aot-nowrap"><?= Html::encode(($a->callStartedAt ?? $a->createdAt)->format('M j, Y g:i A')) ?> UTC</td>
                         <td><?= Html::encode($duration($a->callSeconds)) ?></td>
                         <td class="aot-strong"><?= $a->score === null ? '—' : Html::encode(rtrim(rtrim(number_format($a->score, 1), '0'), '.')) . '%' ?></td>
-                        <td><span class="badge <?= $a->status === 'COMPLETED' ? 'badge--success' : ($a->status === 'AWAITING' ? 'badge--warning' : 'badge--info') ?>"><?= Html::encode($a->statusLabel()) ?></span></td>
+                        <td><span class="badge <?= $badge ?>"><?= Html::encode(TrainingAttempt::stageLabel($stage)) ?></span></td>
                         <td><a class="btn btn--secondary btn--sm" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultRoute, ['attemptId' => $a->publicId])) ?>">View details</a></td>
                     </tr>
                 <?php endforeach; ?>

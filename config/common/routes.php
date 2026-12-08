@@ -1035,6 +1035,9 @@ return [
             Route::get('/ai-training/session/{attemptId:[0-9a-f]{32}}/status')
                 ->action([Training\SessionController::class, 'status'])
                 ->name('ai-training.session.status'),
+            Route::post('/ai-training/session/{attemptId:[0-9a-f]{32}}/heartbeat')
+                ->action([Training\SessionController::class, 'heartbeat'])
+                ->name('ai-training.session.heartbeat'),
         ),
 
 
@@ -1113,6 +1116,9 @@ return [
             Route::get('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/status')
                 ->action([Training\SessionController::class, 'status'])
                 ->name('agent.ai-training.session.status'),
+            Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/heartbeat')
+                ->action([Training\SessionController::class, 'heartbeat'])
+                ->name('agent.ai-training.session.heartbeat'),
         ),
 
     // Order58 agents: a separate authenticated realm behind RequireAgentMiddleware. Agents can select any

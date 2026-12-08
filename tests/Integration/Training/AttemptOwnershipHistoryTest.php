@@ -69,7 +69,7 @@ final class AttemptOwnershipHistoryTest extends Unit
         }
 
         $counts = $this->repo->countsFor([['case', self::STORE, self::ORDER]], AttemptOwnership::typesFor(InitiatorType::Agent), self::PERSON);
-        self::assertSame(2, $counts['case|' . self::STORE . '|' . self::ORDER] ?? 0);
+        self::assertSame(['results' => 0, 'attempts' => 2], $counts['case|' . self::STORE . '|' . self::ORDER] ?? null);
     }
 
     /** Reading across roles never rewrites history: each attempt keeps the type it was made under. */
@@ -87,7 +87,11 @@ final class AttemptOwnershipHistoryTest extends Unit
     {
         $now = new DateTimeImmutable('2026-12-07 10:00:00', new DateTimeZone('UTC'));
 
-        return $this->repo->openOrCreate('case', self::STORE, self::ORDER, $type, $actorId, 'Person ' . $actorId, ['items' => []], ['items' => []], $now)->publicId;
+        $attempt = $this->repo->openOrCreate('case', self::STORE, self::ORDER, $type, $actorId, 'Person ' . $actorId, ['items' => []], ['items' => []], $now);
+        // A counted attempt: its first call connected (a draft is not history — see TrainingLifecycleTest).
+        $this->repo->markCallConnected($attempt->id, $now);
+
+        return $attempt->publicId;
     }
 
     private function cleanup(): void

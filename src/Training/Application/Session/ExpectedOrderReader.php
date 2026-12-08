@@ -12,6 +12,7 @@ use Yiisoft\Db\Query\Query;
 use function array_filter;
 use function array_slice;
 use function implode;
+use function fmod;
 use function in_array;
 use function is_array;
 use function is_string;
@@ -190,14 +191,14 @@ final readonly class ExpectedOrderReader
      * choices, sides, sauces, extras, special instructions) as separate facts — so the customer can
      * ask for the item first and give each detail when the employee asks, like a person would.
      *
-     * @param array<string, mixed> $item a canonical item (`comparison_json`)
+     * @param array<array-key, mixed> $item a canonical item (`comparison_json`)
      *
      * @return array{qty: int|float, name: string, details: list<string>}
      */
     private static function describe(array $item): array
     {
         $qty = (float) trim((string) ($item['qty'] ?? '1'));
-        $qty = $qty <= 0 ? 1 : ($qty == (int) $qty ? (int) $qty : $qty);
+        $qty = $qty <= 0 ? 1 : (fmod($qty, 1.0) === 0.0 ? (int) $qty : $qty);
         $details = [];
 
         foreach ((array) ($item['combinations'] ?? []) as $c) {
@@ -212,7 +213,7 @@ final readonly class ExpectedOrderReader
             }
 
             $count = (float) ($a['qty'] ?? 1);
-            $option = ($count > 1 ? (string) ($count == (int) $count ? (int) $count : $count) . ' × ' : '') . trim((string) $a['optionName']);
+            $option = ($count > 1 ? (string) (fmod($count, 1.0) === 0.0 ? (int) $count : $count) . ' × ' : '') . trim((string) $a['optionName']);
             $group = trim((string) ($a['name'] ?? ''));
             $fact = self::withoutCardData($group !== '' ? $group . ': ' . $option : $option);
 

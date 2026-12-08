@@ -9,6 +9,7 @@ use App\Training\Domain\OrderTypeLabel;
 use App\Training\Domain\Readiness;
 use App\Training\Domain\TrainingOrder;
 use App\Training\Domain\TrainingOrderQuery;
+use App\Training\Domain\TrainingAttempt;
 use App\Training\Domain\TrainingStore;
 use App\Training\Web\TrainingAsset;
 use App\Training\Web\TrainingSurface;
@@ -33,7 +34,8 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var int $maxDates
  * @var string $today
  * @var list<array{id: int, store: int}> $activeJobs syncs running now, so the dialog can show one again
- * @var array<string, int> $attemptCounts training attempts per order on this page, as the reader may see them
+ * @var array<string, array{results: int, attempts: int}> $attemptCounts results (completed) and counted attempts per order, as the reader may see them
+ * @var array<string, array{stage: ?string, results: int}> $trainingStates the reader's OWN training state per order
  * @var array<string, float> $latestScores the reader's own latest scored attempt per order (agent mount only)
  * @var string|null $caseOrderSyncUrl
  * @var string|null $caseOrderStatusUrl
@@ -232,11 +234,19 @@ $showScore = $surface->agentScope;
                             <?php endif; ?>
                         </td>
                         <td>
+                            <?php
+                            // The reader's own state on this order: a session to resume, or a fresh start.
+                            $mine = $trainingStates[$orderKey] ?? ['stage' => null, 'results' => 0];
+                    $trainLabel = $mine['stage'] !== null ? 'Resume Training' : ($mine['results'] > 0 ? 'Start New Training' : 'Start Training');
+                    ?>
                             <?php if ($ready): ?>
                                 <form method="post" action="<?= Html::encodeAttribute($urlGenerator->generate($surface->trainRoute, $orderArgs)) ?>" data-aot-train>
                                     <?= $csrfField ?>
-                                    <button class="btn btn--primary btn--sm" type="submit">Start Training</button>
+                                    <button class="btn btn--primary btn--sm" type="submit" data-aot-train-label><?= Html::encode($trainLabel) ?></button>
                                 </form>
+                                <?php if ($mine['stage'] !== null): ?>
+                                    <span class="aot-stage aot-stage--<?= Html::encodeAttribute(strtolower($mine['stage'])) ?>" data-aot-stage><?= Html::encode(TrainingAttempt::stageLabel($mine['stage'])) ?></span>
+                                <?php endif; ?>
                             <?php else: ?>
                                 <span class="btn btn--secondary btn--sm" aria-disabled="true"
                                       title="<?= Html::encodeAttribute('Not ready: ' . $link->reason) ?>">Start Training</span>
@@ -249,11 +259,13 @@ $showScore = $surface->agentScope;
                             </td>
                         <?php endif; ?>
                         <td>
-                            <?php $n = $attemptCounts[$orderKey] ?? 0; ?>
-                            <?php if ($n > 0): ?>
-                                <a class="btn btn--secondary btn--sm" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultsRoute, $orderArgs)) ?>">View (<?= $n ?>)</a>
+                            <?php $counts = $attemptCounts[$orderKey] ?? ['results' => 0, 'attempts' => 0]; ?>
+                            <?php if ($counts['results'] > 0): ?>
+                                <a class="btn btn--secondary btn--sm" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultsRoute, $orderArgs)) ?>" data-aot-results>View (<?= $counts['results'] ?>)</a>
+                            <?php elseif ($counts['attempts'] > 0): ?>
+                                <a class="aot-history-link" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultsRoute, $orderArgs)) ?>" data-aot-results>No results yet · history</a>
                             <?php else: ?>
-                                <span class="aot-reason">No attempts</span>
+                                <span class="aot-reason" data-aot-results>No results</span>
                             <?php endif; ?>
                         </td>
                     </tr>

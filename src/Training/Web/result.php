@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use App\OrderTesting\Application\Comparison\ComparisonScorer;
+use App\OrderTesting\Application\Comparison\ScoringPolicy;
+use App\OrderTesting\Web\UnifiedScoringExplained;
 use App\OrderTesting\Domain\Comparison\ComparisonScore;
 use App\OrderTesting\Domain\Comparison\ComparisonSection;
 use App\OrderTesting\Domain\Comparison\ComparisonStatus;
@@ -50,7 +52,7 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var string $storeName
  * @var DemoOrder|null $demo the matched Practice Order; null until the attempt is completed
  * @var OrderComparison|null $comparison
- * @var array{score: ?float, full: ComparisonScore}|null $score
+ * @var array{score: ?float, full: ComparisonScore, version: int}|null $score
  */
 
 $assetManager->register(TrainingAsset::class);
@@ -129,15 +131,41 @@ if ($comparison === null || $score === null || $demo === null) {
 
 // From here on the Manage Orders comparison, fed the training figures.
 $trainingScore = $score['score'];
+/** Version 2 = the unified scoring (all four sections, the same figure Manage Orders shows); 1 = earlier. */
+$unified = ($score['version'] ?? ScoringPolicy::V1) === ScoringPolicy::V2;
 $score = $score['full'];
+$referenceOnly = $unified ? ScoringPolicy::REFERENCE_ONLY : [];
+/** Version 2: a unit or order note the original does not have is counted as wrong — and worded so. */
+$countedExtra = static fn(FieldComparison $f): bool => $unified && ComparisonScorer::unifiedExtraCounts($f);
 
 $receiptUrl = $urlGenerator->generate($surface->receiptRoute, ['attemptId' => $attempt->publicId]);
 
-/** The two sections the training score is made of; the others are shown for reference. */
-$trainingSections = [ComparisonScorer::ORDER, ComparisonScorer::ITEMS];
+/**
+ * The sections the score is made of. Version 2: all four (the unified scoring). Version 1 (results scored
+ * before it went live): Order items and Order details only, weighted 90 : 40 — 69.23% and 30.77% when both
+ * could be scored; at the time the AI customer made up the customer details and the address.
+ */
+$trainingSections = $unified
+    ? [ComparisonScorer::CUSTOMER, ComparisonScorer::ORDER, ComparisonScorer::ADDRESS, ComparisonScorer::ITEMS]
+    : [ComparisonScorer::ORDER, ComparisonScorer::ITEMS];
 $notInTraining = '<span class="ot-sscore ot-sscore--none" title="'
-    . Html::encode('Made up by the AI customer, so not part of the training score.')
+    . Html::encode('Not part of the earlier training score (v1): the AI customer made these details up at the time.')
     . '"><span class="ot-sscore__value">Not scored</span></span>';
+/** Version 1's real shares of the training score (the badge tooltips once printed Manage Orders' shares). */
+$v1Shares = [];
+
+if (!$unified) {
+    $v1Weights = [ComparisonScorer::ITEMS => 90.0, ComparisonScorer::ORDER => 40.0];
+    $v1Total = 0.0;
+
+    foreach ($v1Weights as $t => $w) {
+        $v1Total += $score->section($t)?->percent !== null ? $w : 0.0;
+    }
+
+    foreach ($v1Weights as $t => $w) {
+        $v1Shares[$t] = $v1Total > 0 && $score->section($t)?->percent !== null ? $w / $v1Total * 100 : 0.0;
+    }
+}
 
 /** A value as the document recorded it, or an explicit blank. Never guessed at, never reformatted. */
 $value = static fn(?string $v): string => $v === null || $v === ''
@@ -244,7 +272,7 @@ $sectionHeading = static fn(string $title): string => match ($title) {
  * arrive at this number, so the denominator says how many of the rows they can see were scored — and
  * `--thin` says so louder when the number rests on less than half of them.
  */
-$sectionScore = static function (?SectionScore $section): string {
+$sectionScore = static function (?SectionScore $section) use ($v1Shares): string {
     if ($section === null) {
         return '';
     }
@@ -265,8 +293,9 @@ $sectionScore = static function (?SectionScore $section): string {
     $tone = $percent >= 90 ? 'good' : ($percent >= 70 ? 'fair' : 'poor');
     $unit = $section->scoredUnits === 1 ? $section->unit : $section->unit . 's';
 
-    $title = $section->weight > 0
-        ? 'Worth ' . number_format($section->weight, 2) . '% of the overall score.'
+    $share = $v1Shares === [] ? $section->weight : ($v1Shares[$section->title] ?? 0.0);
+    $title = $share > 0
+        ? 'Worth ' . number_format($share, 2) . '% of the overall score.'
         : 'Not counted towards the overall score.';
 
     return '<span class="ot-sscore ot-sscore--' . $tone . '" title="' . Html::encode($title) . '">'
@@ -314,9 +343,11 @@ foreach ($score->sections as $scored) {
 // Said only when it differs from the policy: when every section was scored, the shares are the policy.
 $appliedDiffers = $score->isAvailable() && count($appliedNote) < count($score->weighting);
 
-$overallTitle = $trainingScore !== null
-    ? 'Training score: Order items and Order details only, weighted 90 : 40 — the relative weights Manage Orders gives those two sections. Customer details and the delivery address are made up by the AI customer and are not scored.'
-    : 'Nothing in this comparison could be scored.';
+$overallTitle = $trainingScore === null
+    ? ($score->unavailableReason ?? 'Nothing in this comparison could be scored.')
+    : ($unified
+        ? 'Unified score (v2) — the same figure Manage Orders and Practice Orders give this order: ' . implode(', ', $overallParts) . '.'
+        : 'Earlier training score (v1): Order items and Order details only, weighted 90 : 40 (69.23% : 30.77% when both apply).');
 
 /*
  * The weighting, in words, from the same place the arithmetic took it. A reader who wants to check the
@@ -462,6 +493,8 @@ $panel = static function (
     $comparison,
     $trainingSections,
     $notInTraining,
+    $referenceOnly,
+    $countedExtra,
     $leadingSections,
     $totalsSections,
     $itemFields,
@@ -482,7 +515,12 @@ $panel = static function (
 ): string {
     $isDemo = $side === 'demo';
     $pick = static fn(FieldComparison $f): ?string => $isDemo ? $f->demo : $f->original;
-    $mark = static fn(FieldComparison|ItemComparison $c): string => $isDemo ? $verdict($c) : '';
+    $mark = static fn(FieldComparison|ItemComparison $c): string => !$isDemo ? ''
+        : ($c instanceof FieldComparison && isset($referenceOnly[$c->label])
+            ? '<span class="ot-mark ot-mark--note">' . Html::encode($referenceOnly[$c->label]) . '</span>'
+            : ($c instanceof FieldComparison && $countedExtra($c)
+                ? '<span class="ot-mark ot-mark--extra">Not on the original (counted)</span>'
+                : $verdict($c)));
 
     // A row with nothing to say beside its value prints no verdict slot, so its value sits where the
     // same value sits on the original panel — the totals in particular end flush with each other.
@@ -496,7 +534,7 @@ $panel = static function (
 
     // A demo row that disagrees is tinted as well as labelled, so a reader scanning the column finds the
     // few rows that matter without reading every value.
-    $tint = static fn(FieldComparison $f): string => $isDemo && $f->status !== ComparisonStatus::Match
+    $tint = static fn(FieldComparison $f): string => $isDemo && $f->status !== ComparisonStatus::Match && !isset($referenceOnly[$f->label])
         ? ' ot-book__line--' . $f->status->modifier()
         : '';
 
@@ -763,6 +801,7 @@ $panel = static function (
         <span class="ot-score__scope">
             <?= $trainingScore !== null ? 'training score' : 'see the note below' ?>
         </span>
+        <?= UnifiedScoringExplained::summary($score) ?>
     </div>
 </div>
 
@@ -829,6 +868,9 @@ $panel = static function (
 ?>
 <details class="ot-books__note">
     <summary>How this score is calculated</summary>
+    <?php if ($unified): ?>
+        <?= UnifiedScoringExplained::details($score) ?>
+    <?php else: ?>
     <p class="util-muted">
         Each scored section counts the rows shown in it: a row that agrees counts in full, one that differs
         or is missing from the demo counts as nothing. A field both orders left empty is not shown and not
@@ -872,7 +914,9 @@ $panel = static function (
         90&nbsp;:&nbsp;40 &mdash; the relative weights Manage Orders gives those two sections &mdash; and printed to
         one decimal place, as on the training results list. A section that could not be scored leaves the
         average. It is this Practice Order measured against the order the AI customer placed, and nothing wider.
+        This result was scored before the unified scoring went live and keeps that method.
     </p>
+    <?php endif; ?>
 </details>
 
 <?= $transcript() ?>

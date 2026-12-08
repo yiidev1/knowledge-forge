@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\OrderTesting\Application\Practice;
 
 use App\OrderTesting\Application\Comparison\ComparisonScorer;
+use App\OrderTesting\Application\Comparison\ScoringPolicies;
 use App\OrderTesting\Application\Comparison\DemoOrderNormalizer;
 use App\OrderTesting\Application\Comparison\OrderComparator;
 use App\OrderTesting\Domain\Comparison\OriginalItemsReaderInterface;
@@ -50,6 +51,7 @@ final readonly class PractitionerHistory
         private DemoOrderNormalizer $normalizer,
         private OrderComparator $comparator,
         private ComparisonScorer $scorer,
+        private ScoringPolicies $policies = new ScoringPolicies(),
     ) {}
 
     /**
@@ -79,7 +81,8 @@ final readonly class PractitionerHistory
 
         foreach ($demos as $demo) {
             $out[$demo->demoOrderId] = $this->scorer->score(
-                $this->comparator->compare($original, $this->normalizer->normalize($demo), $items),
+                $this->comparator->compare($original, $this->normalizer->normalize($demo), $items, $this->policies->forDemo($demo)),
+                $this->policies->forDemo($demo),
             );
         }
 
@@ -125,7 +128,8 @@ final readonly class PractitionerHistory
                 number: $numbers[$demo->demoOrderId] ?? 0,
                 demo: $demo,
                 score: $this->scorer->score(
-                    $this->comparator->compare($original, $this->normalizer->normalize($demo), $items),
+                    $this->comparator->compare($original, $this->normalizer->normalize($demo), $items, $this->policies->forDemo($demo)),
+                    $this->policies->forDemo($demo),
                 ),
             );
         }

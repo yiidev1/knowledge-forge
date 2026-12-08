@@ -44,7 +44,12 @@ final readonly class TrainingAttempt
         public ?string $failureReason,
         public DateTimeImmutable $createdAt,
         public ?DateTimeImmutable $finishedAt,
+        public ?DateTimeImmutable $callStartedAt = null,
+        public ?DateTimeImmutable $updatedAt = null,
     ) {}
+
+    /** Seconds without a heartbeat after which a live call is taken as disconnected (the default setting). */
+    public const CALL_STALE_SECONDS = 120;
 
     /** @param array<array-key, mixed> $row */
     public static function fromRow(array $row): self
@@ -72,6 +77,8 @@ final readonly class TrainingAttempt
             failureReason: isset($row['failure_reason']) ? (string) $row['failure_reason'] : null,
             createdAt: DbDateTime::parse((string) $row['created_at']),
             finishedAt: DbDateTime::parseNullable(isset($row['finished_at']) ? (string) $row['finished_at'] : null),
+            callStartedAt: DbDateTime::parseNullable(isset($row['call_started_at']) ? (string) $row['call_started_at'] : null),
+            updatedAt: DbDateTime::parseNullable(isset($row['updated_at']) ? (string) $row['updated_at'] : null),
         );
     }
 
@@ -80,11 +87,59 @@ final readonly class TrainingAttempt
         return $this->status === 'OPEN' || $this->status === 'AWAITING';
     }
 
-    public function statusLabel(): string
+    /**
+     * Whether this is a COUNTED attempt: its first AI call connected (the server exchanged a call with the
+     * voice provider), or it was completed. A session that was only opened — Start Training pressed, the
+     * panel opened, no call yet — is a draft: it is resumable, but no attempt, number or result.
+     */
+    public function isStarted(): bool
     {
-        return match ($this->status) {
-            'OPEN' => 'In progress',
-            'AWAITING' => 'Awaiting Practice Order',
+        return $this->callStartedAt !== null || $this->status === 'COMPLETED';
+    }
+
+    /**
+     * Where the attempt is in its life, derived from the stored status and call state (no extra column):
+     * READY (draft, no call yet) → IN_PROGRESS (a call is running) → AWAITING (call over, no matched
+     * Practice Order yet) → COMPLETED; CANCELLED at any point by the trainee.
+     */
+    public function stage(?DateTimeImmutable $now = null, int $staleSeconds = self::CALL_STALE_SECONDS): string
+    {
+        return match (true) {
+            $this->status === 'COMPLETED' => 'COMPLETED',
+            $this->status === 'CANCELLED' => 'CANCELLED',
+            !$this->isStarted() => 'READY',
+            $this->status === 'OPEN' && $this->hasLiveCall($now, $staleSeconds) => 'IN_PROGRESS',
+            default => 'AWAITING',
+        };
+    }
+
+    /**
+     * Whether a call is really running: marked live AND heard from recently (the browser's heartbeat keeps
+     * `updated_at` fresh). A call whose browser crashed, closed or lost its connection is not live — whatever
+     * the stored flag still says — so it never blocks Call Again or shows "In progress" forever.
+     */
+    public function hasLiveCall(?DateTimeImmutable $now = null, int $staleSeconds = self::CALL_STALE_SECONDS): bool
+    {
+        if ($this->callStatus !== 'IN_CALL') {
+            return false;
+        }
+
+        $seen = ($this->updatedAt ?? $this->createdAt)->getTimestamp();
+
+        return ($now ?? new DateTimeImmutable())->getTimestamp() - $seen <= $staleSeconds;
+    }
+
+    public function statusLabel(?DateTimeImmutable $now = null, int $staleSeconds = self::CALL_STALE_SECONDS): string
+    {
+        return self::stageLabel($this->stage($now, $staleSeconds));
+    }
+
+    public static function stageLabel(string $stage): string
+    {
+        return match ($stage) {
+            'READY' => 'Ready to start',
+            'IN_PROGRESS' => 'In progress',
+            'AWAITING' => 'Awaiting order submission',
             'COMPLETED' => 'Completed',
             default => 'Cancelled',
         };

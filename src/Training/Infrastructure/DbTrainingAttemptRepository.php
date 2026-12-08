@@ -12,12 +12,18 @@ use Yiisoft\Db\Connection\ConnectionInterface;
 use Yiisoft\Db\Exception\IntegrityException;
 use Yiisoft\Db\Query\Query;
 
+use function array_slice;
 use function bin2hex;
+use function count;
+use function is_numeric;
 use function is_array;
 use function is_string;
 use function json_decode;
 use function json_encode;
+use function max;
+use function mb_substr;
 use function random_bytes;
+use function trim;
 
 use const JSON_THROW_ON_ERROR;
 use const JSON_UNESCAPED_UNICODE;
@@ -42,6 +48,7 @@ final readonly class DbTrainingAttemptRepository
      *
      * @param array<string, mixed> $expected
      * @param array<string, mixed> $scenario
+     * @param list<string>         $ownerTypes the person's recorded types (AttemptOwnership::typesFor); empty = $actorType only
      */
     public function openOrCreate(
         string $source,
@@ -53,8 +60,12 @@ final readonly class DbTrainingAttemptRepository
         array $expected,
         array $scenario,
         DateTimeImmutable $now,
+        array $ownerTypes = [],
     ): TrainingAttempt {
-        $open = $this->openFor($source, $accountId, $sourceOrderId, $actorType, $actorId);
+        // One person may be recorded under more than one type (agent and trainee — see AttemptOwnership):
+        // their open session is resumed whichever type it was opened under.
+        $types = $ownerTypes === [] ? $actorType : $ownerTypes;
+        $open = $this->openFor($source, $accountId, $sourceOrderId, $types, $actorId);
 
         if ($open !== null) {
             return $open;
@@ -86,7 +97,7 @@ final readonly class DbTrainingAttemptRepository
             // The other click won: resume theirs.
         }
 
-        return $this->openFor($source, $accountId, $sourceOrderId, $actorType, $actorId)
+        return $this->openFor($source, $accountId, $sourceOrderId, $types, $actorId)
             ?? throw new \RuntimeException('The training attempt could not be created.');
     }
 
@@ -130,6 +141,285 @@ final readonly class DbTrainingAttemptRepository
     }
 
     /**
+     * May a new call start now? Not while ANOTHER call of this attempt is really live (marked live and heard
+     * from within `$staleSeconds`) — two windows must never run two paid calls at once. A browser that
+     * replaces its own previous call names it in `$replaces`. Read before the paid provider request.
+     */
+    public function callBlocked(TrainingAttempt $attempt, DateTimeImmutable $now, int $staleSeconds, ?int $replaces): bool
+    {
+        return $attempt->hasLiveCall($now, $staleSeconds) && $replaces !== (int) ($attempt->state['connects'] ?? 0);
+    }
+
+    /**
+     * A call connected (the server exchanged it with the voice provider), atomically and only on an open
+     * attempt. The call gets the next NUMBER (its id for heartbeats and call-done, so a late event from an
+     * older call never ends a newer one); the attempt's START is recorded the first time only, so the attempt
+     * is counted and numbered once. A disconnected earlier call is closed first, its transcript kept.
+     *
+     * @return array{ok: bool, call: int, reason: string} reason: '' | 'closed' | 'busy'
+     */
+    public function markCallConnected(int $id, DateTimeImmutable $now, int $staleSeconds = TrainingAttempt::CALL_STALE_SECONDS, ?int $replaces = null): array
+    {
+        /** @var array{ok: bool, call: int, reason: string} */
+        return $this->connection->transaction(function (ConnectionInterface $db) use ($id, $now, $staleSeconds, $replaces): array {
+            $attempt = $this->lockedAttempt($db, $id);
+
+            if ($attempt === null || !$attempt->isOpen()) {
+                return ['ok' => false, 'call' => 0, 'reason' => 'closed'];
+            }
+
+            if ($this->callBlocked($attempt, $now, $staleSeconds, $replaces)) {
+                return ['ok' => false, 'call' => (int) ($attempt->state['connects'] ?? 0), 'reason' => 'busy'];
+            }
+
+            [$state, $transcript] = self::foldLive($attempt->state, $attempt->transcript);
+            $call = (int) ($state['connects'] ?? 0) + 1;
+            $state['connects'] = $call;
+            $columns = [
+                'call_status' => 'IN_CALL',
+                'state_json' => self::json($state),
+                'transcript_json' => self::json($transcript),
+                'updated_at' => DbDateTime::format($now),
+            ];
+
+            if ($attempt->callStartedAt === null) {
+                $columns['call_started_at'] = DbDateTime::format($now);
+            }
+
+            if ($attempt->callStatus === 'IN_CALL') {
+                // The earlier call was never closed (its browser went away): close it as of its last sign of life.
+                $columns['call_ended_at'] = DbDateTime::format($attempt->updatedAt ?? $now);
+                $columns['call_end_reason'] = 'disconnected';
+            }
+
+            $db->createCommand()->update(self::TABLE, $columns, ['id' => $id])->execute();
+
+            return ['ok' => true, 'call' => $call, 'reason' => ''];
+        });
+    }
+
+    /**
+     * The live call's heartbeat: the call is still running (refreshes `updated_at`) and the conversation so far
+     * is kept, so a crash loses at most one heartbeat's worth. Only for the CURRENT call of an open attempt.
+     *
+     * @param list<array{role: string, text: string}> $lines this call's conversation so far
+     *
+     * @return bool false when this call is no longer the live one (ended, replaced, attempt closed)
+     */
+    public function heartbeat(int $id, int $call, array $lines, DateTimeImmutable $now): bool
+    {
+        /** @var bool */
+        return $this->connection->transaction(function (ConnectionInterface $db) use ($id, $call, $lines, $now): bool {
+            $attempt = $this->lockedAttempt($db, $id);
+
+            if ($attempt === null || !$attempt->isOpen() || $attempt->callStatus !== 'IN_CALL' || (int) ($attempt->state['connects'] ?? 0) !== $call) {
+                return false;
+            }
+
+            $state = $attempt->state;
+            $state['live'] = ['call' => $call, 'lines' => $lines];
+            $db->createCommand()->update(self::TABLE, ['state_json' => self::json($state), 'updated_at' => DbDateTime::format($now)], ['id' => $id])->execute();
+
+            return true;
+        });
+    }
+
+    /**
+     * A call ended (the browser's call-done, sent with keepalive): its conversation is added once — lines a
+     * disconnect already saved are not repeated — and its seconds counted. Only the CURRENT call can mark the
+     * attempt's call as ended; a late event from an older call adds its words and nothing else.
+     *
+     * @param list<array{role: string, text: string}> $lines
+     */
+    public function recordCallEnd(int $id, ?int $call, int $seconds, array $lines, string $reason, DateTimeImmutable $now): void
+    {
+        $this->connection->transaction(function (ConnectionInterface $db) use ($id, $call, $seconds, $lines, $reason, $now): void {
+            $attempt = $this->lockedAttempt($db, $id);
+
+            if ($attempt === null) {
+                return;
+            }
+
+            $state = $attempt->state;
+            $current = (int) ($state['connects'] ?? 0);
+            $call ??= $current;
+            $folded = self::foldedCounts($state);
+            $already = $folded[(string) $call] ?? 0;
+            $transcript = $attempt->transcript;
+
+            foreach (array_slice($lines, $already) as $line) {
+                $transcript[] = $line;
+            }
+
+            $folded[(string) $call] = max($already, count($lines));
+            $state['folded'] = $folded;
+
+            if (is_array($state['live'] ?? null) && (int) ($state['live']['call'] ?? 0) === $call) {
+                unset($state['live']);
+            }
+
+            $columns = [
+                'transcript_json' => self::json($transcript),
+                'state_json' => self::json($state),
+                'call_seconds' => (int) $attempt->callSeconds + $seconds,
+                'updated_at' => DbDateTime::format($now),
+            ];
+
+            if ($call === $current && $attempt->callStatus === 'IN_CALL') {
+                $columns['call_status'] = 'ENDED';
+                $columns['call_ended_at'] = DbDateTime::format($now);
+                $columns['call_end_reason'] = mb_substr($reason, 0, 32) ?: 'ended';
+            }
+
+            $db->createCommand()->update(self::TABLE, $columns, ['id' => $id])->execute();
+        });
+    }
+
+    /**
+     * Close a call that stopped proving it is alive — a crashed or closed browser, a lost connection, a shut
+     * down computer: ended as of its last sign of life, its saved conversation kept, the attempt left OPEN and
+     * resumable. A call heard from within `$staleSeconds` is never touched.
+     *
+     * @return bool whether a stale call was closed
+     */
+    public function settleStaleCall(int $id, DateTimeImmutable $now, int $staleSeconds = TrainingAttempt::CALL_STALE_SECONDS): bool
+    {
+        /** @var bool */
+        return $this->connection->transaction(function (ConnectionInterface $db) use ($id, $now, $staleSeconds): bool {
+            $attempt = $this->lockedAttempt($db, $id);
+
+            if ($attempt === null || $attempt->callStatus !== 'IN_CALL' || $attempt->hasLiveCall($now, $staleSeconds)) {
+                return false;
+            }
+
+            [$state, $transcript] = self::foldLive($attempt->state, $attempt->transcript);
+            $db->createCommand()->update(self::TABLE, [
+                'call_status' => 'ENDED',
+                'call_ended_at' => DbDateTime::format($attempt->updatedAt ?? $now),
+                'call_end_reason' => 'disconnected',
+                'state_json' => self::json($state),
+                'transcript_json' => self::json($transcript),
+            ], ['id' => $id])->execute();
+
+            return true;
+        });
+    }
+
+    /**
+     * End whatever call is marked live (Finish Training, Cancel Training), keeping its saved conversation.
+     *
+     * @param array<string, mixed> $extra more columns to set in the same write (e.g. the CANCELLED status)
+     */
+    public function endCallFor(int $id, string $reason, DateTimeImmutable $now, array $extra = []): void
+    {
+        $this->connection->transaction(function (ConnectionInterface $db) use ($id, $reason, $now, $extra): void {
+            $attempt = $this->lockedAttempt($db, $id);
+
+            if ($attempt === null) {
+                return;
+            }
+
+            $columns = $extra + ['updated_at' => DbDateTime::format($now)];
+
+            if ($attempt->callStatus === 'IN_CALL') {
+                [$state, $transcript] = self::foldLive($attempt->state, $attempt->transcript);
+                $columns += [
+                    'call_status' => 'ENDED',
+                    'call_ended_at' => DbDateTime::format($now),
+                    'call_end_reason' => mb_substr($reason, 0, 32),
+                    'state_json' => self::json($state),
+                    'transcript_json' => self::json($transcript),
+                ];
+            } elseif (isset($extra['status'])) {
+                $columns['call_status'] = $attempt->callStatus;
+            }
+
+            $db->createCommand()->update(self::TABLE, $columns, ['id' => $id])->execute();
+        });
+    }
+
+    /**
+     * Normalise a browser-sent conversation: each line a role (customer or agent) and a non-empty text, at most
+     * 400 lines of 1000 characters.
+     *
+     * @return list<array{role: string, text: string}>
+     */
+    public static function transcriptLines(mixed $decoded): array
+    {
+        $lines = [];
+
+        foreach (is_array($decoded) ? array_slice($decoded, 0, 400) : [] as $line) {
+            if (!is_array($line)) {
+                continue;
+            }
+
+            $text = $line['text'] ?? null;
+
+            if (is_string($text) && trim($text) !== '') {
+                $lines[] = ['role' => ($line['role'] ?? '') === 'customer' ? 'customer' : 'agent', 'text' => mb_substr(trim($text), 0, 1000)];
+            }
+        }
+
+        return $lines;
+    }
+
+    /**
+     * How many lines of each call are already in the transcript ("call number" => count).
+     *
+     * @param array<array-key, mixed> $state
+     *
+     * @return array<string, int>
+     */
+    private static function foldedCounts(array $state): array
+    {
+        $counts = [];
+
+        foreach (is_array($state['folded'] ?? null) ? $state['folded'] : [] as $call => $n) {
+            $counts[(string) $call] = is_numeric($n) ? (int) $n : 0;
+        }
+
+        return $counts;
+    }
+
+    /**
+     * Move the live call's saved lines into the transcript (once: the count is remembered per call, so the
+     * call's own call-done, if it still arrives, adds only what came after).
+     *
+     * @param array<array-key, mixed> $state
+     * @param array<array-key, mixed> $transcript
+     *
+     * @return array{0: array<array-key, mixed>, 1: array<array-key, mixed>}
+     */
+    private static function foldLive(array $state, array $transcript): array
+    {
+        $live = $state['live'] ?? null;
+
+        if (is_array($live)) {
+            $call = (string) (int) ($live['call'] ?? 0);
+            $lines = self::transcriptLines($live['lines'] ?? []);
+            $folded = self::foldedCounts($state);
+            $already = $folded[$call] ?? 0;
+
+            foreach (array_slice($lines, $already) as $line) {
+                $transcript[] = $line;
+            }
+
+            $folded[$call] = max($already, count($lines));
+            $state['folded'] = $folded;
+            unset($state['live']);
+        }
+
+        return [$state, $transcript];
+    }
+
+    private function lockedAttempt(ConnectionInterface $db, int $id): ?TrainingAttempt
+    {
+        $row = $db->createCommand('SELECT * FROM ' . self::TABLE . ' WHERE id = :id FOR UPDATE', [':id' => $id])->queryOne();
+
+        return is_array($row) ? TrainingAttempt::fromRow($row) : null;
+    }
+
+    /**
      * Hand out the next item the customer has not mentioned yet, atomically: two tool calls at once
      * never hand out the same item twice or skip one.
      *
@@ -168,10 +458,12 @@ final readonly class DbTrainingAttemptRepository
      */
     public function forOrder(string $source, int $accountId, int $sourceOrderId, string|array|null $actorType = null, ?int $actorId = null): array
     {
+        // Counted attempts only: a draft (opened, never called) is not an attempt, and a draft cancelled
+        // before its first call never was one. A STARTED attempt stays in the history whatever became of it.
         $query = (new Query($this->connection))
             ->from(self::TABLE)
             ->where(['source' => $source, 'account_id' => $accountId, 'source_order_id' => $sourceOrderId])
-            ->andWhere(['<>', 'status', 'CANCELLED'])
+            ->andWhere(['or', ['status' => 'COMPLETED'], ['not', ['call_started_at' => null]]])
             ->orderBy(['id' => SORT_ASC]);
 
         if ($actorType !== null) {
@@ -190,12 +482,14 @@ final readonly class DbTrainingAttemptRepository
     }
 
     /**
-     * Attempt counts for a page of orders in ONE query — never one per row.
+     * Results and attempts for a page of orders in ONE query — never one per row. `results` are completed,
+     * scored attempts (what View (n) counts); `attempts` are counted attempts in any state (started or
+     * completed). Drafts and drafts cancelled before their first call count as neither.
      *
      * @param list<array{0: string, 1: int, 2: int}> $orders    source, account, order
      * @param string|list<string>|null           $actorType one recorded type, or several that belong to one person
      *
-     * @return array<string, int> "source|account|order" => attempts
+     * @return array<string, array{results: int, attempts: int}> "source|account|order" => counts
      */
     public function countsFor(array $orders, string|array|null $actorType = null, ?int $actorId = null): array
     {
@@ -210,10 +504,13 @@ final readonly class DbTrainingAttemptRepository
         }
 
         $query = (new Query($this->connection))
-            ->select(['source', 'account_id', 'source_order_id', 'n' => 'COUNT(*)'])
+            ->select([
+                'source', 'account_id', 'source_order_id',
+                'results' => "SUM(status = 'COMPLETED')",
+                'attempts' => "SUM(status = 'COMPLETED' OR call_started_at IS NOT NULL)",
+            ])
             ->from(self::TABLE)
             ->where($or)
-            ->andWhere(['<>', 'status', 'CANCELLED'])
             ->groupBy(['source', 'account_id', 'source_order_id']);
 
         if ($actorType !== null) {
@@ -224,11 +521,75 @@ final readonly class DbTrainingAttemptRepository
 
         foreach ($query->all() as $row) {
             if (is_array($row)) {
-                $counts[(string) $row['source'] . '|' . (string) $row['account_id'] . '|' . (string) $row['source_order_id']] = (int) $row['n'];
+                $counts[(string) $row['source'] . '|' . (string) $row['account_id'] . '|' . (string) $row['source_order_id']] = [
+                    'results' => (int) $row['results'],
+                    'attempts' => (int) $row['attempts'],
+                ];
             }
         }
 
         return $counts;
+    }
+
+    /**
+     * ONE person's training state per order for a page of orders, in ONE query: their open session's stage
+     * (READY / IN_PROGRESS / AWAITING — see TrainingAttempt::stage) and how many results they have, so the
+     * listing can offer Start Training, Resume Training or Start New Training.
+     *
+     * @param list<array{0: string, 1: int, 2: int}> $orders    source, account, order
+     * @param string|list<string>                $actorType one recorded type, or several that belong to one person
+     *
+     * @return array<string, array{stage: ?string, results: int}> "source|account|order" => state; absent = never trained
+     */
+    public function trainingStatesFor(array $orders, string|array $actorType, int $actorId, ?DateTimeImmutable $now = null, int $staleSeconds = TrainingAttempt::CALL_STALE_SECONDS): array
+    {
+        $nowTs = ($now ?? new DateTimeImmutable())->getTimestamp();
+
+        if ($orders === []) {
+            return [];
+        }
+
+        $or = ['or'];
+
+        foreach ($orders as [$source, $account, $order]) {
+            $or[] = ['source' => $source, 'account_id' => $account, 'source_order_id' => $order];
+        }
+
+        $rows = (new Query($this->connection))
+            ->select(['source', 'account_id', 'source_order_id', 'status', 'call_status', 'call_started_at', 'updated_at'])
+            ->from(self::TABLE)
+            ->where($or)
+            ->andWhere(['actor_type' => $actorType, 'actor_id' => $actorId, 'status' => ['OPEN', 'AWAITING', 'COMPLETED']])
+            ->orderBy(['id' => SORT_ASC])
+            ->all();
+
+        $states = [];
+
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+
+            $key = (string) $row['source'] . '|' . (string) $row['account_id'] . '|' . (string) $row['source_order_id'];
+            $states[$key] ??= ['stage' => null, 'results' => 0];
+
+            if ($row['status'] === 'COMPLETED') {
+                $states[$key]['results']++;
+                continue;
+            }
+
+            $started = $row['call_started_at'] !== null;
+            // A call marked live but silent for too long is a disconnected call (see TrainingAttempt::hasLiveCall).
+            $live = $row['call_status'] === 'IN_CALL'
+                && $nowTs - DbDateTime::parse((string) $row['updated_at'])->getTimestamp() <= $staleSeconds;
+            $states[$key]['stage'] ??= match (true) {
+                !$started => 'READY',
+                $row['status'] === 'OPEN' && $live => 'IN_PROGRESS',
+                default => 'AWAITING',
+            };
+        }
+
+        return $states;
     }
 
     /**
@@ -275,7 +636,8 @@ final readonly class DbTrainingAttemptRepository
         return $scores;
     }
 
-    private function openFor(string $source, int $accountId, int $sourceOrderId, string $actorType, int $actorId): ?TrainingAttempt
+    /** @param string|list<string> $actorType */
+    private function openFor(string $source, int $accountId, int $sourceOrderId, string|array $actorType, int $actorId): ?TrainingAttempt
     {
         $row = (new Query($this->connection))
             ->from(self::TABLE)
@@ -287,6 +649,7 @@ final readonly class DbTrainingAttemptRepository
                 'actor_id' => $actorId,
                 'status' => ['OPEN', 'AWAITING'],
             ])
+            ->orderBy(['id' => SORT_ASC])
             ->one();
 
         return is_array($row) ? TrainingAttempt::fromRow($row) : null;

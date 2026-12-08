@@ -248,6 +248,7 @@ return [
     'app/order-testing' => [
         'demoOrdersDir' => Environment::string('ORDER_TESTING_DEMO_ORDERS_DIR'),
         'attemptTtlMinutes' => Environment::int('ORDER_TESTING_ATTEMPT_TTL_MINUTES'),
+        'scoringV2Since' => Environment::string('ORDER_SCORING_V2_SINCE'),
     ],
 
     // The recording-duration rule. Transport only — the formula lives in
@@ -273,6 +274,8 @@ return [
         'realtimeVoice' => Environment::string('AI_TRAINING_REALTIME_VOICE'),
         'turnDetection' => Environment::string('AI_TRAINING_TURN_DETECTION'),
         'maxCallSeconds' => Environment::int('AI_TRAINING_MAX_CALL_SECONDS'),
+        'callStaleSeconds' => Environment::int('AI_TRAINING_CALL_STALE_SECONDS'),
+        'realtimeBaseUrl' => Environment::string('AI_TRAINING_REALTIME_BASE_URL'),
         'silenceAskSeconds' => Environment::int('AI_TRAINING_SILENCE_ASK_SECONDS'),
         'silenceEndSeconds' => Environment::int('AI_TRAINING_SILENCE_END_SECONDS'),
     ],

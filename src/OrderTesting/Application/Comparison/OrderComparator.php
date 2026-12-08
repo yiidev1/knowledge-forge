@@ -74,14 +74,16 @@ final readonly class OrderComparator
         ?NormalizedOrder $original,
         NormalizedOrder $demo,
         ?OriginalItems $originalItems = null,
+        ?ScoringPolicy $policy = null,
     ): OrderComparison {
         $items = $originalItems ?? OriginalItems::neverRequested();
+        $unified = $policy?->isUnified() ?? false;
 
         return new OrderComparison(
             $original,
             $demo,
-            $this->sections($original, $demo),
-            $this->items($original, $demo, $items),
+            $unified ? $this->unifiedSections($original, $demo) : $this->sections($original, $demo),
+            $this->items($original, $demo, $items, $unified),
             $items->availability,
             $items->syncedAt,
             $items->removed(),
@@ -244,6 +246,56 @@ final readonly class OrderComparator
      *
      * @param callable(?string, ?string): bool $equals
      */
+    /**
+     * Version 2's header rows: one Customer name (Order58 has one Name box while the source splits first
+     * and last), the order note under Order details, the address as the five parts it is scored on — each
+     * compared with {@see EquivalenceRules}. Phone, e-mail, customer count, status and the one-line address
+     * stay for reference and are never scored (see {@see ScoringPolicy::REFERENCE_ONLY}).
+     *
+     * @return list<ComparisonSection>
+     */
+    private function unifiedSections(?NormalizedOrder $original, NormalizedOrder $demo): array
+    {
+        $o = $original;
+        $text = ComparisonRules::textEquals(...);
+        $oa = $o === null ? null : AddressParts::of($o->address);
+        $da = AddressParts::of($demo->address);
+        /** @var \Closure(callable(?string): string): (\Closure(?string, ?string): bool) $by */
+        $by = static fn(callable $normalize): \Closure => static fn(?string $a, ?string $b): bool => $normalize($a) === $normalize($b);
+
+        $sections = [
+            new ComparisonSection('Customer', [
+                $this->field('Customer name', $o?->customer->displayName(), $demo->customer->displayName(), EquivalenceRules::namesEqual(...), $o),
+                $this->field('Phone', $o?->customer->phone, $demo->customer->phone, ComparisonRules::phoneEquals(...), $o),
+                $this->field('Email', $o?->customer->email, $demo->customer->email, $text, $o),
+                $this->field('Customer count', $this->asText($o?->customer->customerCount), $this->asText($demo->customer->customerCount), $text, $o),
+            ]),
+            new ComparisonSection('Order', [
+                $this->field('Order type', $o?->orderType, $demo->orderType, $by(EquivalenceRules::orderType(...)), $o),
+                $this->field('Payment method', $o?->paymentMethod, $demo->paymentMethod, $by(EquivalenceRules::paymentMethod(...)), $o),
+                $this->field('Order note', $o?->customer->instructions, $demo->customer->instructions, $by(EquivalenceRules::freeText(...)), $o),
+                $this->field('Status', $o?->status, $demo->status, $text, $o),
+            ]),
+            new ComparisonSection('Delivery address', [
+                $this->field('Street address', $oa?->street, $da->street, $by(EquivalenceRules::street(...)), $o),
+                $this->field('Unit', $oa?->unit, $da->unit, EquivalenceRules::unitsEqual(...), $o),
+                $this->field('City', $oa?->city, $da->city, $by(EquivalenceRules::city(...)), $o),
+                $this->field('State', $oa?->state, $da->state, $by(EquivalenceRules::state(...)), $o),
+                $this->field('ZIP code', $oa?->zip, $da->zip, $by(EquivalenceRules::zip(...)), $o),
+                $this->field('Destination', $o?->address->destination, $demo->address->destination, $text, $o),
+            ]),
+        ];
+
+        foreach ($this->sections($original, $demo) as $section) {
+            if ($section->title === 'Totals') {
+                $sections[] = $section;
+            }
+        }
+
+        return $sections;
+    }
+
+    /** @param callable(?string, ?string): bool $equals */
     private function field(
         string $label,
         ?string $original,
@@ -273,7 +325,7 @@ final readonly class OrderComparator
      *
      * @return list<ItemComparison>
      */
-    private function items(?NormalizedOrder $original, NormalizedOrder $demo, OriginalItems $items): array
+    private function items(?NormalizedOrder $original, NormalizedOrder $demo, OriginalItems $items, bool $unified = false): array
     {
         if ($original === null || !$items->isComparable()) {
             return array_map(
@@ -281,25 +333,33 @@ final readonly class OrderComparator
                     null,
                     $item,
                     ComparisonStatus::Uncomparable,
-                    $this->itemFields(null, $item, false),
+                    $this->itemFields(null, $item, false, $unified),
                 ),
                 $demo->items,
             );
         }
 
         $rows = [];
+        $originalLines = $items->live();
+        $demoLines = $demo->items;
+
+        if ($unified) {
+            // Version 2: identical lines (same product, options and instruction) are one line, on both sides.
+            $originalLines = ItemConsolidator::consolidate($originalLines);
+            $demoLines = ItemConsolidator::consolidate($demoLines);
+        }
 
         // `live()` excludes lines the provider marked removed: those are reported separately and must
         // never read as "missing in demo", because a trainee is right not to have entered them.
-        foreach ($this->matcher->pair($items->live(), $demo->items) as $pair) {
-            $rows[] = $this->row($pair['original'], $pair['demo']);
+        foreach ($this->matcher->pair($originalLines, $demoLines) as $pair) {
+            $rows[] = $this->row($pair['original'], $pair['demo'], $unified);
         }
 
         return $rows;
     }
 
     /** One paired row, or one side alone. */
-    private function row(?NormalizedItem $original, ?NormalizedItem $demo): ItemComparison
+    private function row(?NormalizedItem $original, ?NormalizedItem $demo, bool $unified = false): ItemComparison
     {
         if ($original === null) {
             // Nothing on the left claimed it, and the left-hand side is known. The trainee added it.
@@ -307,7 +367,7 @@ final readonly class OrderComparator
                 null,
                 $demo,
                 ComparisonStatus::ExtraInDemo,
-                $this->itemFields(null, $demo, true),
+                $this->itemFields(null, $demo, true, $unified),
             );
         }
 
@@ -316,11 +376,11 @@ final readonly class OrderComparator
                 $original,
                 null,
                 ComparisonStatus::MissingInDemo,
-                $this->itemFields($original, null, true),
+                $this->itemFields($original, null, true, $unified),
             );
         }
 
-        $fields = $this->itemFields($original, $demo, true);
+        $fields = $this->itemFields($original, $demo, true, $unified);
 
         $differs = false;
         foreach ($fields as $field) {
@@ -344,10 +404,14 @@ final readonly class OrderComparator
      *
      * @return list<FieldComparison>
      */
-    private function itemFields(?NormalizedItem $original, ?NormalizedItem $demo, bool $comparable): array
+    private function itemFields(?NormalizedItem $original, ?NormalizedItem $demo, bool $comparable, bool $unified = false): array
     {
         $text = ComparisonRules::textEquals(...);
         $money = ComparisonRules::moneyEquals(...);
+        // Version 2 forgives formatting in a free-text instruction ("Well done, please." = "well done").
+        $instructions = $unified
+            ? static fn(?string $a, ?string $b): bool => EquivalenceRules::freeText($a) === EquivalenceRules::freeText($b)
+            : $text;
 
         $pairs = [
             // The interpreted name, so `[F7]Fried Chicken Wings (4)` and `Fried Chicken Wings (4)`
@@ -389,7 +453,7 @@ final readonly class OrderComparator
                 $original?->combinationSignature,
                 $demo?->combinationSignature,
             ],
-            ['Item instructions', $original?->instructions, $demo?->instructions, $text],
+            ['Item instructions', $original?->instructions, $demo?->instructions, $instructions],
             ['Product SN', $original?->sn, $demo?->sn, $text],
         ];
 
