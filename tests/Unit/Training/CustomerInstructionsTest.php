@@ -85,7 +85,8 @@ final class CustomerInstructionsTest extends TestCase
     {
         $text = RealtimeConnector::instructionsV2(self::DELIVERY);
 
-        self::assertStringContainsString('Never call end_call just because someone said "thank you", "okay" or "anything else".', $text);
+        self::assertStringContainsString('Never call end_call just because someone said "thank you", "okay", "anything else" or a passing "bye" while ordering.', $text);
+        self::assertStringContainsString('Confirming their read-back is not the end', $text);
         self::assertStringContainsString('first check your facts', $text);
         self::assertStringContainsString('Never narrate or announce what you are about to do', $text);
         self::assertStringContainsString('Never mention any order number', $text);
@@ -144,11 +145,14 @@ final class CustomerInstructionsTest extends TestCase
     {
         $text = RealtimeConnector::instructionsV2(self::DELIVERY);
 
-        self::assertStringContainsString('Then say ONE short goodbye', $text);
+        self::assertStringContainsString('then say ONE short goodbye', $text);
         self::assertStringContainsString('never announce or describe it', $text);
         self::assertStringContainsString('Say goodbye once.', $text);
+        // A mutual goodbye ends the call at once (owner request, 2026-12-09): no second goodbye, nothing after it.
+        self::assertStringContainsString('If you have already said goodbye and the employee says goodbye too, just call end_call without speaking again', $text);
+        self::assertStringContainsString('After your goodbye say nothing more', $text);
         // The order note is never lost at the end (a real call once skipped it, 2026-12-08).
-        self::assertStringContainsString('If your facts hold a note for the restaurant that you have not said yet and it gives away no private detail', $text);
+        self::assertStringContainsString('if your facts hold a note for the restaurant that you have not said yet and it gives away no private detail', $text);
         self::assertStringContainsString('Never say your order has gone through unless the employee said so.', $text);
     }
 

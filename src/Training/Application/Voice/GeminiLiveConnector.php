@@ -60,9 +60,7 @@ final readonly class GeminiLiveConnector implements VoiceProviderInterface
     public const SYSTEM_NOTE = "# 8. Notes from the phone system\n"
         . 'A message that starts with "[Phone system:" is not something the employee said: it is a note from the phone system. '
         . 'Do exactly what it asks, as the customer, and never read it out or mention it. Speak only English. '
-        // Seen on live calls (2026-12-09): Gemini took a confirmed read-back as the end and hung up without a goodbye.
-        . 'Confirming the employee\'s read-back does not end the call: wait for what the employee says next (for example '
-        . 'that the order is in, or the time). Only then say one short goodbye out loud and, in the same reply, call end_call. '
+        // (That a confirmed read-back is not the end of the call is now in the shared instructions, section 7.)
         // Seen on live calls (2026-12-09): Gemini corrected wrong values in a read-back but named only half of what was
         // left out, even when told to check item by item — so the comparison is this application's (ReadBackCheck).
         . 'When the employee reads back your order (all of it or part of it), first call check_read_back with exactly what '

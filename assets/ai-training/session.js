@@ -210,6 +210,7 @@
         if (call.metrics) { call.metrics.event(e); }
         switch (e.type) {
             case 'input_audio_buffer.speech_started':
+                if (call.closing) { break; }
                 call.userSpeaking = true;
                 call.heardEmployee = true;
                 activity();
@@ -226,9 +227,11 @@
                 setState('Thinking…', 'thinking');
                 break;
             case 'response.created':
+                if (call.closing) { maybeEnd(); break; }
                 call.responding = true;
                 break;
             case 'output_audio_buffer.started':
+                if (call.closing && Date.now() - call.closingAt > 50 && !call.aiSpeaking) { hangUp('Call completed. Please submit your practice order and finish training.', call.endReason || 'order_complete'); return; }
                 call.aiSpeaking = true;
                 setState('Speaking…', 'speaking');
                 break;
@@ -284,6 +287,10 @@
                 call.ending = true;
                 call.endReason = args.reason === 'employee_asked' ? 'employee_asked' : 'order_complete';
                 call.endDeadline = Date.now() + 15000;
+                // The customer's goodbye is its last word (as on the floating panel): nothing the employee says
+                // reaches the AI any more. Not for Gemini's own order_complete — this page cannot see the order
+                // arrive, and Gemini has ended calls early, so speaking still keeps the line open there.
+                if (provider.id !== 'gemini' || args.reason === 'employee_asked') { closing(); return; }
                 maybeEnd();
                 return;
             }
@@ -291,10 +298,21 @@
         });
     }
 
+    /* After the customer's last words (see call-panel.js closing()): the microphone stops reaching the AI. */
+    function closing() {
+        if (!call || call.closing) { return; }
+        call.closing = true;
+        call.closingAt = Date.now();
+        call.responding = false;
+        if (call.mic) { call.mic.getAudioTracks().forEach(function (t) { t.enabled = false; }); }
+        send({ type: 'input_audio_buffer.clear' });
+        maybeEnd();
+    }
+
     function maybeEnd() {
         if (!call || !call.ending) { return; }
         window.clearTimeout(call.endTimer);
-        if ((call.aiSpeaking || call.responding) && Date.now() < call.endDeadline) {
+        if ((call.aiSpeaking || (call.responding && !call.closing)) && Date.now() < call.endDeadline) {
             call.endTimer = window.setTimeout(maybeEnd, 400);
             return;
         }

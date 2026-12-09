@@ -811,6 +811,8 @@
         if (c.metrics) { c.metrics.event(e); }
         switch (e.type) {
             case 'input_audio_buffer.speech_started':
+                // After the customer's last words nothing the employee says reopens the call (see closing()).
+                if (c.closing) { break; }
                 c.userSpeaking = true;
                 c.heardEmployee = true;
                 c.employeeSpokeAt = Date.now();
@@ -831,9 +833,13 @@
                 setState(me, 'Thinking…', 'thinking');
                 break;
             case 'response.created':
+                c.respStartedAt = Date.now();
+                // A reply starting after the closing is never let through: the line closes now.
+                if (c.closing) { maybeEnd(me); break; }
                 c.responding = true;
                 break;
             case 'output_audio_buffer.started':
+                if (c.closing && Date.now() - c.closingAt > 50 && !c.aiSpeaking) { hangUp(me, '', c.endReason || 'order_complete'); return; }
                 c.aiSpeaking = true;
                 c.audioStartedAt = Date.now();
                 setState(me, 'Speaking…', 'speaking');
@@ -856,6 +862,9 @@
                 });
                 if (spoke) { c.customerSpokeAt = Date.now(); }
                 goodbyeProgress(me, c, e.response, spoke);
+                // Once the order is in, the customer's reply to the employee (begun after the order was found) is its
+                // last word: their "…thank you, goodbye" was just answered.
+                if (spoke && me.call === c && c.orderSubmitted && !c.closeQuietMs && (e.response && e.response.status) === 'completed' && c.respStartedAt >= c.goodbyeSince) { closing(me); }
                 maybeEnd(me);
                 break;
             case 'input_audio_buffer.committed':
@@ -905,7 +914,10 @@
                 me.call.ending = true;
                 me.call.endReason = me.call.orderSubmitted ? 'order_submitted' : (args.reason === 'employee_asked' ? 'employee_asked' : 'order_complete');
                 me.call.endDeadline = Date.now() + 15000;
-                if (silent) { askGoodbye(me, me.call, true); }
+                // A spoken goodbye is the closing; so is a silent hang-up before the order is in (its goodbye was said
+                // earlier — the instructions say to hang up without a second one). After the order is in, a hang-up
+                // with nothing said since is asked for its one spoken goodbye first.
+                if (silent) { askGoodbye(me, me.call, true); } else if (spoke || !me.call.orderSubmitted) { closing(me); return; }
                 maybeEnd(me);
                 return;
             }
@@ -932,7 +944,12 @@
         c.held = true;
         // Said before the employee's next words, so it is not yet the last word (see goodbye()).
         c.saidGoodbye = false;
-        if (spoke) { c.heldBye = Date.now(); }
+        if (spoke) {
+            c.heldBye = Date.now();
+        } else if (c.heldBye) {
+            // Its goodbye was said before; this silent hang-up answers the employee's goodbye: the customer's last word.
+            c.customerSpokeAt = Date.now();
+        }
         activity(me);
         if (me.polling) { poll(me); }
         return true;
@@ -955,15 +972,40 @@
         return true;
     }
 
+    /*
+     * The closing (2026-12-09, both providers): the customer has said its last words — its spoken goodbye with end_call
+     * (Gemini's, before the order is in, is held by holdEnd instead: the premature-ending safeguard), its goodbye once
+     * the order is in, or, once the order is in, its answer to the employee's latest words. Before this, an employee's
+     * "Bye!" after the customer's goodbye reopened the call (speech cancelled the hang-up) and the AI answered it with
+     * another goodbye — and again — because the microphone still reached it. Now: the microphone stops reaching the AI
+     * (no further reply can start), the employee's speech changes nothing, the line closes as soon as the customer's
+     * audio has played, and a reply that starts anyway ends the call at once. Entered once; hangUp is idempotent.
+     */
+    function closing(me) {
+        var c = me.call;
+        if (!c || c.closing) { return; }
+        c.closing = true;
+        c.closingAt = Date.now();
+        c.held = false;
+        c.ending = true;
+        c.responding = false;
+        c.closeQuietMs = 0;
+        c.endReason = c.orderSubmitted ? 'order_submitted' : (c.endReason || 'order_complete');
+        c.endDeadline = Math.min(c.endDeadline || Infinity, c.closingAt + 15000);
+        if (c.mic) { c.mic.getAudioTracks().forEach(function (t) { t.enabled = false; }); }
+        send(me, { type: 'input_audio_buffer.clear' });
+        maybeEnd(me);
+    }
+
     function maybeEnd(me) {
         var c = me.call;
         if (!c || !c.ending) { return; }
         window.clearTimeout(c.endTimer);
         // After a placed order the line closes only once the customer's goodbye has been said (or at the deadline).
-        var awaitingGoodbye = c.orderSubmitted && !c.saidGoodbye && !c.goodbyeDone;
+        var awaitingGoodbye = !c.closing && c.orderSubmitted && !c.saidGoodbye && !c.goodbyeDone;
         // After a held hang-up (Gemini): nobody talking for a moment, counted from when the order was found too.
-        var notQuiet = !!c.closeQuietMs && (c.userSpeaking || Date.now() - Math.max(c.lastActivity, c.goodbyeSince || 0) < c.closeQuietMs);
-        if ((c.aiSpeaking || c.responding || awaitingGoodbye || notQuiet) && Date.now() < c.endDeadline) {
+        var notQuiet = !c.closing && !!c.closeQuietMs && (c.userSpeaking || Date.now() - Math.max(c.lastActivity, c.goodbyeSince || 0) < c.closeQuietMs);
+        if ((c.aiSpeaking || (c.responding && !c.closing) || awaitingGoodbye || notQuiet) && Date.now() < c.endDeadline) {
             c.endTimer = window.setTimeout(function () { maybeEnd(me); }, 300);
             return;
         }
@@ -1305,9 +1347,9 @@
      */
     function askGoodbye(me, c, soon) {
         window.clearTimeout(c.goodbyeTimer);
-        if (me.call !== c || c.goodbyeAsked || (c.goodbyeAsks || 0) >= 3) { return; }
-        // The customer already said goodbye (and asked to end the call): just let the line close.
-        if (c.saidGoodbye || c.goodbyeDone) { maybeEnd(me); return; }
+        if (me.call !== c || c.closing || c.goodbyeAsked || (c.goodbyeAsks || 0) >= 3) { return; }
+        // The customer already said goodbye (and asked to end the call): the closing.
+        if (c.saidGoodbye || c.goodbyeDone) { if (c.closeQuietMs) { maybeEnd(me); } else { closing(me); } return; }
         if (c.aiSpeaking || c.responding || c.userSpeaking || (!soon && Date.now() - c.lastActivity < 1200)) {
             // Let the current sentence (theirs or the customer's) finish, and the customer's answer begin.
             c.goodbyeTimer = window.setTimeout(function () { askGoodbye(me, c, soon); }, 300);
@@ -1330,6 +1372,7 @@
             // A goodbye the employee talked over near its end was heard: it counts — never a second one.
             if (status === 'cancelled' && c.audioStartedAt > c.goodbyeAsked && Date.now() - c.audioStartedAt >= 800) {
                 c.goodbyeDone = true;
+                closing(me);
                 return;
             }
             c.goodbyeAsked = 0;
@@ -1337,6 +1380,7 @@
             askGoodbye(me, c);
         } else if (status === 'completed' && spoke && (c.goodbyeAsked || c.goodbyeCut)) {
             c.goodbyeDone = true;
+            closing(me);
         }
     }
 

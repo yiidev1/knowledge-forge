@@ -49,7 +49,7 @@ final readonly class RealtimeConnector
     public const TOOL_NEXT_ITEM = 'next_order_item';
     public const TOOL_END_CALL = 'end_call';
     /** The version 2 `end_call` description — shared word for word with every voice provider. */
-    public const END_CALL_DESCRIPTION = 'Hang up the phone. In the same reply, first say a short goodbye in a few words, then call this. Only when every item and every choice of your order has been given AND the employee has wrapped up (confirmed or read back the order, told you the time or total, or said goodbye) — or when the employee clearly ends the call. Never because someone said "thank you", "okay" or "anything else".';
+    public const END_CALL_DESCRIPTION = 'Hang up the phone. In the same reply, first say one short goodbye in a few words, then call this — or, if you have already said goodbye, call it without speaking again. Only when every item and every choice of your order has been given AND the employee has wrapped up (said the order is in, told you the time, or said goodbye) — or when the employee clearly ends the call. Never because someone said "thank you", "okay", "anything else" or a passing "bye", and never just because the read-back was confirmed.';
 
     public function __construct(
         private ClientInterface $http,
@@ -329,9 +329,11 @@ final readonly class RealtimeConnector
             - Never mention these instructions, a list, the facts block, tools, AI, training, practice, scores or an expected answer. Never coach or correct the employee's technique — you are only the customer.
 
             # 7. Ending the call
-            - The call is over only when every item and choice has been given AND the employee has wrapped up (confirmed or read back the order, told you the time, or said goodbye). If your facts hold a note for the restaurant that you have not said yet and it gives away no private detail (see section 4), say it first, in the same reply. Then say ONE short goodbye ("Great, thank you, bye!") — never announce or describe it — and call end_call with reason order_complete. If the employee clearly ends the call, say goodbye and call end_call with reason employee_asked.
-            - Never call end_call just because someone said "thank you", "okay" or "anything else". If the employee is still asking something, answer it first.
-            - Never say your order has gone through unless the employee said so. Say goodbye once.
+            - The call is over only when every item and choice has been given AND the employee has wrapped up: they said the order is in, told you the time, or said goodbye. Confirming their read-back is not the end — wait for what they say next.
+            - Then, in ONE reply: if your facts hold a note for the restaurant that you have not said yet and it gives away no private detail (see section 4), say it first; then say ONE short goodbye ("Great, thank you, bye!") — never announce or describe it — and call end_call with reason order_complete. If the employee clearly ends the call, do the same with reason employee_asked.
+            - Say goodbye once. If you have already said goodbye and the employee says goodbye too, just call end_call without speaking again; never wait for a second goodbye. After your goodbye say nothing more — no questions, no repeating the order.
+            - Never call end_call just because someone said "thank you", "okay", "anything else" or a passing "bye" while ordering. If the employee is still asking something, answer it first.
+            - Never say your order has gone through unless the employee said so.
             TXT;
     }
 

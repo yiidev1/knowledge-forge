@@ -1603,6 +1603,23 @@ messages are turned into the same events the pages already handle for OpenAI, so
   employee's, with the reason `order_complete` as before. Hang up, Finish, Cancel, the time limit, a dropped line,
   Call Again and every OpenAI call are unchanged. The fallback session page (no floating panel) does not watch for
   the order during the call, so its calls end as before.
+- **Closing after a mutual goodbye (floating panel, both providers, added 2026-12-09).** Reported: after both sides
+  said goodbye the customer kept answering ("Bye!" three or four times). Cause, reproduced in
+  `tests/E2E/ai-training-call-ending.js`: the microphone kept reaching the AI, both providers answer every employee
+  utterance by themselves, and before the order was found the employee's speech even cancelled the pending hang-up;
+  once the order was found, a goodbye that answered the employee's closing words did not count, so a second one was
+  asked for. Now `closing()` starts when the customer has said its last words — its spoken goodbye with `end_call`
+  (Gemini's before the order is in is still HELD, the premature-ending safeguard), its goodbye once the order is in,
+  or its answer to the employee's latest words once the order is in. From then the microphone track is switched off
+  (nothing more reaches the AI; OpenAI's input buffer is cleared), the employee's speech changes nothing, a reply that
+  starts anyway ends the call at once, and the line closes as soon as the customer's audio has played. Hang up,
+  Finish, Cancel, the time limit, a dropped line and Call Again are unchanged. The fallback session page (no floating
+  panel) does the same after the customer's goodbye, except for Gemini's own `order_complete` there (that page cannot
+  see the order arrive, so speaking still keeps the line open). The shared instructions (section 7) and the
+  `end_call` description say the same: the call ends only after a wrap-up (the order is in, the time, or a goodbye —
+  a confirmed read-back is not one), one goodbye with `end_call` in the same reply, a goodbye already said answered by
+  `end_call` alone, nothing after the goodbye, never on "thank you"/"okay"/a passing "bye". The Gemini-only note no
+  longer repeats the read-back rule.
 - The content-security policy adds the Gemini WebSocket origin (from `GEMINI_WEBSOCKET_URL`, else derived from
   `GEMINI_API_BASE_URL`) to `connect-src` on the AI Order Training pages only, and only when `GEMINI_API_KEY` is set
   (`SecurityHeadersMiddleware` constructor list, wired in `config/common/di/training.php`) — so configuring Gemini
