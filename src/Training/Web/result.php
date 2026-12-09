@@ -118,28 +118,30 @@ $transcript = function () use ($attempt): string {
 
 if ($comparison === null || $score === null || $demo === null) {
     // Not completed yet (or its Practice Order can no longer be read): the earlier page's own words.
-    ?>
+?>
     <div class="aot" data-aot>
-    <div class="page-header">
-        <div>
-            <h1 class="page-header__title">Training result</h1>
-            <p class="page-header__subtitle"><?= Html::encode($storeName) ?> · Order #<?= Html::encode((string) $attempt->sourceOrderId) ?> · <?= Html::encode($attempt->actorName) ?> · <span data-aot-result-provider><?= Html::encode($aiCustomer) ?></span></p>
+        <div class="page-header">
+            <div>
+                <h1 class="page-header__title">Training result</h1>
+                <p class="page-header__subtitle"><?= Html::encode($storeName) ?> · Order #<?= Html::encode((string) $attempt->sourceOrderId) ?> · <?= Html::encode($attempt->actorName) ?> · <span data-aot-result-provider><?= Html::encode($aiCustomer) ?></span></p>
+            </div>
+            <div class="page-header__actions">
+                <a class="btn btn--secondary" href="<?= Html::encodeAttribute($resultsUrl) ?>">All attempts</a>
+                <a class="btn btn--secondary" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->indexRoute)) ?>">AI Order Training</a>
+            </div>
         </div>
-        <div class="page-header__actions">
-            <a class="btn btn--secondary" href="<?= Html::encodeAttribute($resultsUrl) ?>">All attempts</a>
-            <a class="btn btn--secondary" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->indexRoute)) ?>">AI Order Training</a>
+        <div class="card">
+            <p class="aot-empty">
+                <?= $attempt->status === 'AWAITING'
+                    ? 'Awaiting Practice Order — the submitted order has not been matched yet. Open the training and press Finish Training again.'
+                    : ($attempt->status === 'COMPLETED'
+                        ? 'The Practice Order this training was scored against can no longer be read, so the comparison cannot be shown.'
+                        : 'This training has not been completed yet, so there is no result to show.') ?>
+            </p>
         </div>
+        <?= $transcript() ?>
     </div>
-    <div class="card"><p class="aot-empty">
-        <?= $attempt->status === 'AWAITING'
-            ? 'Awaiting Practice Order — the submitted order has not been matched yet. Open the training and press Finish Training again.'
-            : ($attempt->status === 'COMPLETED'
-                ? 'The Practice Order this training was scored against can no longer be read, so the comparison cannot be shown.'
-                : 'This training has not been completed yet, so there is no result to show.') ?>
-    </p></div>
-    <?= $transcript() ?>
-    </div>
-    <?php
+<?php
     return;
 }
 
@@ -742,31 +744,46 @@ $panel = static function (
 };
 ?>
 
-<div class="page-header">
-    <div>
-        <h1 class="page-header__title">Order Comparison</h1>
-        <p class="page-header__subtitle">
-            <?= Html::encode($storeName) ?> &middot; Store #<?= Html::encode((string) $sourceId) ?>
-            &mdash; what the AI customer ordered, beside what the trainee entered in Order58.
-        </p>
-    </div>
-</div>
-
 <?php
-// A row of its own, rather than the shared header's action slot.
-//
-// `.page-header` lays its title and its actions out with `space-between` and lets them wrap. This
-// page's subtitle is a sentence, so the row always wrapped — and a wrapped row has no second item to
-// be spaced against, which left the controls huddled at one end with the width unused. Worse, where
-// they ended up depended on how long the subtitle happened to be.
-//
-// So the controls get their own full-width row: the three actions at the left, the score at the right,
-// and nothing about the heading above can move either of them.
+/*
+ * The same wrapper the branch above uses, and that every other Training page uses.
+ *
+ * `data-aot` is not decoration: the Testing Results dialog loads this page in an iframe and shows it only once it
+ * finds `[data-aot]` in the frame's document (see `assets/ai-training/training.js`). Without it a COMPLETED result
+ * — the only kind worth opening — answered 200 and still fell back to "could not be shown in this window", while
+ * the incomplete branch above, which has the marker, displayed correctly.
+ *
+ * The `aot` class matters too: `.aot [hidden]` and `.aot .page-header__actions` in `training.css` are scoped to it,
+ * so without the wrapper this page also lost those rules.
+ */
 ?>
-<div class="ot-toolbar">
-    <div class="ot-toolbar__actions">
-        <?php
-        /*
+<div class="aot" data-aot>
+
+    <div class="page-header">
+        <div>
+            <h1 class="page-header__title">Order Comparison</h1>
+            <p class="page-header__subtitle">
+                <?= Html::encode($storeName) ?> &middot; Store #<?= Html::encode((string) $sourceId) ?>
+                &mdash; what the AI customer ordered, beside what the trainee entered in Order58.
+            </p>
+        </div>
+    </div>
+
+    <?php
+    // A row of its own, rather than the shared header's action slot.
+    //
+    // `.page-header` lays its title and its actions out with `space-between` and lets them wrap. This
+    // page's subtitle is a sentence, so the row always wrapped — and a wrapped row has no second item to
+    // be spaced against, which left the controls huddled at one end with the width unused. Worse, where
+    // they ended up depended on how long the subtitle happened to be.
+    //
+    // So the controls get their own full-width row: the three actions at the left, the score at the right,
+    // and nothing about the heading above can move either of them.
+    ?>
+    <div class="ot-toolbar">
+        <div class="ot-toolbar__actions">
+            <?php
+            /*
          * "Sync Original Order Items" is gone (Stage 7a).
          *
          * It posted to the per-order items endpoint, which no longer exists: an order's lines now
@@ -775,166 +792,167 @@ $panel = static function (
          * items — see `ItemAvailability` — and the remedy is a Case Order synchronisation, which
          * covers every order the provider returns in one request.
          */
-?>
+            ?>
+            <?php
+            // `btn` alone draws no box — the base class is layout and typography, and a variant supplies
+            // the surface. Without one this sat in a row of buttons as bare link text. `btn--secondary` is
+            // the same variant View Receipt uses, so the three controls now read as one set.
+            //
+            // The visible label is shortened and the accessible name keeps the whole sentence, which still
+            // contains it — a screen reader is told which call, and the toolbar does not grow to say so.
+            ?>
+            <a class="btn btn--secondary" href="<?= Html::encode($resultsUrl) ?>"
+                aria-label="All training attempts on this order">
+                <span aria-hidden="true">📋</span> All Attempts
+            </a>
+            <a class="btn btn--secondary" href="<?= Html::encode($receiptUrl) ?>">
+                <span aria-hidden="true">🧾</span> View Receipt
+            </a>
+        </div>
+
         <?php
-// `btn` alone draws no box — the base class is layout and typography, and a variant supplies
-// the surface. Without one this sat in a row of buttons as bare link text. `btn--secondary` is
-// the same variant View Receipt uses, so the three controls now read as one set.
-//
-// The visible label is shortened and the accessible name keeps the whole sentence, which still
-// contains it — a screen reader is told which call, and the toolbar does not grow to say so.
-?>
-        <a class="btn btn--secondary" href="<?= Html::encode($resultsUrl) ?>"
-            aria-label="All training attempts on this order">
-            <span aria-hidden="true">📋</span> All Attempts
-        </a>
-        <a class="btn btn--secondary" href="<?= Html::encode($receiptUrl) ?>">
-            <span aria-hidden="true">🧾</span> View Receipt
-        </a>
+        // Not an action, so it is not in the action group: nothing here is pressed. It is the one figure
+        // the page exists to produce, captioned with its scope — this demo order against this original,
+        // and nothing wider. An uncaptioned percentage on a page about a trainee's work becomes a figure
+        // about the trainee.
+        //
+        // Unavailable prints as unavailable rather than as 0%. The reason is already on this page — the
+        // mirror notice above, or the item-synchronisation alert below — so it is not repeated here.
+        ?>
+        <div class="ot-score ot-score--<?= Html::encode($overallTone) ?>"
+            title="<?= Html::encode($overallTitle) ?>">
+            <span class="ot-score__label">Overall match score</span>
+            <?php // `!== null` rather than `isAvailable()`: the same question, but it narrows the type.
+            ?>
+            <span class="ot-score__value<?= $overallPercent === null ? ' ot-score__value--unavailable' : '' ?>">
+                <?= $overallPercent === null
+                    ? 'Not scored'
+                    : Html::encode($overallPercent . '%') ?>
+            </span>
+            <span class="ot-score__scope">
+                <?= $trainingScore !== null ? 'training score' : 'see the note below' ?>
+            </span>
+            <?= UnifiedScoringExplained::summary($score) ?>
+        </div>
     </div>
 
-    <?php
-    // Not an action, so it is not in the action group: nothing here is pressed. It is the one figure
-    // the page exists to produce, captioned with its scope — this demo order against this original,
-    // and nothing wider. An uncaptioned percentage on a page about a trainee's work becomes a figure
-    // about the trainee.
-    //
-    // Unavailable prints as unavailable rather than as 0%. The reason is already on this page — the
-    // mirror notice above, or the item-synchronisation alert below — so it is not repeated here.
-?>
-    <div class="ot-score ot-score--<?= Html::encode($overallTone) ?>"
-        title="<?= Html::encode($overallTitle) ?>">
-        <span class="ot-score__label">Overall match score</span>
-        <?php // `!== null` rather than `isAvailable()`: the same question, but it narrows the type.
-    ?>
-        <span class="ot-score__value<?= $overallPercent === null ? ' ot-score__value--unavailable' : '' ?>">
-            <?= $overallPercent === null
-            ? 'Not scored'
-            : Html::encode($overallPercent . '%') ?>
-        </span>
-        <span class="ot-score__scope">
-            <?= $trainingScore !== null ? 'training score' : 'see the note below' ?>
-        </span>
-        <?= UnifiedScoringExplained::summary($score) ?>
+    <div class="card">
+        <dl class="ot-summary">
+            <div>
+                <dt>Store</dt>
+                <dd><?= Html::encode($storeName) ?> &middot; Store #<?= Html::encode((string) $sourceId) ?></dd>
+            </div>
+            <div>
+                <dt>Original order</dt>
+                <dd>#<?= Html::encode((string) $demo->sourceOrderId) ?></dd>
+            </div>
+            <div>
+                <dt>Demo order</dt>
+                <dd>#<?= Html::encode((string) $demo->demoOrderId) ?></dd>
+            </div>
+            <div>
+                <dt>Trainee</dt>
+                <dd><?= Html::encode($roleLabel) ?> <?= Html::encode($attempt->actorName !== '' ? $attempt->actorName : ('#' . $attempt->actorId)) ?></dd>
+            </div>
+            <div>
+                <dt>Trained</dt>
+                <dd><?= Html::encode($attempt->createdAt->format('M j, Y g:i A')) ?> UTC<?= $attempt->callSeconds === null ? '' : ' &middot; call ' . Html::encode($callLabel) ?></dd>
+            </div>
+            <div>
+                <dt>AI customer</dt>
+                <dd data-aot-result-provider><?= Html::encode($aiCustomer) ?><?= $aiTiming === '' ? '' : ' &middot; ' . Html::encode($aiTiming) ?></dd>
+            </div>
+        </dl>
     </div>
-</div>
 
-<div class="card">
-    <dl class="ot-summary">
-        <div>
-            <dt>Store</dt>
-            <dd><?= Html::encode($storeName) ?> &middot; Store #<?= Html::encode((string) $sourceId) ?></dd>
+    <?php if (!$comparison->hasOriginal()): ?>
+        <div class="notice notice--warning">
+            <strong>The expected order could not be read.</strong>
+            The order stored with this training attempt for #<?= Html::encode((string) $demo->sourceOrderId) ?>
+            is empty, so there is nothing to compare against. Everything the trainee entered is shown on the right.
         </div>
-        <div>
-            <dt>Original order</dt>
-            <dd>#<?= Html::encode((string) $demo->sourceOrderId) ?></dd>
-        </div>
-        <div>
-            <dt>Demo order</dt>
-            <dd>#<?= Html::encode((string) $demo->demoOrderId) ?></dd>
-        </div>
-        <div>
-            <dt>Trainee</dt>
-            <dd><?= Html::encode($roleLabel) ?> <?= Html::encode($attempt->actorName !== '' ? $attempt->actorName : ('#' . $attempt->actorId)) ?></dd>
-        </div>
-        <div>
-            <dt>Trained</dt>
-            <dd><?= Html::encode($attempt->createdAt->format('M j, Y g:i A')) ?> UTC<?= $attempt->callSeconds === null ? '' : ' &middot; call ' . Html::encode($callLabel) ?></dd>
-        </div>
-        <div>
-            <dt>AI customer</dt>
-            <dd data-aot-result-provider><?= Html::encode($aiCustomer) ?><?= $aiTiming === '' ? '' : ' &middot; ' . Html::encode($aiTiming) ?></dd>
-        </div>
-    </dl>
-</div>
-
-<?php if (!$comparison->hasOriginal()): ?>
-    <div class="notice notice--warning">
-        <strong>The expected order could not be read.</strong>
-        The order stored with this training attempt for #<?= Html::encode((string) $demo->sourceOrderId) ?>
-        is empty, so there is nothing to compare against. Everything the trainee entered is shown on the right.
-    </div>
-<?php endif; ?>
-
-<?php if ($comparison->itemNote() !== ''): ?>
-    <?php
-// Why the line items below read as they do. Two different kinds of message share this one place:
-// "these cannot be compared" and "these are from an earlier fetch". Both are statements about the
-// synchronisation, and neither is a statement about the trainee — which is exactly what the old
-// behaviour got wrong when it reported every demo line as invented.
-    ?>
-    <div class="alert alert--<?= Html::encode($comparison->itemAvailability->modifier()) ?>" role="status">
-        <?= Html::encode($comparison->itemNote()) ?>
-        <?php if ($comparison->itemsSyncedAt !== null && $comparison->itemAvailability->isStale()): ?>
-            Last synchronized <?= Html::encode($comparison->itemsSyncedAt) ?>.
-        <?php endif; ?>
-    </div>
-<?php endif; ?>
-
-<div class="ot-books">
-    <?= $panel('original', 'Original order', $demo->sourceOrderId, $comparison->original) ?>
-    <?= $panel('demo', 'Demo / test order', $demo->demoOrderId, $comparison->demo) ?>
-</div>
-
-<?php
-// How the figures above were arrived at, in the same place as the figures.
-//
-// Not a nicety: the score is only defensible if a reader can count the rows on this page and reach the
-// same number. So every rule that moves it is stated — including the two that make a row count for
-// nothing and the one that makes a row count for nothing at all — and the weights are printed from the
-// same table the arithmetic used rather than retyped here.
-?>
-<details class="ot-books__note">
-    <summary>How this score is calculated</summary>
-    <?php if ($unified): ?>
-        <?= UnifiedScoringExplained::details($score) ?>
-    <?php else: ?>
-    <p class="util-muted">
-        Each scored section counts the rows shown in it: a row that agrees counts in full, one that differs
-        or is missing from the demo counts as nothing. A field both orders left empty is not shown and not
-        counted &mdash; silence is not agreement. A value only the demo order has is shown as
-        &ldquo;Missing in original&rdquo; but is not counted against it, because the original frequently
-        holds no name, state or email to compare. A row marked &ldquo;Not available&rdquo; could not be
-        compared and is not counted either.
-    </p>
-    <p class="util-muted">
-        <strong>In AI Order Training only Order details and Order items count.</strong> The customer&rsquo;s
-        name, phone and address are made up by the AI customer, so Customer details and Delivery address are
-        shown for reference and marked &ldquo;Not scored&rdquo;. The section rules below are the
-        same ones Manage Orders uses.
-    </p>
-    <p class="util-muted">
-        <strong>Customer details</strong> score the customer fields shown; the phone number and the customer
-        count are not shown or scored, and when nothing else is recorded the section is not shown and
-        leaves the overall. <strong>Order details</strong> score the order type and the payment details together, as
-        one score: payment method, card (last four digits), expiration date and billing ZIP. A card detail
-        counts only when both orders recorded it &mdash; when only one did, the other was either not paid
-        by card, which the payment method already counts, or its card details were not kept. The order
-        status is not shown or scored. <strong>Delivery address</strong> scores city, state, postal code and
-        street 2; the original order&rsquo;s street line is never stored, so the street is compared through
-        Destination, the full address line, which counts once. A take-out order has no address to score,
-        and the section then leaves the overall rather than counting as zero.
-    </p>
-    <p class="util-muted">
-        <strong>Order items</strong> count one unit for every product line on either order. A product is
-        only ever paired with the same product. A product &ldquo;Missing from demo&rdquo;, or an
-        &ldquo;Extra product in demo&rdquo;, counts as one unit worth nothing &mdash; once, not once per
-        row, so a single line is charged a single time &mdash; and an extra product means the section
-        cannot reach 100%. A wrong product entered in place of an ordered one is both: the ordered product
-        is missing and the wrong one is extra. Within a matched product, the product, additions,
-        combinations and instructions count once each and the quantity counts double, and a difference
-        in any of them marks the product &ldquo;Different&rdquo;. Options, which repeats Additions and
-        Combinations, and the unit price, which follows the menu, are shown marked &ldquo;Not
-        scored&rdquo;. <strong>Totals</strong> are shown for reference and are not scored.
-    </p>
-    <p class="util-muted">
-        The overall is the <strong>training score</strong>: the Order items and Order details sections, weighted
-        90&nbsp;:&nbsp;40 &mdash; the relative weights Manage Orders gives those two sections &mdash; and printed to
-        one decimal place, as on the training results list. A section that could not be scored leaves the
-        average. It is this Practice Order measured against the order the AI customer placed, and nothing wider.
-        This result was scored before the unified scoring went live and keeps that method.
-    </p>
     <?php endif; ?>
-</details>
 
-<?= $transcript() ?>
+    <?php if ($comparison->itemNote() !== ''): ?>
+        <?php
+        // Why the line items below read as they do. Two different kinds of message share this one place:
+        // "these cannot be compared" and "these are from an earlier fetch". Both are statements about the
+        // synchronisation, and neither is a statement about the trainee — which is exactly what the old
+        // behaviour got wrong when it reported every demo line as invented.
+        ?>
+        <div class="alert alert--<?= Html::encode($comparison->itemAvailability->modifier()) ?>" role="status">
+            <?= Html::encode($comparison->itemNote()) ?>
+            <?php if ($comparison->itemsSyncedAt !== null && $comparison->itemAvailability->isStale()): ?>
+                Last synchronized <?= Html::encode($comparison->itemsSyncedAt) ?>.
+            <?php endif; ?>
+        </div>
+    <?php endif; ?>
+
+    <div class="ot-books">
+        <?= $panel('original', 'Original order', $demo->sourceOrderId, $comparison->original) ?>
+        <?= $panel('demo', 'Demo / test order', $demo->demoOrderId, $comparison->demo) ?>
+    </div>
+
+    <?php
+    // How the figures above were arrived at, in the same place as the figures.
+    //
+    // Not a nicety: the score is only defensible if a reader can count the rows on this page and reach the
+    // same number. So every rule that moves it is stated — including the two that make a row count for
+    // nothing and the one that makes a row count for nothing at all — and the weights are printed from the
+    // same table the arithmetic used rather than retyped here.
+    ?>
+    <details class="ot-books__note">
+        <summary>How this score is calculated</summary>
+        <?php if ($unified): ?>
+            <?= UnifiedScoringExplained::details($score) ?>
+        <?php else: ?>
+            <p class="util-muted">
+                Each scored section counts the rows shown in it: a row that agrees counts in full, one that differs
+                or is missing from the demo counts as nothing. A field both orders left empty is not shown and not
+                counted &mdash; silence is not agreement. A value only the demo order has is shown as
+                &ldquo;Missing in original&rdquo; but is not counted against it, because the original frequently
+                holds no name, state or email to compare. A row marked &ldquo;Not available&rdquo; could not be
+                compared and is not counted either.
+            </p>
+            <p class="util-muted">
+                <strong>In AI Order Training only Order details and Order items count.</strong> The customer&rsquo;s
+                name, phone and address are made up by the AI customer, so Customer details and Delivery address are
+                shown for reference and marked &ldquo;Not scored&rdquo;. The section rules below are the
+                same ones Manage Orders uses.
+            </p>
+            <p class="util-muted">
+                <strong>Customer details</strong> score the customer fields shown; the phone number and the customer
+                count are not shown or scored, and when nothing else is recorded the section is not shown and
+                leaves the overall. <strong>Order details</strong> score the order type and the payment details together, as
+                one score: payment method, card (last four digits), expiration date and billing ZIP. A card detail
+                counts only when both orders recorded it &mdash; when only one did, the other was either not paid
+                by card, which the payment method already counts, or its card details were not kept. The order
+                status is not shown or scored. <strong>Delivery address</strong> scores city, state, postal code and
+                street 2; the original order&rsquo;s street line is never stored, so the street is compared through
+                Destination, the full address line, which counts once. A take-out order has no address to score,
+                and the section then leaves the overall rather than counting as zero.
+            </p>
+            <p class="util-muted">
+                <strong>Order items</strong> count one unit for every product line on either order. A product is
+                only ever paired with the same product. A product &ldquo;Missing from demo&rdquo;, or an
+                &ldquo;Extra product in demo&rdquo;, counts as one unit worth nothing &mdash; once, not once per
+                row, so a single line is charged a single time &mdash; and an extra product means the section
+                cannot reach 100%. A wrong product entered in place of an ordered one is both: the ordered product
+                is missing and the wrong one is extra. Within a matched product, the product, additions,
+                combinations and instructions count once each and the quantity counts double, and a difference
+                in any of them marks the product &ldquo;Different&rdquo;. Options, which repeats Additions and
+                Combinations, and the unit price, which follows the menu, are shown marked &ldquo;Not
+                scored&rdquo;. <strong>Totals</strong> are shown for reference and are not scored.
+            </p>
+            <p class="util-muted">
+                The overall is the <strong>training score</strong>: the Order items and Order details sections, weighted
+                90&nbsp;:&nbsp;40 &mdash; the relative weights Manage Orders gives those two sections &mdash; and printed to
+                one decimal place, as on the training results list. A section that could not be scored leaves the
+                average. It is this Practice Order measured against the order the AI customer placed, and nothing wider.
+                This result was scored before the unified scoring went live and keeps that method.
+            </p>
+        <?php endif; ?>
+    </details>
+
+    <?= $transcript() ?>
+</div>
