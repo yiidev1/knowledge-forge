@@ -382,7 +382,91 @@ final class AiTrainingCest
         $I->see('AI Order Training', 'h1');
     }
 
+    // ------------------------------------------------------------------ Setting AI Tool
+
+    /** The dialog opens on the saved choice (OpenAI by default) and shows each provider's configured model. */
+    public function theSettingAiToolDialogShowsTheSavedProvider(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training');
+
+        $I->see('Setting AI Tool', 'button[data-aot-provider-open]');
+        $I->see('AI Tool Settings', '#aot-provider-dialog h2');
+        $I->see('Select AI Provider', '#aot-provider-dialog label[for="aot-provider-select"]');
+        $I->seeOptionIsSelected('#aot-provider-select', 'OpenAI');
+        // Gemini has no key on this test server: offered, marked, never saved (see below).
+        $I->see('Google Gemini (not configured)', '#aot-provider-select option[value="gemini"]');
+        $I->seeElement('#aot-provider-select option[value="openai"][data-configured="1"]');
+        $I->seeElement('#aot-provider-select option[value="gemini"][data-configured="0"][data-model="gemini-4-live"]');
+        $I->seeElement('#aot-provider-dialog [data-aot-provider-model]');
+        $I->seeElement('#aot-provider-dialog button[type="submit"][data-busy-label]');
+        $I->see('Cancel', '#aot-provider-dialog button[data-practice-dialog-close]');
+        $I->see('OpenAI', '[data-aot-provider-current] strong');
+        // Names only: no key and no key setting value is ever printed.
+        $I->dontSeeInSource('sk-');
+        $I->dontSeeInSource('GEMINI_API_KEY=');
+    }
+
+    public function aProviderNotConfiguredHereCannotBeSaved(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training');
+
+        $I->submitForm('form[data-aot-provider-form]', ['ai_provider' => 'gemini']);
+
+        $I->seeCurrentUrlEquals('/ai-training');
+        $I->see('Google Gemini is not configured on this server yet');
+        $I->seeOptionIsSelected('#aot-provider-select', 'OpenAI');
+        Assert::assertNull($this->preference());
+    }
+
+    public function anUnknownProviderIsRefusedAndNothingIsSaved(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training');
+        $token = $I->grabValueFrom('form[data-aot-provider-form] input[name="_csrf"]');
+
+        // The redirect back is followed: the answer is the listing, with the refusal.
+        $I->sendAjaxPostRequest('/ai-training/settings', ['_csrf' => $token, 'ai_provider' => 'anthropic']);
+
+        $I->see('That is not an AI provider this server knows about');
+        Assert::assertNull($this->preference());
+    }
+
+    public function theChoiceIsSavedForThisPersonAndShownAfterAReload(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/ai-training');
+
+        $I->submitForm('form[data-aot-provider-form]', ['ai_provider' => 'openai']);
+
+        $I->seeCurrentUrlEquals('/ai-training');
+        $I->see('AI provider saved: OpenAI');
+        Assert::assertSame('openai', $this->preference());
+        $I->amOnPage('/ai-training');
+        $I->seeOptionIsSelected('#aot-provider-select', 'OpenAI');
+    }
+
+    public function savingTheChoiceRequiresCsrf(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->sendAjaxPostRequest('/ai-training/settings', ['ai_provider' => 'openai']);
+
+        $I->dontSeeResponseCodeIs(200);
+        Assert::assertNull($this->preference());
+    }
+
     // ------------------------------------------------------------------ harness
+
+    /** The test administrator's saved AI provider, or null. */
+    private function preference(): ?string
+    {
+        $id = (new Query($this->connection))->select('id')->from('{{%admin_users}}')->where(['username' => self::ADMIN])->scalar();
+        $value = (new Query($this->connection))->select('ai_provider')->from('{{%ai_training_preferences}}')
+            ->where(['actor_type' => 'ADMIN', 'actor_id' => $id])->scalar();
+
+        return $value === false || $value === null ? null : (string) $value;
+    }
 
     private function signIn(WebTester $I): void
     {
@@ -465,6 +549,7 @@ final class AiTrainingCest
             ->select('id')->from('{{%admin_users}}')->where(['username' => self::ADMIN])->column();
 
         if ($adminIds !== []) {
+            $this->connection->createCommand()->delete('{{%ai_training_preferences}}', ['actor_type' => 'ADMIN', 'actor_id' => $adminIds])->execute();
             $this->connection->createCommand()->delete('{{%admin_users}}', ['id' => $adminIds])->execute();
         }
 

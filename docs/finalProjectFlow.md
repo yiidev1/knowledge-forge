@@ -828,7 +828,7 @@ Which realm can reach what (summary):
 | `X-Content-Type-Options` | `nosniff` |
 | `X-Frame-Options` | `SAMEORIGIN` |
 | `Referrer-Policy` | `strict-origin-when-cross-origin` |
-| `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), payment=()` — except AI Order Training (the listing `/(agent/)?ai-training` and its session pages), which get `microphone=(self)` for the AI Customer call (§4.15) |
+| `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), payment=()` — except AI Order Training (the listing `/(agent/)?ai-training` and its session pages), which get `microphone=(self)` for the AI Customer call (§4.15); there `connect-src` also allows the Gemini WebSocket origin when `GEMINI_API_KEY` is set (§4.17) |
 | `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` — only when the request scheme is `https` |
 
 Consequences a developer must know:
@@ -1471,6 +1471,154 @@ matched, another user 404. One finding: the customer then ended the call with `e
 goodbye. Fixed the same day (a goodbye counts only when said out loud, above); verified with the panel's own functions
 on a simulated clock (13 cases incl. a "Bye!" over the end of the goodbye and a cut at its start; the previous version
 fails 3, the original 6), not yet by a paid call.
+
+<a id="sec-ai-training-providers"></a>
+### 4.17 AI Order Training — two AI voice providers: OpenAI (default) and Google Gemini Live (added 2026-12-09)
+
+**What it is.** The AI customer can be voiced by **OpenAI Realtime** (unchanged, the default) or by **Google Gemini
+Live**, so the client can compare them. The AI is still the *customer* and the trainee still the *restaurant
+employee*. Both providers voice the SAME customer: the scenario from the original order (`ExpectedOrderReader`) and
+the same instructions (`RealtimeConnector::instructionsV2()`), and both feed the same training lifecycle,
+Practice Order matching and scoring (nothing in scoring changed).
+
+**Choosing a provider (Setting AI Tool).** The listing (`/ai-training` and `/agent/ai-training`) has a **Setting AI
+Tool** button next to the other actions and a line under the title naming the reader's current provider and
+model. The **AI Tool Settings** dialog (`<dialog>` with the page's existing `data-practice-dialog` opener) has
+*Select AI Provider* (OpenAI / Google Gemini), the selected provider's configured model (read-only), **Save
+Settings** and **Cancel**. Saving is a normal POST (`ai-training.settings` / `agent.ai-training.settings`,
+`ProviderSettingsAction`, CSRF, behind the listing's own gate), answered with a flash message:
+- the choice is **per person** — `ai_training_preferences` keyed by the attempt actor identity (type + id), so staff,
+  agents and trainees choose independently; no row = OpenAI;
+- an unknown value or a provider not configured on this server is refused ("not configured … Nothing was changed");
+  a provider is configured when its key is set (local check only, no provider call);
+- the dialog always opens on the saved choice; it never shows or asks for a key.
+
+**Which provider an attempt uses.** `ai_training_attempts.ai_provider`, `ai_model`, `ai_voice` are written when an
+attempt is created (`openOrCreate`). A draft whose call never connected adopts the person's current choice on
+Start Training (`adoptProvider`, only while `call_started_at` is NULL); once a call connected the attempt keeps its
+provider and model for good — **Continue Training and Call Again always use the attempt's own provider and model**
+(`VoiceProviders::forAttempt`), whatever the setting says now; **Train Again** creates a new attempt with the current
+choice. If the chosen provider is not configured, Start Training refuses with an explanation — **never another
+provider instead** (that would invalidate a comparison). The server is the authority: the panel only picks its
+transport from the `provider` the start/connect answers carry.
+
+**Architecture.** `App\Training\Application\Voice`: `VoiceProviderInterface` (id, label, model, voice,
+isConfigured/problem, `rejects()` checked before any paid request, `connect()`), `VoiceProviders` (registry, OpenAI
+first = default; an unknown id resolves to nothing), `OpenAiRealtimeProvider` (wraps `RealtimeConnector`, which now
+accepts the attempt's model/voice — default behaviour identical), `GeminiLiveConnector`, `CallMetrics`.
+`SessionController::connect` calls the attempt's provider and returns its answer (SDP for OpenAI, JSON for Gemini).
+In the browser, `assets/ai-training/voice.js` holds the Gemini transport and the metrics collector shared by
+`call-panel.js` and `session.js`; each page has ONE branch at the connection point (`startGemini`), and Gemini's
+messages are turned into the same events the pages already handle for OpenAI, so turn taking, transcripts,
+`end_call`, the goodbye after a placed order and silence handling are one implementation.
+
+**Gemini Live in detail** (official docs checked 2026-12-09: aistudio.google.com/docs/live-api, …/ephemeral-tokens,
+…/tools, …/models/gemini-4-live).
+- Model `gemini-4-live` (documented as stable; `AI_TRAINING_GEMINI_MODEL`), voice `Kore` (`AI_TRAINING_GEMINI_VOICE`),
+  `languageCode` `en-US`, thinking `MINIMAL` = no thinking configuration sent (the fast default mode; LOW/MEDIUM/HIGH
+  are sent as `thinkingLevel`).
+- **No key in the browser.** The server creates an ephemeral token (`POST /v1beta/auth_tokens`, key in
+  `x-goog-api-key`): `uses: 1`, one minute to open the session, valid for the longest call + 5 min, and the whole
+  session setup locked in `bidiGenerateContentSetup` (empty field mask — the browser's setup message is ignored).
+  The browser receives only the WebSocket address with the token
+  (`…v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=…`) and names; the order facts and the
+  instructions never reach it (the same property as the OpenAI path).
+- Audio: microphone → `voice-pcm-worklet.js` (AudioWorklet) → 16 kHz mono 16-bit PCM in 40 ms chunks
+  (`realtimeInput.audio`, `audio/pcm;rate=16000`); the customer's 24 kHz PCM is scheduled gap-free in Web Audio and
+  stopped at once on `interrupted` (barge-in). Echo cancellation/noise suppression as for OpenAI.
+- The instructions are `instructionsV2()` word for word plus one Gemini-only paragraph: the Live API has no
+  per-reply instructions, so the three prompts ("Hello?", "are you still there?", the goodbye after a placed order)
+  are sent as a user text turn "[Phone system: …]", and the customer is told such notes are not the employee.
+- `end_call`: the one existing tool, `NON_BLOCKING`, handled once per call id (duplicates ignored). The server still
+  decides (tool endpoint), and the page hangs up — **no tool response is sent for `end_call`**: on a live call one made
+  Gemini start speaking again as the line closed (2026-12-09). Other tools (none today) would get one response,
+  `scheduling: SILENT` in MINIMAL mode.
+- The Gemini-only paragraph also says that confirming the employee's read-back does not end the call (wait for the
+  employee's next words, then one spoken goodbye with `end_call`), and that a "no extras" answer stops there (never
+  the next dish in the same reply). Both restate rules the shared instructions already contain; the shared business
+  instructions are unchanged and thinking stays MINIMAL.
+- **Read-back check (`check_read_back`, Gemini only, added 2026-12-09 after the second live round).** Telling Gemini
+  to check a read-back item by item did not help (wrong values 7/7, omissions 4/8), so the comparison is the
+  application's: a second, BLOCKING tool. When the employee reads the order back, the customer calls it with what
+  the employee SAID (items, quantities, details, whole order or part); the panel posts it to the existing tool
+  endpoint (`SessionController::tool`, Gemini attempts with a version 2 scenario only); `ReadBackCheck::compare()`
+  compares it with the attempt's own scenario items and answers with the corrections ("you want 2, not 3", "they
+  left out \"Extra spicy\"", "they said \"large\", which you did not ask for", a missing or unordered item) or
+  `matches: true`. The customer then answers the employee in its own words. Deterministic and word-based (singular,
+  menu abbreviations such as Lg/Pt/Sm, number words, words counted so "egg roll" is not "add egg", a side named on
+  its own belongs to its item); lenient when in doubt. Food only — the five private details stay the customer's
+  judgement; a partial read-back counts only wrong things, omissions only in a whole-order read-back (section 5).
+  It never changes the trainee's order or the score. The tool's answer passes through the trainee's browser (as
+  every tool answer does) and contains only food the customer is about to say aloud. Its toolResponse is sent
+  without `SILENT` scheduling (the customer must answer with it). Checked free on the five real orders of round 2:
+  all 19 planted mistakes found, all 5 corrected read-backs matched.
+- **Held hang-up (floating panel, Gemini only, added 2026-12-09).** On live calls Gemini twice hung up straight after
+  confirming the read-back, before the employee could say the order was in — despite its instructions. In
+  `call-panel.js` an `end_call` that arrives before the order has been submitted (and not because the employee
+  asked) is held (`holdEnd`): nothing is sent to Gemini, the line stays open and the customer answers whatever the
+  employee says next. The Practice Order is checked every 2 s meanwhile; when it arrives the usual goodbye flow ends
+  the call (a goodbye the customer already gave to the employee's latest words counts — no second one). Otherwise
+  `holdCheck` releases the line after 10 s of quiet following the customer's own last words, or 20 s following the
+  employee's, with the reason `order_complete` as before. Hang up, Finish, Cancel, the time limit, a dropped line,
+  Call Again and every OpenAI call are unchanged. The fallback session page (no floating panel) does not watch for
+  the order during the call, so its calls end as before.
+- The content-security policy adds the Gemini WebSocket origin (from `GEMINI_WEBSOCKET_URL`, else derived from
+  `GEMINI_API_BASE_URL`) to `connect-src` on the AI Order Training pages only, and only when `GEMINI_API_KEY` is set
+  (`SecurityHeadersMiddleware` constructor list, wired in `config/common/di/training.php`) — so configuring Gemini
+  is `.env` only. Live was checked (2026-12-09): it sends one CSP header, the application's. A web server that adds
+  its OWN `Content-Security-Policy` to the PHP pages would block Gemini (browsers enforce every CSP header); the
+  local vhost did, and now leaves the PHP front controller's CSP to the application (empty-value variable) while
+  keeping its own policy for what nginx serves itself.
+- Limits (docs): a Live connection lasts about 10 minutes and an audio session 15 minutes without compression; the
+  maximum call stays 600 s. A dropped connection ("The call dropped …") is recorded as `lost` and offers Call Again;
+  session resumption is not used.
+
+**Live results (2026-12-09, owner-approved paid calls, synthetic customers).** Round 1: 5 OpenAI + 5 Gemini calls on
+the same 5 orders. Round 2: 5 more Gemini calls (final instructions, MINIMAL thinking) on the item lines of 5 real
+orders (synthetic customer, name, phone and address; the planted read-back mistakes were the harness's). Customer
+audible after the employee stops, harness-measured median / p95: OpenAI 1.87 s / 2.79 s; Gemini 0.82 s / 1.17 s
+(round 1) and 0.82 s / 1.09 s (round 2); the result page's own figure is about 0.45 s higher (it ends at the first
+audible sound, not the first sample). Cost per minute: OpenAI about $0.054, Gemini about $0.036–0.041. No disclosure
+leak by either provider. **Known Gemini limits** (not seen with OpenAI): wrong quantities and sizes were corrected
+every time (7/7 in round 2), but omitted extras and instructions only 4 of 8 times; 2 of the 4 round-2 calls that
+reached the end hung up straight after confirming the corrected read-back (once with "bye" in the same reply, once
+without), before the employee could say the order was in; one call dropped (WebSocket 1006, recorded `lost`) after
+about 2 minutes; output transcripts sometimes glue or shorten words ("ChickenLo Mein", "Pt"). **Round 3** (3 more
+approved Gemini calls, orders 1, 3 and 4 of round 2, after `check_read_back` and the held hang-up): every planted
+read-back mistake corrected in one reply (12/12 — wrong values 6/6, omissions 6/6, against 4/8 omissions before); all
+3 calls completed the training (the customer waited for "your order is in", one goodbye, `order_submitted`);
+Gemini did not ask to hang up early on these calls, so the hold was exercised by the stand-in tests only. The
+read-back reply now takes about 1.5 s instead of about 0.85 s (the comparison round trip; other turns unchanged:
+median 0.85 s). Cost rose to about $0.20 per call (~$0.056/min, close to OpenAI's measured ~$0.054/min): longer
+calls (the harness no longer cut the ordering short), the extra tool turns and the tool's description re-billed
+with the growing context every turn. OpenAI stays the default.
+
+**Measurements (comparison data).** The browser measures every call the same way for both providers and sends it
+once with call-done; the server stores it in `state_json.metrics[<call number>]` (no extra write), with the provider
+and model taken from the attempt, never from the browser: connection time; per answer, the time from the employee's
+last spoken sound (microphone level) to the customer's first audible sound (output level); turns, interruptions,
+tool calls and failures, transcript lines; the token usage the provider reported (OpenAI: summed per response;
+Gemini: the per-turn `usageMetadata` reports summed, marked `sum_of_turn_reports` — verified on live calls that the reports are per turn, each turn re-billing the growing context). The result
+page shows "AI provider · AI model" and the response time (median, p95, number of answers); the attempts list has an
+**AI provider** column and filter. Older attempts read "OpenAI · AI model: not recorded".
+
+**Data handling.** Gemini receives the same facts OpenAI does (card data is already removed by
+`ExpectedOrderReader`). Before real customer orders are voiced by Gemini, the client must confirm its authorization
+and Google's terms for the project (paid tier: not used to improve Google's products; free tier: used and may be
+reviewed by humans).
+
+**Tests.** `tests/Unit/Training/ReadBackCheckTest` (wrong values and omissions, other wordings, counted words,
+partial read-backs, missing/unordered items, bad input), `tests/E2E/ai-training-call-ending.js` (held hang-up:
+order arrives, goodbye already said, quiet release after 10 s / 20 s, employee-asked not held, OpenAI unchanged),
+`tests/Unit/Training/VoiceProvidersTest` (registry, locked setup = shared instructions, token request,
+refusals without secrets, OpenAI adapter, metrics), `tests/Unit/Shared/SecurityHeadersMiddlewareTest` (connect-src
+scope), `tests/Integration/Training/TrainingProviderTest` (recording, draft adoption, CHECK, preferences, per-call
+metrics), `tests/Web/AiTrainingCest` (dialog, refusals, saving, CSRF), `tests/Unit/Training/AiTrainingRouteTableTest`
+(placement behind the gates), browser `tests/E2E/ai-training-gemini.js` (the whole path against a local Gemini
+stand-in: settings, token, setup, PCM stream, "Hello?", turns, interruption, a read-back checked by the server, an
+early end_call held, end_call handled once without a response, call-done metrics,
+Call Again keeps Gemini, goodbye after the placed order, result and list, Train Again uses the new choice, 404
+refusal, dropped connection). Live Gemini calls need `GEMINI_API_KEY` and the owner's approval.
 
 ## 5. Module reference
 
@@ -12717,6 +12865,9 @@ to boot. Defaults are the `SPEC` defaults in code.
 | `AI_TRAINING_MAX_CALL_SECONDS`, `AI_TRAINING_SILENCE_ASK_SECONDS`, `AI_TRAINING_SILENCE_END_SECONDS`, `AI_TRAINING_CALL_STALE_SECONDS` | call limits (600 / 25 / 20 / 120 s) | no | [AI Order Training](#sec-ai-training-panel) |
 | `AI_TRAINING_SYNC_MAX_DATES`, `AI_TRAINING_SYNC_CONCURRENCY` | Original Order sync: widest date range (6 — Order58 refuses 7 since 2026-12-08) and parallel item requests (8) | no | [AI Order Training](#sec-trainee) |
 | `AI_TRAINING_REALTIME_BASE_URL` | voice provider API base (default `https://api.openai.com/v1`); **test-only** — browser tests point it at a local stand-in so no paid call is made | never set in production | [AI Order Training](#sec-ai-training-panel) |
+| `GEMINI_API_KEY` (secret) | Google Gemini Live for the AI customer; empty = Gemini offered as "not configured", nothing sent to Google | only to offer Gemini | [AI Order Training](#sec-ai-training-providers) |
+| `AI_TRAINING_GEMINI_MODEL`, `AI_TRAINING_GEMINI_VOICE`, `AI_TRAINING_GEMINI_LANGUAGE`, `AI_TRAINING_GEMINI_THINKING_LEVEL` | `gemini-4-live` / `Kore` / `en-US` / `MINIMAL` (MINIMAL\|LOW\|MEDIUM\|HIGH) — recorded on each new Gemini attempt | no | [AI Order Training](#sec-ai-training-providers) |
+| `GEMINI_API_BASE_URL`, `GEMINI_WEBSOCKET_URL` | Gemini API base for this server's token requests (default `https://generativelanguage.googleapis.com`) and the Live WebSocket the browser opens (an origin gets the documented path; empty = derived from the API base). The training pages' CSP follows the WebSocket origin — no web server change. Tests point both at a local stand-in | no (defaults are Google's) | [AI Order Training](#sec-ai-training-providers) |
 | `FFMPEG_BINARY`, `FFPROBE_BINARY`, `WHISPER_BINARY`, `WHISPER_MODEL` | local toolchain paths | yes for Whisper | [Audio transcription](#mod-audio-transcription) |
 | `AUDIO_TRANSCRIPTION_TEMP_DIR` | audio root; empty ⇒ `@runtime/audio-to-text` | no | [Audio transcription](#mod-audio-transcription) |
 | `AUDIO_TRANSCRIPTION_MAX_SIZE`, `AUDIO_TRANSCRIPTION_MAX_DURATION`, `AUDIO_TRANSCRIPTION_TIMEOUT`, `AUDIO_TRANSCRIPTION_THREADS`, `AUDIO_TRANSCRIPTION_MAX_QUEUE`, `AUDIO_TRANSCRIPTION_RETENTION_SECONDS`, `AUDIO_TRANSCRIPTION_STALE_AFTER`, `AUDIO_TRANSCRIPTION_WORKER_SLEEP` | limits (30 MiB / 300 s / 600 s / 1 / 0 = unlimited / 0 = keep / 1200 s / 2 s) | no | [Audio transcription](#mod-audio-transcription) |
@@ -13680,6 +13831,7 @@ The same five steps work for every screen: **URL → `routes.php` → `Web/*/Act
 | 2026-12-07 | working tree on `74632ba` (uncommitted) | Generated by Claude Code for the project owner | Order58 trainees: fourth realm `TRAINEE` (§4.1, §4.6, new [§4.13](#sec-trainee)); `agent_login_activity.user_type` (§7.6); `order_testing_attempts` CHECK admits TRAINEE (§7.43); trainee → agent ownership on the AI Order Training agent mount. Sign-in made Order58-only: the fallback reads the account from the Integration API (`GET /agents?search=`, `GET /agents/{admin_id}`) instead of `order58_agents`, the admin-name check asks Order58, `DbTrustedAgentDirectory` removed (§4.1, §4.2, §5.6, §10). AI Order Training itself is not yet otherwise described in this document. |
 | 2026-12-08 | working tree on `4e4285b` (uncommitted) | Generated by Claude Code for the project owner | Unified scoring (version 2) for Manage Orders, Practice Orders and AI Order Training: new [§5.14.5 C2](#mod-order-testing) (sections Customer 15 / Order 20 / Delivery address 15 / Items 50, normalisation, item facets 20/40/15/15/10, identical lines combined, extra lines and extra options charged, tolerant equivalence rules, serious-mistake indicators without pass/fail, worked examples); version 1 kept for orders submitted before `ORDER_SCORING_V2_SINCE` (new setting, empty = not live) and for saved training results; training saves `result_json.version` + breakdown; AI Training scoring table updated; an unexpected unit or order note counts as wrong; unit / suite / floor formats ("2nd Fl"); an order without a submission time keeps version 1; every page prints the same whole percentage; local `.env` go-live `2026-12-08 00:00:00`, pinned for the Web suite in `tests/Web.suite.yml`; new `tests/Web/UnifiedScoringCest.php`; the panel browser test answers the listing's "Leave site?" prompt when refreshing during a call; real-voice test (4 synthetic orders, 2026-12-08) found the AI customer saying goodbye two or three times when the order was matched during the call (its `end_call` was answered 404 because the attempt had just completed, and the panel re-prompted it) — the panel (and session page) now hang up after a goodbye once the order is placed or the tool request fails, never ask for a second goodbye, and the instructions forbid announcing it. No migration. |
 | 2026-12-08 | commits `4e4285b`–`8cb01f8` + working tree (uncommitted) | Generated by Claude Code for the project owner | AI Order Training, [§4.16](#sec-ai-training-realistic): the call starts by itself on Start Training; the employee speaks first (one "Hello?" after 6 s of silence); realistic customer — progressive disclosure, five private details (pickup/delivery, payment, name, phone, address) never volunteered and answered alone, one dish per turn, size/extras/add-ons only when asked, a combination said with its dish, read-back corrections, one goodbye; instructions in seven parts with delimited order facts; the result opens by itself; new Last Order Result page and sidebar entry (agent and trainee); Score and Call Time columns; listing wording Order · Store · Type · Training · Results, buttons Start Training / Continue Training / Train Again, results View Results (n) / View Attempts (n); Practice Status and Practice Order columns removed; responsive cards; display-only short status labels; an employee talking over the customer's goodbye after the order was found no longer ends the call mid-sentence, and a silent hang-up is replaced by one spoken goodbye. Real-voice checks: six owner-approved calls on synthetic orders. Final review: the AI customer's example opening line carries no customer name (`[your name]`); the new settings are in the §11.3 table; the microphone exception is noted in §4.8; new browser-free test `tests/E2E/ai-training-call-ending.js`. Scoring, lifecycle, permissions and database unchanged. No migration. |
+| 2026-12-09 | working tree on `4bcb2fa` (uncommitted) | Generated by Claude Code for the project owner | AI Order Training [§4.17](#sec-ai-training-providers): Google Gemini Live (`gemini-4-live`) as a second AI customer voice beside OpenAI (default, unchanged); Setting AI Tool button and AI Tool Settings dialog (per-person choice, `ai_training_preferences`); `ai_training_attempts.ai_provider/ai_model/ai_voice` recorded per attempt (Continue Training and Call Again keep it); provider registry (`App\\Training\\Application\\Voice`), Gemini ephemeral locked tokens (no key or order in the browser), 16/24 kHz PCM over the Live WebSocket (`voice.js`, `voice-pcm-worklet.js`), identical customer instructions; per-call measurements in `state_json.metrics`; provider + model + response time on the result page, provider column and filter on the attempts list; CSP connect-src for the Gemini origin on training pages only; new settings `GEMINI_API_KEY`, `AI_TRAINING_GEMINI_*`. Migration `M261209100000AddAiProviderToTrainingAttempts` (additive, reversible; existing rows = openai, model not recorded). Scoring, lifecycle and permissions unchanged. |
 
 ### 16.1 How to keep this document current
 

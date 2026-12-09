@@ -62,6 +62,9 @@ final readonly class DbTrainingAttemptRepository
         array $scenario,
         DateTimeImmutable $now,
         array $ownerTypes = [],
+        string $aiProvider = 'openai',
+        ?string $aiModel = null,
+        ?string $aiVoice = null,
     ): TrainingAttempt {
         // One person may be recorded under more than one type (agent and trainee — see AttemptOwnership):
         // their open session is resumed whichever type it was opened under.
@@ -91,6 +94,10 @@ final readonly class DbTrainingAttemptRepository
                 'scenario_json' => self::json($scenario),
                 'state_json' => self::json(['next' => 0, 'connects' => 0]),
                 'transcript_json' => '[]',
+                // The voice provider, model and voice of this attempt, copied now and never re-read from the setting.
+                'ai_provider' => $aiProvider,
+                'ai_model' => $aiModel,
+                'ai_voice' => $aiVoice,
                 'created_at' => $ts,
                 'updated_at' => $ts,
             ])->execute();
@@ -100,6 +107,21 @@ final readonly class DbTrainingAttemptRepository
 
         return $this->openFor($source, $accountId, $sourceOrderId, $types, $actorId)
             ?? throw new \RuntimeException('The training attempt could not be created.');
+    }
+
+    /**
+     * A draft whose call never connected takes the person's CURRENT provider choice (nothing was said or
+     * counted on it yet). Once a call has connected the attempt keeps its provider and model for good.
+     *
+     * @return bool whether the draft was changed
+     */
+    public function adoptProvider(int $id, string $aiProvider, ?string $aiModel, ?string $aiVoice, DateTimeImmutable $now): bool
+    {
+        return $this->connection->createCommand()->update(
+            self::TABLE,
+            ['ai_provider' => $aiProvider, 'ai_model' => $aiModel, 'ai_voice' => $aiVoice, 'updated_at' => DbDateTime::format($now)],
+            ['and', ['id' => $id, 'status' => ['OPEN', 'AWAITING']], ['call_started_at' => null]],
+        )->execute() === 1;
     }
 
     public function find(string $publicId): ?TrainingAttempt
@@ -231,10 +253,11 @@ final readonly class DbTrainingAttemptRepository
      * attempt's call as ended; a late event from an older call adds its words and nothing else.
      *
      * @param list<array{role: string, text: string}> $lines
+     * @param array<string, mixed>|null                $metrics this call's measurements (CallMetrics::sanitize)
      */
-    public function recordCallEnd(int $id, ?int $call, int $seconds, array $lines, string $reason, DateTimeImmutable $now): void
+    public function recordCallEnd(int $id, ?int $call, int $seconds, array $lines, string $reason, DateTimeImmutable $now, ?array $metrics = null): void
     {
-        $this->connection->transaction(function (ConnectionInterface $db) use ($id, $call, $seconds, $lines, $reason, $now): void {
+        $this->connection->transaction(function (ConnectionInterface $db) use ($id, $call, $seconds, $lines, $reason, $now, $metrics): void {
             $attempt = $this->lockedAttempt($db, $id);
 
             if ($attempt === null) {
@@ -254,6 +277,15 @@ final readonly class DbTrainingAttemptRepository
 
             $folded[(string) $call] = max($already, count($lines));
             $state['folded'] = $folded;
+
+            // This call's measurements (provider, model, latency, turns…), in the write that already happens.
+            if ($metrics !== null && $metrics !== []) {
+                $stored = $state['metrics'] ?? null;
+                /** @var array<array-key, mixed> $all */
+                $all = is_array($stored) ? $stored : [];
+                $all[(string) $call] = $metrics;
+                $state['metrics'] = $all;
+            }
 
             if (is_array($state['live'] ?? null) && (int) ($state['live']['call'] ?? 0) === $call) {
                 unset($state['live']);
@@ -693,6 +725,16 @@ final readonly class DbTrainingAttemptRepository
     }
 
     /** @param string|list<string> $actorType */
+    /**
+     * The person's open attempt on this order, if there is one (what openOrCreate would resume).
+     *
+     * @param string|list<string> $actorType
+     */
+    public function openAttempt(string $source, int $accountId, int $sourceOrderId, string|array $actorType, int $actorId): ?TrainingAttempt
+    {
+        return $this->openFor($source, $accountId, $sourceOrderId, $actorType, $actorId);
+    }
+
     private function openFor(string $source, int $accountId, int $sourceOrderId, string|array $actorType, int $actorId): ?TrainingAttempt
     {
         $row = (new Query($this->connection))

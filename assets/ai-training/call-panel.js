@@ -13,7 +13,9 @@
  *
  * The call itself is the session page's call (WebRTC to OpenAI Realtime through this server; no credential
  * reaches the page), driven from this tab and drawn in the floating window, which stays on top while the
- * trainee works in the Order58 tab. When the panel is not available (no secure context, an older browser,
+ * trainee works in the Order58 tab. A training whose AI provider is Google Gemini reaches Gemini Live over a
+ * WebSocket instead (AotVoice.gemini in voice.js, with a short-lived token from this server); its messages
+ * arrive as the same events, so everything below is shared. The server decides the provider (the attempt's own). When the panel is not available (no secure context, an older browser,
  * the window refused) the press falls back to the normal form post and the existing session page.
  *
  * Completion: while the panel is open the page asks the server every 10 s (for at most 15 minutes)
@@ -35,6 +37,10 @@
     var POLL_LIMIT_MS = 15 * 60 * 1000;
     // The employee answers the phone first; if nobody speaks this long after the line opens, the customer says "Hello?".
     var HELLO_MS = 6000;
+    // Google Gemini only: a hang-up asked for before the order was submitted is held (holdEnd) — at most this long
+    // after the customer's own last words, or this long in silence after the employee's.
+    var HOLD_AFTER_CUSTOMER_MS = 10000;
+    var HOLD_QUIET_MS = 20000;
     var panel = null;
     /*
      * The Practice Order tab opened for each order, while this listing page lives: Resume Training and the
@@ -748,6 +754,7 @@
 
     function send(me, event) {
         var c = me.call;
+        if (c && c.transport) { c.transport.send(event); return; }
         if (c && c.dc && c.dc.readyState === 'open') { c.dc.send(JSON.stringify(event)); }
     }
 
@@ -765,6 +772,7 @@
             hangUp(me, 'The call reached its time limit.', 'time_limit');
             return;
         }
+        if (holdCheck(me, s)) { return; }
         var idle = (Date.now() - c.lastActivity) / 1000;
         if (!c.userSpeaking && !c.aiSpeaking && !c.responding && !c.ending) {
             if (!c.askedIfThere && idle >= limits.silenceAskSeconds) {
@@ -779,17 +787,19 @@
     function onEvent(me, e) {
         var c = me.call;
         if (!c) { return; }
+        if (c.metrics) { c.metrics.event(e); }
         switch (e.type) {
             case 'input_audio_buffer.speech_started':
                 c.userSpeaking = true;
                 c.heardEmployee = true;
+                c.employeeSpokeAt = Date.now();
                 activity(me);
                 setState(me, 'Listening…', 'listening');
                 if (c.ending && !c.orderSubmitted) {
                     window.clearTimeout(c.endTimer);
                     c.ending = false;
                 }
-                if (c.orderSubmitted && !c.saidGoodbye && !c.goodbyeDone) {
+                if (c.orderSubmitted && ((!c.saidGoodbye && !c.goodbyeDone) || c.closeQuietMs)) {
                     // Talking before the customer's goodbye: the line stays open for their answer (within limits).
                     c.endDeadline = Math.min(c.goodbyeSince + 30000, Math.max(c.endDeadline, Date.now() + 12000));
                 }
@@ -823,6 +833,7 @@
                 output.forEach(function (item) {
                     if (item.type === 'function_call') { tool(me, item, spoke); }
                 });
+                if (spoke) { c.customerSpokeAt = Date.now(); }
                 goodbyeProgress(me, c, e.response, spoke);
                 maybeEnd(me);
                 break;
@@ -854,8 +865,12 @@
         // customer is asked for it out loud first.
         var silent = item.name === 'end_call' && !!me.call && !spoke && !!me.call.orderSubmitted && !me.call.goodbyeDone;
         if (item.name === 'end_call' && me.call && !silent) { me.call.saidGoodbye = true; }
-        request(me.session.urls.tool, 'POST', { name: item.name, reason: args.reason || '' }, me.token).then(function (r) {
+        var fields = { name: item.name, reason: args.reason || '' };
+        // Gemini's read-back check: what the employee read back, for the server to compare with the order.
+        if (item.name === 'check_read_back') { fields.args = item.arguments || '{}'; }
+        request(me.session.urls.tool, 'POST', fields, me.token).then(function (r) {
             if (!me.call) { return; }
+            if (!r.ok && me.call.metrics) { me.call.metrics.toolFailed(); }
             var output = (r.data && r.data.output) || { ok: false };
             send(me, { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify(output) } });
             // Hang up when the server allows it — and also when the order was already placed during the call (the
@@ -864,6 +879,7 @@
             // earlier scenario with food still to order) keeps the call going.
             var placed = me.training === 'COMPLETED' || me.call.orderSubmitted;
             if (item.name === 'end_call' && (r.data.allow || placed || !r.ok)) {
+                if (holdEnd(me, args, spoke)) { return; }
                 // The customer said goodbye: hang up once it has been heard (never cut it off).
                 me.call.ending = true;
                 me.call.endReason = me.call.orderSubmitted ? 'order_submitted' : (args.reason === 'employee_asked' ? 'employee_asked' : 'order_complete');
@@ -876,13 +892,57 @@
         });
     }
 
+    function isGemini(me) {
+        return !!(me.session && me.session.provider && me.session.provider.id === 'gemini');
+    }
+
+    /*
+     * Google Gemini only. On live calls (2026-12-09) Gemini took the confirmed read-back as the end and hung up before
+     * the employee could say the order was in, despite its instructions. So a hang-up it asks for before the order has
+     * been submitted is HELD: the line stays open and the customer answers whatever the employee says next (nothing
+     * is sent to Gemini — answering end_call makes it speak again). The order is checked for every 2 s meanwhile; once
+     * it arrives the call ends the usual way (goodbye). Otherwise it ends after a quiet spell (holdCheck). A hang-up
+     * the employee asked for is never held; Hang up, Finish, Cancel, the time limit, a dropped line and Call Again
+     * are unchanged, and OpenAI calls never come here.
+     */
+    function holdEnd(me, args, spoke) {
+        var c = me.call;
+        if (!c || !isGemini(me) || c.orderSubmitted || me.training === 'COMPLETED' || args.reason === 'employee_asked') { return false; }
+        c.held = true;
+        // Said before the employee's next words, so it is not yet the last word (see goodbye()).
+        c.saidGoodbye = false;
+        if (spoke) { c.heldBye = Date.now(); }
+        activity(me);
+        if (me.polling) { poll(me); }
+        return true;
+    }
+
+    /* Each second while a hang-up is held: look for the order; end the call after a quiet spell. True while held. */
+    function holdCheck(me, s) {
+        var c = me.call;
+        if (!c || !c.held || c.ending || c.orderSubmitted) { return false; }
+        if (me.polling && s % 2 === 0) { poll(me); }
+        if (c.userSpeaking || c.aiSpeaking || c.responding) { return true; }
+        var customerLast = (c.customerSpokeAt || 0) >= (c.employeeSpokeAt || 0);
+        if (Date.now() - c.lastActivity >= (customerLast ? HOLD_AFTER_CUSTOMER_MS : HOLD_QUIET_MS)) {
+            c.held = false;
+            c.ending = true;
+            c.endReason = 'order_complete';
+            c.endDeadline = Date.now() + 15000;
+            maybeEnd(me);
+        }
+        return true;
+    }
+
     function maybeEnd(me) {
         var c = me.call;
         if (!c || !c.ending) { return; }
         window.clearTimeout(c.endTimer);
         // After a placed order the line closes only once the customer's goodbye has been said (or at the deadline).
         var awaitingGoodbye = c.orderSubmitted && !c.saidGoodbye && !c.goodbyeDone;
-        if ((c.aiSpeaking || c.responding || awaitingGoodbye) && Date.now() < c.endDeadline) {
+        // After a held hang-up (Gemini): nobody talking for a moment, counted from when the order was found too.
+        var notQuiet = !!c.closeQuietMs && (c.userSpeaking || Date.now() - Math.max(c.lastActivity, c.goodbyeSince || 0) < c.closeQuietMs);
+        if ((c.aiSpeaking || c.responding || awaitingGoodbye || notQuiet) && Date.now() < c.endDeadline) {
             c.endTimer = window.setTimeout(function () { maybeEnd(me); }, 300);
             return;
         }
@@ -919,10 +979,20 @@
         buttons(me, 'connecting');
         setState(me, 'Connecting…', 'connecting');
         callStatus(me, 'Connecting…');
+        // The call's measurements (voice.js): the same definitions whichever provider voices the customer.
+        if (window.AotVoice) {
+            c.metrics = window.AotVoice.metrics({
+                micLevel: function () { return window.AotVoice.rms(c.micMeter); },
+                aiLevel: function () { return window.AotVoice.rms(c.aiMeter); },
+                timers: me.pip || window,
+            });
+        }
         openMicrophone().then(function (mic) {
             c.mic = mic;
             if (me.call !== c) { mic.getTracks().forEach(function (t) { t.stop(); }); return null; }
             c.micMeter = analyser(me, mic);
+            // The attempt's own provider, as the server described it: Gemini Live has its own transport.
+            if (me.session.provider && me.session.provider.id === 'gemini') { return startGemini(me, c, mic); }
             var pc = new window.RTCPeerConnection();
             c.pc = pc;
             // The customer's voice plays from THIS tab: it was activated by the Start Training press, so the
@@ -947,24 +1017,7 @@
             mic.getAudioTracks().forEach(function (t) { pc.addTrack(t, mic); });
             var dc = pc.createDataChannel('oai-events');
             c.dc = dc;
-            dc.addEventListener('open', function () {
-                c.connectedAt = Date.now();
-                c.timer = me.pip.setInterval(function () { tick(me); }, 1000);
-                me.called = true;
-                buttons(me, 'live');
-                callStatus(me, 'In progress');
-                rowState(me, 'IN_PROGRESS');
-                startHeartbeat(me, c);
-                activity(me);
-                // Connected. Like a real call, the employee speaks first ("Thank you for calling…"): the customer
-                // answers that. If nobody says anything for a few seconds, the customer says only "Hello?".
-                setState(me, 'Ready for conversation', 'listening');
-                c.helloTimer = window.setTimeout(function () {
-                    if (me.call !== c || c.heardEmployee || c.responding || c.aiSpeaking || c.ending) { return; }
-                    send(me, { type: 'response.create', response: { instructions: 'The employee picked up the phone but has not said anything yet. Say only a short, natural "Hello?" and nothing else — nothing about your order.', tool_choice: 'none' } });
-                }, HELLO_MS);
-                if (me.training === 'MATCHED_WAITING_CALL') { goodbye(me); }
-            });
+            dc.addEventListener('open', function () { opened(me, c); });
             dc.addEventListener('message', function (m) { try { onEvent(me, JSON.parse(m.data)); } catch (err) { /* not ours */ } });
             pc.addEventListener('connectionstatechange', function () {
                 if (pc.connectionState === 'failed') { hangUp(me, 'The call dropped. Press Call Again — the customer calls back.', 'lost'); }
@@ -989,6 +1042,66 @@
             });
         }).catch(function (err) {
             hangUp(me, (err && err.message) || 'The call could not start.', 'failed');
+        });
+    }
+
+    /* The line is open (OpenAI's data channel, or Gemini's session set up): the same start for every provider. */
+    function opened(me, c) {
+        if (me.call !== c) { return; }
+        c.connectedAt = Date.now();
+        if (c.metrics) { c.metrics.connected(); }
+        c.timer = me.pip.setInterval(function () { tick(me); }, 1000);
+        me.called = true;
+        buttons(me, 'live');
+        callStatus(me, 'In progress');
+        rowState(me, 'IN_PROGRESS');
+        startHeartbeat(me, c);
+        activity(me);
+        // Connected. Like a real call, the employee speaks first ("Thank you for calling…"): the customer
+        // answers that. If nobody says anything for a few seconds, the customer says only "Hello?".
+        setState(me, 'Ready for conversation', 'listening');
+        c.helloTimer = window.setTimeout(function () {
+            if (me.call !== c || c.heardEmployee || c.responding || c.aiSpeaking || c.ending) { return; }
+            send(me, { type: 'response.create', response: { instructions: 'The employee picked up the phone but has not said anything yet. Say only a short, natural "Hello?" and nothing else — nothing about your order.', tool_choice: 'none' } });
+        }, HELLO_MS);
+        if (me.training === 'MATCHED_WAITING_CALL') { goodbye(me); }
+    }
+
+    /*
+     * Google Gemini Live: this server answers the connect request with a short-lived, single-use token whose
+     * session it locked (model, voice, the customer and order); voice.js opens the WebSocket and turns Gemini's
+     * messages into the events onEvent already handles. No key and no order ever reach this page.
+     */
+    function startGemini(me, c, mic) {
+        if (!window.AotVoice || !window.WebSocket || !window.AudioWorkletNode) {
+            throw new Error('This browser cannot run the Google Gemini call (it needs a current Chrome or Edge).');
+        }
+        var headers = { 'Content-Type': 'application/json', 'X-CSRF-Token': me.token, 'X-Requested-With': 'fetch', Accept: 'application/json' };
+        if (me.lastCall) { headers['X-Replaces-Call'] = String(me.lastCall); }
+        return window.fetch(me.session.urls.connect, { method: 'POST', body: '{}', credentials: 'same-origin', headers: headers }).then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (d) {
+                if (!r.ok) { throw new Error(d.error || 'The call could not start.'); }
+                c.callNo = Number(r.headers.get('X-Call')) || null;
+                me.lastCall = c.callNo;
+                return d;
+            });
+        }).then(function (cfg) {
+            if (me.call !== c) { return; }
+            if (typeof cfg.url !== 'string' || !/^wss?:\/\//.test(cfg.url)) { throw new Error('The call could not start.'); }
+            c.transport = window.AotVoice.gemini({
+                url: cfg.url,
+                model: cfg.model,
+                mic: mic,
+                volume: Number(me.ui.volume.value),
+                outputRate: cfg.outputRate || 24000,
+                toolScheduling: !!cfg.toolScheduling,
+                onOpen: function () { opened(me, c); },
+                onEvent: function (e) { if (me.call === c) { onEvent(me, e); } },
+                onClose: function (reason, message) { if (me.call === c) { hangUp(me, message, reason); } },
+            });
+            // The volume control and the orb's meter, as for the OpenAI audio element.
+            me.audio = c.transport.volumeControl;
+            c.aiMeter = analyser(me, c.transport.outputStream);
         });
     }
 
@@ -1035,6 +1148,8 @@
         if (me.pip && !me.pip.closed) { me.pip.clearInterval(c.timer); }
         try { if (c.dc) { c.dc.close(); } } catch (e) { /* closed */ }
         try { if (c.pc) { c.pc.close(); } } catch (e) { /* closed */ }
+        var providerStats = c.transport && c.transport.stats ? c.transport.stats() : null;
+        if (c.transport) { c.transport.close(); }
         if (c.mic) { c.mic.getTracks().forEach(function (t) { t.stop(); }); }
         if (c.audio) { c.audio.srcObject = null; if (c.audio.parentNode) { c.audio.parentNode.removeChild(c.audio); } }
         [c.micMeter, c.aiMeter].forEach(function (m) { if (m && m.ctx) { m.ctx.close(); } });
@@ -1048,8 +1163,11 @@
                 call: c.callNo || '',
                 seconds: Math.round((Date.now() - c.connectedAt) / 1000),
                 reason: reason,
-                transcript: JSON.stringify(c.transcript.filter(function (l) { return l.text !== ''; }))
+                transcript: JSON.stringify(c.transcript.filter(function (l) { return l.text !== ''; })),
+                metrics: c.metrics ? JSON.stringify(c.metrics.summary(providerStats)) : ''
             }, me.token, true);
+        } else if (c.metrics) {
+            c.metrics.summary(null); // stops its timer
         }
         if (!me.ui) { me.phase = 'ended'; return; }
         buttons(me, reason === 'failed' ? 'idle' : 'ended');
@@ -1140,6 +1258,14 @@
     function goodbye(me) {
         var c = me.call;
         if (!c) { completedView(me); return; }
+        if (c.held) {
+            // A held hang-up (Gemini). The customer had the last word (their goodbye, or their answer to the employee's
+            // latest words): no second goodbye is asked. The line still waits for a quiet moment (see maybeEnd), so an
+            // employee who is just saying "your order is in" is heard — and answered — first.
+            c.held = false;
+            c.saidGoodbye = (c.customerSpokeAt || 0) >= (c.employeeSpokeAt || 0);
+            c.closeQuietMs = 2500;
+        }
         c.orderSubmitted = true;
         c.ending = true;
         c.endReason = 'order_submitted';

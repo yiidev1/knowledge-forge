@@ -10,11 +10,13 @@ use App\Shared\Domain\Clock\ClockInterface;
 use App\Training\Application\AttemptOwnership;
 use App\Training\Application\PracticeReadiness;
 use App\Training\Application\SyncSettings;
+use App\Training\Application\Voice\VoiceProviders;
 use App\Training\Domain\SyncJobRepositoryInterface;
 use App\Training\Domain\TrainingOrderQuery;
 use App\Training\Domain\TrainingOrderReaderInterface;
 use App\Training\Domain\TrainingStoreReaderInterface;
 use App\Training\Infrastructure\DbTrainingAttemptRepository;
+use App\Training\Infrastructure\DbTrainingPreferenceRepository;
 use App\OrderTesting\Domain\TestActorInterface;
 use DateTimeImmutable;
 use DateTimeZone;
@@ -49,6 +51,8 @@ readonly class IndexAction
         private SyncSettings $settings,
         private DbTrainingAttemptRepository $attempts,
         private TestActorInterface $testActor,
+        private VoiceProviders $providers,
+        private DbTrainingPreferenceRepository $preferences,
         private int $callStaleSeconds = 120,
     ) {}
 
@@ -110,6 +114,7 @@ readonly class IndexAction
             'attemptCounts' => $attemptCounts,
             'trainingStates' => $trainingStates,
             'latestResults' => $latestResults,
+            'aiProviders' => $this->providerChoice(),
         ];
 
         if ($surface->canSync) {
@@ -129,6 +134,24 @@ readonly class IndexAction
     protected function surface(): TrainingSurface
     {
         return TrainingSurface::staff();
+    }
+
+    /**
+     * Setting AI Tool: the reader's own provider for new trainings, and every provider with its configured model.
+     * Names only — no key, no configuration value beyond the model and voice names.
+     *
+     * @return array{current: string, providers: list<array{id: string, label: string, model: string, configured: bool, problem: ?string}>}
+     */
+    private function providerChoice(): array
+    {
+        $current = $this->providers->preferred($this->preferences->providerFor($this->testActor->initiatorType()->value, $this->testActor->initiatorId()));
+        $list = [];
+
+        foreach ($this->providers->all() as $provider) {
+            $list[] = ['id' => $provider->id(), 'label' => $provider->label(), 'model' => $provider->model(), 'configured' => $provider->isConfigured(), 'problem' => $provider->problem()];
+        }
+
+        return ['current' => $current->id(), 'providers' => $list];
     }
 
     /**

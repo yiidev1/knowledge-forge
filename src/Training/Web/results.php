@@ -20,6 +20,7 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var list<TrainingAttempt> $attempts
  * @var DateTimeImmutable $now
  * @var int $staleSeconds seconds without a heartbeat before a live call counts as disconnected
+ * @var string $providerFilter '' (all) or an AI provider id: only that provider's attempts are listed
  */
 
 $assetManager->register(TrainingAsset::class);
@@ -41,12 +42,24 @@ $duration = static fn(?int $s): string => $s === null ? '—' : sprintf('%d:%02d
     </div>
 </div>
 <div class="card">
+    <?php if ($attempts !== []): ?>
+        <form class="aot-provider-filter" method="get" data-aot-provider-filter>
+            <label class="field__label" for="aot-provider-filter">AI provider</label>
+            <select class="field__control" id="aot-provider-filter" name="provider">
+                <option value="">All providers</option>
+                <?php foreach (['openai', 'gemini'] as $id): ?>
+                    <option value="<?= $id ?>"<?= $providerFilter === $id ? ' selected' : '' ?>><?= Html::encode(TrainingAttempt::providerLabel($id)) ?></option>
+                <?php endforeach; ?>
+            </select>
+            <button class="btn btn--secondary btn--sm" type="submit">Filter</button>
+        </form>
+    <?php endif; ?>
     <?php if ($attempts === []): ?>
         <p class="aot-empty">No training attempts yet. An attempt starts when its first AI customer call connects.</p>
     <?php else: ?>
         <div class="table-wrap">
             <table class="table">
-                <thead><tr><th>Attempt</th><th>Trainee</th><th>Role</th><th>Date</th><th>Call</th><th>Score</th><th>Status</th><th></th></tr></thead>
+                <thead><tr><th>Attempt</th><th>Trainee</th><th>Role</th><th>Date</th><th>Call</th><th>AI provider</th><th>Score</th><th>Status</th><th></th></tr></thead>
                 <tbody>
                 <?php $seq = []; ?>
                 <?php foreach ($attempts as $a): ?>
@@ -58,6 +71,10 @@ $duration = static fn(?int $s): string => $s === null ? '—' : sprintf('%d:%02d
                     $badge = match ($stage) {
                         'COMPLETED' => 'badge--success', 'AWAITING' => 'badge--warning', 'CANCELLED' => 'badge--muted', default => 'badge--info',
                     };
+                    // Filtered out after numbering, so an attempt keeps its number whatever the filter.
+                    if ($providerFilter !== '' && $a->aiProvider !== $providerFilter) {
+                        continue;
+                    }
                     ?>
                     <tr>
                         <td>#<?= $seq[$who] ?></td>
@@ -65,6 +82,7 @@ $duration = static fn(?int $s): string => $s === null ? '—' : sprintf('%d:%02d
                         <td><?= Html::encode(ucfirst(strtolower($a->actorType))) ?></td>
                         <td class="aot-nowrap"><?= Html::encode(($a->callStartedAt ?? $a->createdAt)->format('M j, Y g:i A')) ?> UTC</td>
                         <td><?= Html::encode($duration($a->callSeconds)) ?></td>
+                        <td data-aot-provider="<?= Html::encodeAttribute($a->aiProvider) ?>"><?= Html::encode(TrainingAttempt::providerLabel($a->aiProvider)) ?><br><span class="aot-reason"><?= Html::encode($a->aiModel ?? 'model not recorded') ?></span></td>
                         <td class="aot-strong"><?= $a->score === null ? '—' : Html::encode(rtrim(rtrim(number_format($a->score, 1), '0'), '.')) . '%' ?></td>
                         <td><span class="badge <?= $badge ?>"><?= Html::encode(TrainingAttempt::stageLabel($stage)) ?></span></td>
                         <td><a class="btn btn--secondary btn--sm" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultRoute, ['attemptId' => $a->publicId])) ?>">View details</a></td>

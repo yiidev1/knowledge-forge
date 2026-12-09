@@ -20,6 +20,7 @@ use Yiisoft\Html\Html;
  * @var array<string, string> $urls
  * @var array<string, int> $limits
  * @var bool $voiceReady
+ * @var array{id: string, label: string, model: string, voice: string, configured: bool} $provider the attempt's own AI voice provider
  */
 
 $assetManager->register(TrainingAsset::class);
@@ -32,6 +33,7 @@ $this->setParameter('breadcrumbs', [
 <div class="aot aot-session" data-aot data-aot-session
      data-urls="<?= Html::encodeAttribute(json_encode($urls, JSON_THROW_ON_ERROR)) ?>"
      data-limits="<?= Html::encodeAttribute(json_encode($limits, JSON_THROW_ON_ERROR)) ?>"
+     data-provider="<?= Html::encodeAttribute(json_encode($provider, JSON_THROW_ON_ERROR)) ?>"
      data-call-status="<?= Html::encodeAttribute($attempt->callStatus) ?>"
      data-status="<?= Html::encodeAttribute($attempt->status) ?>">
     <?= $csrf->hiddenInput() ?>
@@ -50,6 +52,7 @@ $this->setParameter('breadcrumbs', [
                 <li><strong>Finish and see your result.</strong> Come back here and press <em>Finish Training</em>.</li>
             </ol>
             <p class="aot-steps__note">The order details stay hidden until you finish.</p>
+            <p class="aot-steps__note" data-session-provider>AI customer: <?= Html::encode($provider['label']) ?> · <?= Html::encode($provider['model']) ?></p>
             <p class="alert alert--warning" data-session-note hidden></p>
         </section>
 

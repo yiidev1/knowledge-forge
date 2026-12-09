@@ -42,6 +42,7 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var mixed $caseOrderRun
  * @var string|null $caseOrderBlockedReason
  * @var bool|null $caseOrderConfirmOpen
+ * @var array{current: string, providers: list<array{id: string, label: string, model: string, configured: bool, problem: ?string}>} $aiProviders
  */
 
 $assetManager->register(TrainingAsset::class);
@@ -65,6 +66,13 @@ $first = $total === 0 ? 0 : $query->offset() + 1;
 $last = min($total, $query->offset() + $query->perPage);
 // The Score column is the agent mount's only: there the list is the reader's own training.
 $showScore = $surface->agentScope;
+// Setting AI Tool: the reader's own AI voice provider for new trainings.
+$currentProvider = $aiProviders['providers'][0];
+foreach ($aiProviders['providers'] as $candidate) {
+    if ($candidate['id'] === $aiProviders['current']) {
+        $currentProvider = $candidate;
+    }
+}
 ?>
 <div class="aot" data-aot>
 <div class="page-header">
@@ -73,9 +81,16 @@ $showScore = $surface->agentScope;
         <p class="page-header__subtitle">
             Select an order to practice restaurant order-taking and manage training order data.
         </p>
+        <p class="aot-provider-current" data-aot-provider-current="<?= Html::encodeAttribute($currentProvider['id']) ?>">
+            AI provider: <strong><?= Html::encode($currentProvider['label']) ?></strong>
+            <span class="aot-provider-current__model">· <?= Html::encode($currentProvider['model']) ?></span>
+            <?php if (!$currentProvider['configured']): ?>
+                <span class="aot-provider-current__warning">— not configured on this server</span>
+            <?php endif; ?>
+        </p>
     </div>
+    <div class="page-header__actions">
     <?php if ($surface->canSync): ?>
-        <div class="page-header__actions">
             <button class="btn btn--primary" type="button" data-practice-dialog-open="aot-sync-dialog">
                 Sync Order58 Original Orders
             </button>
@@ -89,8 +104,11 @@ $showScore = $surface->agentScope;
                 <input type="hidden" name="return" value="ai-training">
                 <button class="btn btn--secondary" type="submit" data-busy-label="Syncing…">Sync Demo Orders</button>
             </form>
-        </div>
     <?php endif; ?>
+        <button class="btn btn--secondary" type="button" data-practice-dialog-open="aot-provider-dialog" data-aot-provider-open>
+            Setting AI Tool
+        </button>
+    </div>
 </div>
 
 <form class="card aot-filters" method="get" action="<?= Html::encodeAttribute($indexUrl) ?>" data-aot-filters>
@@ -276,6 +294,48 @@ $showScore = $surface->agentScope;
     ]) ?>
 </div>
 </div>
+
+<dialog class="source-modal aot-dialog aot-provider-dialog" id="aot-provider-dialog" data-practice-dialog aria-labelledby="aot-provider-title">
+    <div class="source-modal__head">
+        <h2 class="source-modal__title" id="aot-provider-title">AI Tool Settings</h2>
+        <a class="source-modal__close" href="<?= Html::encodeAttribute($here) ?>" data-practice-dialog-close aria-label="Close">&times;</a>
+    </div>
+    <div class="source-modal__body aot-dialog__body">
+        <form class="aot-provider-form" method="post" action="<?= Html::encodeAttribute($urlGenerator->generate($surface->agentScope ? 'agent.ai-training.settings' : 'ai-training.settings')) ?>" data-aot-provider-form>
+            <?= $csrfField ?>
+            <div class="field">
+                <label class="field__label" for="aot-provider-select">Select AI Provider</label>
+                <select class="field__control" id="aot-provider-select" name="ai_provider" required data-aot-provider-select>
+                    <?php foreach ($aiProviders['providers'] as $p): ?>
+                        <option value="<?= Html::encodeAttribute($p['id']) ?>"
+                                data-model="<?= Html::encodeAttribute($p['model']) ?>"
+                                data-configured="<?= $p['configured'] ? '1' : '0' ?>"
+                                data-problem="<?= Html::encodeAttribute((string) $p['problem']) ?>"<?= $p['id'] === $currentProvider['id'] ? ' selected' : '' ?>>
+                            <?= Html::encode($p['label']) ?><?= $p['configured'] ? '' : ' (not configured)' ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <dl class="aot-provider-form__info">
+                <div>
+                    <dt>Model</dt>
+                    <dd data-aot-provider-model><?= Html::encode($currentProvider['model']) ?></dd>
+                </div>
+            </dl>
+            <p class="field__hint">
+                Applies to your new trainings. A training you have already started keeps the provider and model it
+                began with, including Continue Training and Call Again.
+            </p>
+            <p class="alert alert--warning" data-aot-provider-problem<?= $currentProvider['configured'] ? ' hidden' : '' ?>>
+                <?= Html::encode($currentProvider['configured'] ? '' : $currentProvider['label'] . ' is not configured on this server. ' . (string) $currentProvider['problem']) ?>
+            </p>
+            <div class="aot-sync-form__actions">
+                <button class="btn btn--secondary" type="button" data-practice-dialog-close>Cancel</button>
+                <button class="btn btn--primary" type="submit" data-busy-label="Saving…" data-aot-provider-save>Save Settings</button>
+            </div>
+        </form>
+    </div>
+</dialog>
 
 <?php if ($surface->canSync): ?>
     <dialog class="source-modal aot-dialog" id="aot-sync-dialog" data-practice-dialog aria-labelledby="aot-sync-title"

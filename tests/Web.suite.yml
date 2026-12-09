@@ -4,7 +4,7 @@ extensions:
     - Codeception\Extension\RunProcess:
         # The unified scoring's go-live is pinned for the suite (whatever .env says), so the version a page
         # uses is decided by each fixture's submission time: tests/Web/UnifiedScoringCest.php.
-        0: ORDER_SCORING_V2_SINCE="2026-12-08 00:00:00" composer serve
+        0: ORDER_SCORING_V2_SINCE="2026-12-08 00:00:00" GEMINI_API_KEY= composer serve
         sleep: 3
 modules:
   enabled:

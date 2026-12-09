@@ -48,6 +48,8 @@ final readonly class RealtimeConnector
 {
     public const TOOL_NEXT_ITEM = 'next_order_item';
     public const TOOL_END_CALL = 'end_call';
+    /** The version 2 `end_call` description — shared word for word with every voice provider. */
+    public const END_CALL_DESCRIPTION = 'Hang up the phone. In the same reply, first say a short goodbye in a few words, then call this. Only when every item and every choice of your order has been given AND the employee has wrapped up (confirmed or read back the order, told you the time or total, or said goodbye) — or when the employee clearly ends the call. Never because someone said "thank you", "okay" or "anything else".';
 
     public function __construct(
         private ClientInterface $http,
@@ -63,10 +65,25 @@ final readonly class RealtimeConnector
         return $this->apiKey !== '';
     }
 
-    /** @param array<string, mixed> $scenario */
-    public function answer(string $offerSdp, array $scenario): string
+    /** The configured model and voice: what a NEW attempt records. */
+    public function model(): string
     {
-        $secret = $this->clientSecret($this->session($scenario));
+        return $this->model;
+    }
+
+    public function voice(): string
+    {
+        return $this->voice;
+    }
+
+    /**
+     * @param array<string, mixed> $scenario
+     * @param string|null          $model    the attempt's own model (null = the configured one)
+     * @param string|null          $voice    the attempt's own voice (null = the configured one)
+     */
+    public function answer(string $offerSdp, array $scenario, ?string $model = null, ?string $voice = null): string
+    {
+        $secret = $this->clientSecret($this->session($scenario, $model ?? $this->model, $voice ?? $this->voice));
 
         try {
             $response = $this->http->request('POST', rtrim($this->baseUrl, '/') . '/realtime/calls', [
@@ -117,15 +134,15 @@ final readonly class RealtimeConnector
      *
      * @return array<string, mixed>
      */
-    private function session(array $scenario): array
+    private function session(array $scenario, string $model, string $voice): array
     {
         if ((int) ($scenario['version'] ?? 1) >= 2) {
-            return $this->sessionV2($scenario);
+            return $this->sessionV2($scenario, $model, $voice);
         }
 
         return [
             'type' => 'realtime',
-            'model' => $this->model,
+            'model' => $model,
             'output_modalities' => ['audio'],
             'instructions' => self::instructions($scenario),
             'audio' => [
@@ -134,7 +151,7 @@ final readonly class RealtimeConnector
                     'transcription' => ['model' => 'gpt-4o-transcribe', 'language' => 'en', 'prompt' => 'A restaurant employee taking a phone order.'],
                     'turn_detection' => ['type' => 'semantic_vad', 'eagerness' => 'medium', 'create_response' => true, 'interrupt_response' => true],
                 ],
-                'output' => ['voice' => $this->voice],
+                'output' => ['voice' => $voice],
             ],
             'tools' => [
                 [
@@ -165,11 +182,11 @@ final readonly class RealtimeConnector
      *
      * @return array<string, mixed>
      */
-    private function sessionV2(array $scenario): array
+    private function sessionV2(array $scenario, string $model, string $voice): array
     {
         return [
             'type' => 'realtime',
-            'model' => $this->model,
+            'model' => $model,
             'output_modalities' => ['audio'],
             'instructions' => self::instructionsV2($scenario),
             'audio' => [
@@ -180,12 +197,12 @@ final readonly class RealtimeConnector
                     'transcription' => ['model' => 'gpt-4o-transcribe', 'language' => 'en'],
                     'turn_detection' => $this->turnDetectionV2(),
                 ],
-                'output' => ['voice' => $this->voice],
+                'output' => ['voice' => $voice],
             ],
             'tools' => [[
                 'type' => 'function',
                 'name' => self::TOOL_END_CALL,
-                'description' => 'Hang up the phone. In the same reply, first say a short goodbye in a few words, then call this. Only when every item and every choice of your order has been given AND the employee has wrapped up (confirmed or read back the order, told you the time or total, or said goodbye) — or when the employee clearly ends the call. Never because someone said "thank you", "okay" or "anything else".',
+                'description' => self::END_CALL_DESCRIPTION,
                 'parameters' => [
                     'type' => 'object',
                     'properties' => ['reason' => ['type' => 'string', 'enum' => ['order_complete', 'employee_asked']]],

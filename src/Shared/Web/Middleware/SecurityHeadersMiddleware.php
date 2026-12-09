@@ -36,6 +36,37 @@ final class SecurityHeadersMiddleware implements MiddlewareInterface
     private const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=()';
 
     /**
+     * @param list<string> $aiTrainingConnectSources extra `connect-src` origins (e.g. `wss://generativelanguage.googleapis.com`)
+     *                                               allowed on the AI Order Training pages only — where the AI
+     *                                               customer's voice may run over a WebSocket. Configured, never
+     *                                               taken from a request; anything that is not a bare ws(s) or
+     *                                               http(s) origin is ignored.
+     */
+    public function __construct(private array $aiTrainingConnectSources = []) {}
+
+    /** The listing (whose floating panel holds the call) and the session page, on either mount. */
+    private static function isAiTrainingPage(string $path): bool
+    {
+        return preg_match('#(?:^|/)(?:agent/)?ai-training(?:/session/[0-9a-f]{32})?$#', $path) === 1;
+    }
+
+    private function csp(string $path): string
+    {
+        $extra = [];
+        foreach ($this->aiTrainingConnectSources as $origin) {
+            if (preg_match('#^(?:wss?|https?)://[a-z0-9.-]+(?::\d{1,5})?$#i', $origin) === 1) {
+                $extra[] = $origin;
+            }
+        }
+
+        if ($extra === [] || !self::isAiTrainingPage($path)) {
+            return self::CSP;
+        }
+
+        return str_replace("connect-src 'self'; ", "connect-src 'self' " . implode(' ', $extra) . '; ', self::CSP);
+    }
+
+    /**
      * The microphone stays blocked everywhere except AI Order Training — the session page, and the listing,
      * whose floating AI Customer panel (Document Picture-in-Picture, owned by the listing document) holds
      * the call — and there only for this site itself.
@@ -46,7 +77,7 @@ final class SecurityHeadersMiddleware implements MiddlewareInterface
      */
     private static function permissionsPolicy(string $path): string
     {
-        return preg_match('#(?:^|/)(?:agent/)?ai-training(?:/session/[0-9a-f]{32})?$#', $path) === 1
+        return self::isAiTrainingPage($path)
             ? 'camera=(), microphone=(self), geolocation=(), payment=()'
             : self::PERMISSIONS_POLICY;
     }
@@ -54,7 +85,7 @@ final class SecurityHeadersMiddleware implements MiddlewareInterface
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
         $response = $handler->handle($request)
-            ->withHeader('Content-Security-Policy', self::CSP)
+            ->withHeader('Content-Security-Policy', $this->csp($request->getUri()->getPath()))
             ->withHeader('X-Content-Type-Options', 'nosniff')
             ->withHeader('X-Frame-Options', 'SAMEORIGIN')
             ->withHeader('Referrer-Policy', 'strict-origin-when-cross-origin')

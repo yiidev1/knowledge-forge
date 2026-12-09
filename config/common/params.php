@@ -278,6 +278,13 @@ return [
         'realtimeBaseUrl' => Environment::string('AI_TRAINING_REALTIME_BASE_URL'),
         'silenceAskSeconds' => Environment::int('AI_TRAINING_SILENCE_ASK_SECONDS'),
         'silenceEndSeconds' => Environment::int('AI_TRAINING_SILENCE_END_SECONDS'),
+        'geminiKey' => Environment::string('GEMINI_API_KEY'),
+        'geminiModel' => Environment::string('AI_TRAINING_GEMINI_MODEL'),
+        'geminiVoice' => Environment::string('AI_TRAINING_GEMINI_VOICE'),
+        'geminiLanguage' => Environment::string('AI_TRAINING_GEMINI_LANGUAGE'),
+        'geminiThinkingLevel' => Environment::string('AI_TRAINING_GEMINI_THINKING_LEVEL'),
+        'geminiBaseUrl' => Environment::string('GEMINI_API_BASE_URL'),
+        'geminiWebSocketUrl' => Environment::string('GEMINI_WEBSOCKET_URL'),
     ],
 
     'app/order58' => [

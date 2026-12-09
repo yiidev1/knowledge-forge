@@ -5,7 +5,9 @@
  *
  * The cases come from real calls (2026-12-08): the employee started talking just as the customer's goodbye was asked
  * (the panel used to hang up mid-sentence), and the customer once "answered" with end_call alone (a silent hang-up).
- * Also: one goodbye only, a goodbye talked over near its end counts, the line is always released.
+ * Also: one goodbye only, a goodbye talked over near its end counts, the line is always released. And (2026-12-09,
+ * Google Gemini only): a hang-up asked for before the order was submitted is held until the order arrives or a quiet
+ * spell passes; OpenAI calls are unchanged.
  *
  *   node tests/E2E/ai-training-call-ending.js [path/to/call-panel.js]
  */
@@ -22,12 +24,14 @@ function extract(name) {
     for (; i < src.length; i++) { if (src[i] === '{') depth++; else if (src[i] === '}') { depth--; if (depth === 0) break; } }
     return src.slice(at, i + 1);
 }
-const names = ['goodbye', 'askGoodbye', 'goodbyeProgress', 'maybeEnd', 'onEvent', 'tool', 'activity'];
+const names = ['goodbye', 'askGoodbye', 'goodbyeProgress', 'maybeEnd', 'onEvent', 'tool', 'activity', 'isGemini', 'holdEnd', 'holdCheck'];
 const missing = names.filter((n) => !extract(n));
 if (missing.length) { console.log('FAIL call-panel.js no longer has: ' + missing.join(', ') + ' — update this test'); process.exit(1); }
-const code = names.map(extract).join('\n\n');
+const HOLD = (src.match(/var HOLD_AFTER_CUSTOMER_MS = \d+;\s*var HOLD_QUIET_MS = \d+;/) || [''])[0];
+const code = HOLD + '\n' + names.map(extract).join('\n\n');
 
-function run(label, script) {
+function run(label, script, opts) {
+    opts = opts || {};
     let now = 1_000_000, timers = [], seq = 0;
     const log = [];
     const ctx = {
@@ -40,13 +44,16 @@ function run(label, script) {
         send: (me, ev) => { log.push({ t: now, what: 'send', type: ev.type, goodbye: !!(ev.response && /placed your order/.test(ev.response.instructions || '')) }); },
         hangUp: (me, msg, reason) => { if (!me.call) return; log.push({ t: now, what: 'hangUp', reason }); me.call = null; },
         setState: () => {}, bubble: () => {}, line: () => {}, drop: () => {}, completedView: () => log.push({ t: now, what: 'completedView' }),
-        request: (url, method, body) => Promise.resolve({ ok: true, data: { allow: false, output: { ok: true } } }),
+        request: (url, method, body) => Promise.resolve({ ok: true, data: { allow: !!opts.allow, output: { ok: true } } }),
+        poll: () => { log.push({ t: now, what: 'poll' }); return Promise.resolve(); },
     };
     vm.createContext(ctx);
-    vm.runInContext(code + '\nthis.api = { goodbye, onEvent };', ctx);
-    const me = { call: { transcript: [], slots: {}, lastActivity: now, aiSpeaking: false, userSpeaking: false, responding: false }, training: 'COMPLETED', session: { urls: { tool: '/tool' } }, token: 't' };
+    vm.runInContext(code + '\nthis.api = { goodbye, onEvent, holdCheck };', ctx);
+    const me = { call: { transcript: [], slots: {}, lastActivity: now, aiSpeaking: false, userSpeaking: false, responding: false }, training: opts.training || 'COMPLETED', session: { urls: { tool: '/tool' }, provider: opts.provider ? { id: opts.provider } : undefined }, polling: opts.polling ? 1 : null, token: 't' };
     const c = me.call;
     const ev = (e) => ctx.api.onEvent(me, e);
+    // The panel's one-second tick, as far as a held hang-up is concerned.
+    const ticks = async (ms) => { for (let k = 0; k < ms / 1000; k++) { await advance(1000); if (me.call) ctx.api.holdCheck(me, Math.floor((now - 1_000_000) / 1000)); } };
     const advance = async (ms) => {
         const end = now + ms;
         for (;;) {
@@ -59,7 +66,7 @@ function run(label, script) {
         now = end;
         await Promise.resolve(); await Promise.resolve();
     };
-    return script({ me, c, ev, advance, goodbye: () => ctx.api.goodbye(me), log, now: () => now }).then(() => {
+    return script({ me, c, ev, advance, ticks, goodbye: () => ctx.api.goodbye(me), log, now: () => now }).then(() => {
         const asks = log.filter((x) => x.what === 'send' && x.goodbye);
         const hang = log.find((x) => x.what === 'hangUp');
         return { label, asks: asks.length, hangAt: hang ? hang.t - 1_000_000 : null, reason: hang && hang.reason, log };
@@ -230,6 +237,87 @@ const check = (name, ok, detail) => { results.push({ name, ok, detail }); consol
         await advance(2000);
     });
     check('a goodbye cut right at its start: the customer\'s answer to the employee is the goodbye, the line closes', J.asks === 1 && J.hangAt !== null, 'asks=' + J.asks + ' hangAt=' + J.hangAt);
+
+    // ---- Google Gemini: a hang-up asked for BEFORE the order was submitted is held (live calls, 2026-12-09) ----
+    const GEM = { provider: 'gemini', training: 'IN_PROGRESS', allow: true, polling: true };
+    const earlyBye = (ev) => ev({ type: 'response.done', response: { id: 'rb', status: 'completed', output: [{ type: 'message' }, { type: 'function_call', name: 'end_call', call_id: 'e1', arguments: '{"reason":"order_complete"}' }] } });
+
+    // K — "Yes, that's right. Thanks, bye!" + end_call; the employee then says the order is in (and submits it);
+    // the customer answers them with a goodbye + end_call after the order was found.
+    let K_early;
+    const K = await run('gemini-held-then-order', async ({ ev, ticks, advance, goodbye, log, me }) => {
+        earlyBye(ev);
+        await ticks(3000);
+        K_early = log.find((x) => x.what === 'hangUp');
+        ev({ type: 'input_audio_buffer.speech_started' }); await ticks(3000); ev({ type: 'input_audio_buffer.speech_stopped' });
+        me.training = 'COMPLETED'; goodbye();                       // the order was found while they talked
+        await advance(10); ev({ type: 'response.created', response: { id: 'r2' } });
+        await advance(600); ev({ type: 'output_audio_buffer.started' });
+        await advance(300); ev({ type: 'response.done', response: { id: 'r2', status: 'completed', output: [{ type: 'message' }, { type: 'function_call', name: 'end_call', call_id: 'e2', arguments: '{"reason":"order_complete"}' }] } });
+        await advance(1200); ev({ type: 'output_audio_buffer.stopped' });
+        await advance(4000);
+    }, GEM);
+    check('gemini: an end_call before the order is submitted does NOT hang up', !K_early);
+    check('gemini: once the order arrives, the customer\'s answer closes the line — no extra goodbye request', K.hangAt !== null && K.asks === 0 && K.reason === 'order_submitted', 'asks=' + K.asks + ' hangAt=' + K.hangAt + ' reason=' + K.reason);
+    check('gemini: the order is checked for at once and every 2 s while the hang-up is held', K.log.filter((x) => x.what === 'poll').length >= 3, 'polls=' + K.log.filter((x) => x.what === 'poll').length);
+
+    // L — the customer's goodbye was the last word and the order turns up: no second goodbye, the line closes.
+    const L = await run('gemini-held-bye-last', async ({ ev, ticks, advance, goodbye, me }) => {
+        earlyBye(ev);
+        await ticks(4000);
+        me.training = 'COMPLETED'; goodbye();
+        await advance(5000);
+    }, GEM);
+    check('gemini: goodbye already said to the employee\'s last words: nothing asked, the line closes after a quiet moment', L.asks === 0 && L.hangAt !== null && L.hangAt >= 4000 + 2500 && L.hangAt <= 4000 + 3600 && L.reason === 'order_submitted', 'asks=' + L.asks + ' hangAt=' + L.hangAt + ' reason=' + L.reason);
+
+    // R — the dry run's race: the order is found just as the employee starts "your order is in"; the voice engine
+    // reports their speech 0.8 s later. They must not be cut off, and the customer answers them before the line closes.
+    let R_during;
+    const R = await run('gemini-held-order-mid-sentence', async ({ ev, ticks, advance, goodbye, log, me }) => {
+        earlyBye(ev);
+        await ticks(3000);
+        me.training = 'COMPLETED'; goodbye();
+        await advance(800); ev({ type: 'input_audio_buffer.speech_started' });
+        await advance(3500);
+        R_during = log.find((x) => x.what === 'hangUp');
+        ev({ type: 'input_audio_buffer.speech_stopped' });
+        await advance(10); ev({ type: 'response.created', response: { id: 'r3' } });
+        await advance(600); ev({ type: 'output_audio_buffer.started' });
+        await advance(300); ev({ type: 'response.done', response: { id: 'r3', status: 'completed', output: [{ type: 'message' }] } });
+        await advance(1000); ev({ type: 'output_audio_buffer.stopped' });
+        await advance(4000);
+    }, GEM);
+    check('gemini: the order found as the employee starts talking: they are not cut off; the line closes after the customer\'s answer, no extra goodbye', !R_during && R.hangAt !== null && R.hangAt > 3000 + 800 + 3500 + 1900 && R.asks === 0 && R.reason === 'order_submitted', 'hangAt=' + R.hangAt + ' asks=' + R.asks + ' reason=' + R.reason);
+
+    // M — held, and the employee never says anything again: the line is released (not left open).
+    const M = await run('gemini-held-quiet', async ({ ev, ticks }) => {
+        earlyBye(ev);
+        await ticks(25000);
+    }, GEM);
+    check('gemini: held with nobody talking: released ~10 s after the customer\'s last words', M.hangAt !== null && M.hangAt >= 10000 && M.hangAt <= 12500 && M.reason === 'order_complete', 'hangAt=' + M.hangAt + ' reason=' + M.reason);
+
+    // N — held; the employee speaks, then goes quiet (typing): a longer wait, still released.
+    const N = await run('gemini-held-employee-quiet', async ({ ev, ticks }) => {
+        earlyBye(ev);
+        await ticks(2000);
+        ev({ type: 'input_audio_buffer.speech_started' }); await ticks(2000); ev({ type: 'input_audio_buffer.speech_stopped' });
+        await ticks(30000);
+    }, GEM);
+    check('gemini: held after the employee\'s words: released ~20 s later (not 10, never open forever)', N.hangAt !== null && N.hangAt >= 4000 + 20000 && N.hangAt <= 4000 + 22500, 'hangAt=' + N.hangAt);
+
+    // O — the employee asked to end the call: never held.
+    const O = await run('gemini-employee-asked', async ({ ev, advance }) => {
+        ev({ type: 'response.done', response: { id: 'r', status: 'completed', output: [{ type: 'message' }, { type: 'function_call', name: 'end_call', call_id: 'e', arguments: '{"reason":"employee_asked"}' }] } });
+        await advance(10); await advance(3000);
+    }, GEM);
+    check('gemini: a hang-up the employee asked for is not held', O.hangAt !== null && O.hangAt < 2000 && O.reason === 'employee_asked', 'hangAt=' + O.hangAt + ' reason=' + O.reason);
+
+    // P — the same early end_call on an OpenAI call: unchanged, the line closes as before.
+    const P = await run('openai-unchanged', async ({ ev, advance }) => {
+        earlyBye(ev);
+        await advance(10); await advance(3000);
+    }, { provider: 'openai', training: 'IN_PROGRESS', allow: true, polling: true });
+    check('openai: an early end_call ends the call exactly as before (no hold)', P.hangAt !== null && P.hangAt < 2000 && P.reason === 'order_complete' && !P.log.some((x) => x.what === 'poll'), 'hangAt=' + P.hangAt + ' reason=' + P.reason);
 
     const failed = results.filter((r) => !r.ok).length;
     console.log(failed ? failed + ' FAILED' : 'ALL PASS ' + results.length);

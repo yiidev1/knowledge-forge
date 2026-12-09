@@ -16,6 +16,7 @@ use function PHPUnit\Framework\assertFalse;
 use function PHPUnit\Framework\assertSame;
 use function PHPUnit\Framework\assertStringContainsString;
 use function PHPUnit\Framework\assertTrue;
+use function str_contains;
 use function str_repeat;
 
 /**
@@ -65,7 +66,31 @@ final class SecurityHeadersMiddlewareTest extends Unit
         }
     }
 
-    private function handle(string $uri): ResponseInterface
+    /**
+     * The Gemini Live WebSocket origin is allowed on the AI Order Training pages only (listing and session page,
+     * either mount, any prefix), and only a bare origin is ever added — every other page keeps connect-src 'self'.
+     */
+    public function testTheVoiceWebSocketOriginIsAllowedOnTheTrainingPagesOnly(): void
+    {
+        $id = str_repeat('b', 32);
+        $sources = ['wss://generativelanguage.googleapis.com', "wss://evil.test; script-src *", 'javascript:alert(1)'];
+
+        foreach (['/ai-training', '/agent/ai-training', '/knowledge-forge/ai-training/session/' . $id] as $path) {
+            $csp = $this->handle('https://example.test' . $path, $sources)->getHeaderLine('Content-Security-Policy');
+            assertStringContainsString("connect-src 'self' wss://generativelanguage.googleapis.com;", $csp, $path);
+            assertFalse(str_contains($csp, 'evil.test') || str_contains($csp, 'javascript:'), $path);
+        }
+
+        foreach (['/login', '/ai-training/order/original/1/2/results', '/chat'] as $path) {
+            assertStringContainsString("connect-src 'self';", $this->handle('https://example.test' . $path, $sources)->getHeaderLine('Content-Security-Policy'), $path);
+        }
+
+        // Not configured (no Gemini key): nothing is added anywhere.
+        assertStringContainsString("connect-src 'self';", $this->handle('https://example.test/ai-training')->getHeaderLine('Content-Security-Policy'));
+    }
+
+    /** @param list<string> $sources */
+    private function handle(string $uri, array $sources = []): ResponseInterface
     {
         $handler = new class implements RequestHandlerInterface {
             public function handle(ServerRequestInterface $request): ResponseInterface
@@ -74,6 +99,6 @@ final class SecurityHeadersMiddlewareTest extends Unit
             }
         };
 
-        return (new SecurityHeadersMiddleware())->process(new ServerRequest('GET', $uri), $handler);
+        return (new SecurityHeadersMiddleware($sources))->process(new ServerRequest('GET', $uri), $handler);
     }
 }

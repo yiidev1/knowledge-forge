@@ -19,6 +19,7 @@ use App\OrderTesting\Web\DemoOrdersAsset;
 use App\OrderTesting\Web\MoneyDisplay;
 use App\OrderTesting\Web\PaymentDisplay;
 use App\OrderTesting\Web\VerdictWords;
+use App\Training\Application\Voice\CallMetrics;
 use App\Training\Domain\TrainingAttempt;
 use App\Training\Web\TrainingAsset;
 use App\Training\Web\TrainingSurface;
@@ -78,6 +79,19 @@ $this->setParameter('breadcrumbs', [
 
 $roleLabel = ucfirst(strtolower($attempt->actorType));
 $callLabel = $attempt->callSeconds === null ? '—' : sprintf('%d:%02d', intdiv($attempt->callSeconds, 60), $attempt->callSeconds % 60);
+// Which AI voiced the customer (the attempt's own record; older attempts have no model recorded), and — when the
+// browser measured it — how long the trainee waited for the customer's answers over all calls of this attempt.
+$aiCustomer = 'AI provider: ' . TrainingAttempt::providerLabel($attempt->aiProvider) . ' · AI model: ' . ($attempt->aiModel ?? 'not recorded');
+$aiLatencies = [];
+foreach ($attempt->callMetrics() as $callMetrics) {
+    foreach ((array) ($callMetrics['latencyMs'] ?? []) as $ms) {
+        if (is_numeric($ms)) {
+            $aiLatencies[] = (float) $ms;
+        }
+    }
+}
+$aiSummary = CallMetrics::summary($aiLatencies);
+$aiTiming = $aiSummary['n'] === 0 ? '' : sprintf('response time median %.1f s, p95 %.1f s (%d answers)', ($aiSummary['median'] ?? 0) / 1000, ($aiSummary['p95'] ?? 0) / 1000, $aiSummary['n']);
 
 /** The conversation, kept from the earlier result page: shown under the comparison, or alone. */
 $transcript = function () use ($attempt): string {
@@ -109,7 +123,7 @@ if ($comparison === null || $score === null || $demo === null) {
     <div class="page-header">
         <div>
             <h1 class="page-header__title">Training result</h1>
-            <p class="page-header__subtitle"><?= Html::encode($storeName) ?> · Order #<?= Html::encode((string) $attempt->sourceOrderId) ?> · <?= Html::encode($attempt->actorName) ?></p>
+            <p class="page-header__subtitle"><?= Html::encode($storeName) ?> · Order #<?= Html::encode((string) $attempt->sourceOrderId) ?> · <?= Html::encode($attempt->actorName) ?> · <span data-aot-result-provider><?= Html::encode($aiCustomer) ?></span></p>
         </div>
         <div class="page-header__actions">
             <a class="btn btn--secondary" href="<?= Html::encodeAttribute($resultsUrl) ?>">All attempts</a>
@@ -826,6 +840,10 @@ $panel = static function (
         <div>
             <dt>Trained</dt>
             <dd><?= Html::encode($attempt->createdAt->format('M j, Y g:i A')) ?> UTC<?= $attempt->callSeconds === null ? '' : ' &middot; call ' . Html::encode($callLabel) ?></dd>
+        </div>
+        <div>
+            <dt>AI customer</dt>
+            <dd data-aot-result-provider><?= Html::encode($aiCustomer) ?><?= $aiTiming === '' ? '' : ' &middot; ' . Html::encode($aiTiming) ?></dd>
         </div>
     </dl>
 </div>

@@ -268,6 +268,24 @@ final class Environment
         // The voice provider's API base. Only ever changed for automated tests, which point it at a local stand-in
         // so that no request reaches OpenAI.
         'AI_TRAINING_REALTIME_BASE_URL' => ['type' => 'string', 'default' => 'https://api.openai.com/v1'],
+        // Google Gemini Live, the second voice provider a trainer may choose for NEW trainings (OpenAI stays the
+        // default). Empty key = Gemini is offered as "not configured" and nothing is ever sent to Google. The key
+        // stays on this server: the browser gets a short-lived, single-use token whose session setup (model,
+        // voice, the customer's instructions and order) is locked by this server.
+        'GEMINI_API_KEY' => ['type' => 'string', 'default' => '', 'secret' => true],
+        'AI_TRAINING_GEMINI_MODEL' => ['type' => 'string', 'default' => 'gemini-4-live'],
+        'AI_TRAINING_GEMINI_VOICE' => ['type' => 'string', 'default' => 'Kore'],
+        'AI_TRAINING_GEMINI_LANGUAGE' => ['type' => 'string', 'default' => 'en-US'],
+        // MINIMAL = the model's fast default mode (no thinking configuration is sent); LOW/MEDIUM/HIGH think more,
+        // answer later, and only allow non-blocking tools without response scheduling.
+        'AI_TRAINING_GEMINI_THINKING_LEVEL' => ['type' => 'enum', 'default' => 'MINIMAL', 'values' => ['MINIMAL', 'LOW', 'MEDIUM', 'HIGH']],
+        // The Gemini API base for this server's REST requests (the short-lived token), and the Live WebSocket
+        // the trainee's browser opens. The WebSocket may be given as an origin (the documented ephemeral-token
+        // path is added) or as a full URL; empty = derived from the API base. The content-security policy of
+        // the AI Order Training pages follows the WebSocket's origin, so changing either needs no web server
+        // change. Automated tests point both at a local stand-in so that no request reaches Google.
+        'GEMINI_API_BASE_URL' => ['type' => 'string', 'default' => 'https://generativelanguage.googleapis.com'],
+        'GEMINI_WEBSOCKET_URL' => ['type' => 'string', 'default' => ''],
 
         // The receipt endpoint of that same order-data API, with its own credential so it can be
         // rotated on its own. Both default to empty, and an empty token means the View Receipt column

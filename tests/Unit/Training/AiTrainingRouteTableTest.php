@@ -43,6 +43,8 @@ final class AiTrainingRouteTableTest extends TestCase
         'ai-training.session.practice',
         'ai-training.session.status',
         'ai-training.session.tool',
+        // Setting AI Tool: the reader's own AI voice provider for new trainings.
+        'ai-training.settings',
         'ai-training.sync.run',
         'ai-training.sync.start',
         'ai-training.sync.status',
@@ -67,6 +69,7 @@ final class AiTrainingRouteTableTest extends TestCase
         'agent.ai-training.session.practice',
         'agent.ai-training.session.status',
         'agent.ai-training.session.tool',
+        'agent.ai-training.settings',
     ];
 
     public function testTheStaffAddressesAreExactlyThese(): void

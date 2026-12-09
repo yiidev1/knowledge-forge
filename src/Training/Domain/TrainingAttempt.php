@@ -46,6 +46,11 @@ final readonly class TrainingAttempt
         public ?DateTimeImmutable $finishedAt,
         public ?DateTimeImmutable $callStartedAt = null,
         public ?DateTimeImmutable $updatedAt = null,
+        /** The AI voice provider this attempt uses ('openai' | 'gemini'), fixed once its call has connected. */
+        public string $aiProvider = 'openai',
+        /** The model it was created with; null on attempts made before this was recorded ("not recorded"). */
+        public ?string $aiModel = null,
+        public ?string $aiVoice = null,
     ) {}
 
     /** Seconds without a heartbeat after which a live call is taken as disconnected (the default setting). */
@@ -79,7 +84,44 @@ final readonly class TrainingAttempt
             finishedAt: DbDateTime::parseNullable(isset($row['finished_at']) ? (string) $row['finished_at'] : null),
             callStartedAt: DbDateTime::parseNullable(isset($row['call_started_at']) ? (string) $row['call_started_at'] : null),
             updatedAt: DbDateTime::parseNullable(isset($row['updated_at']) ? (string) $row['updated_at'] : null),
+            aiProvider: isset($row['ai_provider']) && $row['ai_provider'] !== '' ? (string) $row['ai_provider'] : 'openai',
+            aiModel: isset($row['ai_model']) && $row['ai_model'] !== '' ? (string) $row['ai_model'] : null,
+            aiVoice: isset($row['ai_voice']) && $row['ai_voice'] !== '' ? (string) $row['ai_voice'] : null,
         );
+    }
+
+    /** A provider id as people read it. */
+    public static function providerLabel(string $id): string
+    {
+        return match ($id) {
+            'openai' => 'OpenAI',
+            'gemini' => 'Google Gemini',
+            default => $id,
+        };
+    }
+
+    /**
+     * Each call's stored measurements (call-done), in call order.
+     *
+     * @return list<array<array-key, mixed>>
+     */
+    public function callMetrics(): array
+    {
+        $all = $this->state['metrics'] ?? null;
+
+        if (!is_array($all)) {
+            return [];
+        }
+
+        ksort($all, SORT_NUMERIC);
+        $calls = [];
+        foreach ($all as $one) {
+            if (is_array($one)) {
+                $calls[] = $one;
+            }
+        }
+
+        return $calls;
     }
 
     public function isOpen(): bool

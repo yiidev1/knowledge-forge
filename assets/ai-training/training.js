@@ -478,4 +478,36 @@
             fail('The Practice Order could not be opened. Check the connection and try again.');
         });
     });
+
+    /* ---- Setting AI Tool ----------------------------------------------------------------------------- */
+
+    // The dialog always opens on the SAVED choice; the model shown follows the selection (read-only), and a
+    // provider that is not configured on this server cannot be saved (the server refuses it too).
+    var providerSelect = document.querySelector('[data-aot-provider-select]');
+    if (providerSelect) {
+        var providerForm = providerSelect.form;
+        var showProvider = function () {
+            var option = providerSelect.options[providerSelect.selectedIndex];
+            if (!option) { return; }
+            var model = providerForm.querySelector('[data-aot-provider-model]');
+            var problem = providerForm.querySelector('[data-aot-provider-problem]');
+            var save = providerForm.querySelector('[data-aot-provider-save]');
+            var configured = option.getAttribute('data-configured') === '1';
+            if (model) { model.textContent = option.getAttribute('data-model') || '—'; }
+            if (problem) {
+                problem.textContent = configured ? '' : option.textContent.replace(/\s*\(not configured\)\s*$/, '').trim() + ' is not configured on this server. ' + (option.getAttribute('data-problem') || '');
+                problem.hidden = configured;
+            }
+            if (save) { save.disabled = !configured; }
+        };
+        providerSelect.addEventListener('change', showProvider);
+        document.addEventListener('click', function (event) {
+            if (!event.target.closest || !event.target.closest('[data-aot-provider-open]')) { return; }
+            for (var i = 0; i < providerSelect.options.length; i++) {
+                if (providerSelect.options[i].defaultSelected) { providerSelect.selectedIndex = i; }
+            }
+            showProvider();
+        });
+        showProvider();
+    }
 }());

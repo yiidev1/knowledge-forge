@@ -997,6 +997,10 @@ return [
             Route::get('/ai-training/case-orders/status')
                 ->action(Order58CaseOrders\StatusAction::class)
                 ->name('ai-training.case-orders.status'),
+            // Setting AI Tool: the signed-in person's AI voice provider for their NEXT trainings.
+            Route::post('/ai-training/settings')
+                ->action(Training\ProviderSettingsAction::class)
+                ->name('ai-training.settings'),
             // AI Order Training (Phase 2): the training session, its voice call, Practice Order, Finish and results.
             Route::post('/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}/train')
                 ->action([Training\SessionController::class, 'start'])
@@ -1079,6 +1083,10 @@ return [
             )
                 ->action(Training\AgentPracticeOrderAction::class)
                 ->name('agent.ai-training.order.practice'),
+            // Setting AI Tool: the signed-in person's AI voice provider for their NEXT trainings.
+            Route::post('/agent/ai-training/settings')
+                ->action(Training\ProviderSettingsAction::class)
+                ->name('agent.ai-training.settings'),
             // AI Order Training (Phase 2): the training session, its voice call, Practice Order, Finish and results.
             Route::post('/agent/ai-training/order/{source:original|case}/{sourceId:\d+}/{orderId:\d+}/train')
                 ->action([Training\SessionController::class, 'start'])

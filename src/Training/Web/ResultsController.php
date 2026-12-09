@@ -22,7 +22,10 @@ use Yiisoft\Db\Query\Query;
 use Yiisoft\Router\CurrentRoute;
 use Yiisoft\Yii\View\Renderer\WebViewRenderer;
 
+use function in_array;
 use function is_array;
+use function is_string;
+use function parse_str;
 use function str_starts_with;
 
 /**
@@ -69,8 +72,12 @@ final readonly class ResultsController
             $mine ? $this->testActor->initiatorId() : null,
         );
 
+        // Optional AI provider filter (known ids only; anything else shows every attempt).
+        parse_str($this->currentRoute->getUri()?->getQuery() ?? '', $queryParams);
+        $provider = is_string($queryParams['provider'] ?? null) && in_array($queryParams['provider'], ['openai', 'gemini'], true) ? $queryParams['provider'] : '';
+
         // A call whose browser went away is shown as disconnected (Awaiting order submission), not In progress.
-        return $this->render('results', ['order' => $order, 'attempts' => $attempts, 'now' => new \DateTimeImmutable(), 'staleSeconds' => $this->callStaleSeconds]);
+        return $this->render('results', ['order' => $order, 'attempts' => $attempts, 'now' => new \DateTimeImmutable(), 'staleSeconds' => $this->callStaleSeconds, 'providerFilter' => $provider]);
     }
 
     /**

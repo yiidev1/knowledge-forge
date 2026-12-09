@@ -15,18 +15,25 @@ use App\Shared\Infrastructure\Db\DbDateTime;
 use App\Shared\Web\Actor\CurrentActor;
 use App\Training\Application\AttemptOwnership;
 use App\Shared\Web\Actor\PracticeStoreScope;
+use App\Shared\Web\Flash\FlashMessages;
 use App\Shared\Web\Support\FormData;
 use App\Shared\Web\Support\Redirect;
 use App\Training\Application\PracticeReadiness;
 use App\Training\Application\Session\ExpectedOrderReader;
 use App\Training\Application\Session\RealtimeConnector;
 use App\Training\Application\Session\PracticeOrderMatcher;
+use App\Training\Application\Session\ReadBackCheck;
 use App\Training\Application\Session\TrainingScorer;
+use App\Training\Application\Voice\CallMetrics;
+use App\Training\Application\Voice\GeminiLiveConnector;
+use App\Training\Application\Voice\VoiceProviderInterface;
+use App\Training\Application\Voice\VoiceProviders;
 use App\Training\Domain\OrderSource;
 use App\Training\Domain\OrderTypeLabel;
 use App\Training\Domain\TrainingAttempt;
 use App\Training\Domain\TrainingOrderReaderInterface;
 use App\Training\Infrastructure\DbTrainingAttemptRepository;
+use App\Training\Infrastructure\DbTrainingPreferenceRepository;
 use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -48,9 +55,11 @@ use function intdiv;
 use function str_contains;
 use function is_array;
 use function json_decode;
+use function strlen;
 use function max;
 use function mb_substr;
 use function min;
+use function sprintf;
 use function str_starts_with;
 use function trim;
 
@@ -74,7 +83,9 @@ final readonly class SessionController
         private TrainingOrderReaderInterface $orders,
         private ExpectedOrderReader $expectedOrders,
         private DbTrainingAttemptRepository $attempts,
-        private RealtimeConnector $realtime,
+        private VoiceProviders $providers,
+        private DbTrainingPreferenceRepository $preferences,
+        private FlashMessages $flash,
         private TestAttemptService $practiceAttempts,
         private DemoOrderSyncService $demoSync,
         private TrainingScorer $scorer,
@@ -120,18 +131,49 @@ final readonly class SessionController
             return $json ? $this->json->json(422, ['error' => 'This order has no items to practise.']) : $this->redirect->toRoute($surface->indexRoute);
         }
 
+        // The AI voice provider: a NEW attempt (or a draft whose call never connected) takes the person's
+        // current choice; an attempt whose call has connected keeps its own provider and model for good.
+        $actorType = $this->testActor->initiatorType()->value;
+        $actorId = $this->testActor->initiatorId();
+        $types = AttemptOwnership::typesFor($this->testActor->initiatorType());
+        $open = $this->attempts->openAttempt($source->value, $accountId, $orderId, $types, $actorId);
+        $chosen = $this->providers->preferred($this->preferences->providerFor($actorType, $actorId));
+        $keepsOwn = $open !== null && $open->callStartedAt !== null;
+
+        if (!$keepsOwn && !$chosen->isConfigured()) {
+            // Never another provider instead: that would invalidate any comparison between them.
+            $message = sprintf('%s is selected in Setting AI Tool but is not configured on this server. Choose another AI provider there, or ask your administrator.', $chosen->label());
+            $this->logger->warning('AI training provider not configured.', ['reason' => 'ai_training_provider_unconfigured', 'provider' => $chosen->id()]);
+
+            if ($json) {
+                return $this->json->json(422, ['error' => $message]);
+            }
+            $this->flash->error($message);
+
+            return $this->redirect->toRoute($surface->indexRoute);
+        }
+
         $attempt = $this->attempts->openOrCreate(
             $source->value,
             $accountId,
             $orderId,
-            $this->testActor->initiatorType()->value,
-            $this->testActor->initiatorId(),
+            $actorType,
+            $actorId,
             $this->actor->displayName(),
             $built['expected'],
             $built['scenario'],
             $this->clock->now(),
-            AttemptOwnership::typesFor($this->testActor->initiatorType()),
+            $types,
+            $chosen->id(),
+            $chosen->model(),
+            $chosen->voice(),
         );
+
+        if (!$keepsOwn && $attempt->callStartedAt === null && !self::uses($attempt, $chosen)) {
+            $this->attempts->adoptProvider($attempt->id, $chosen->id(), $chosen->model(), $chosen->voice(), $this->clock->now());
+            $attempt = $this->attempts->find($attempt->publicId) ?? $attempt;
+        }
+
         $attempt = $this->settled($attempt);
 
         if ($json) {
@@ -150,10 +192,36 @@ final readonly class SessionController
                 'orderTypeLabel' => OrderTypeLabel::label($order->type),
                 'urls' => $this->sessionUrls($surface, $attempt),
                 'limits' => $this->limits(),
+                // The attempt's own provider (the server decides; the panel only picks its transport from it).
+                'provider' => $this->providerView($attempt),
             ]);
         }
 
         return $this->redirect->toRoute($surface->sessionRoute, ['attemptId' => $attempt->publicId]);
+    }
+
+    /** Whether the attempt already records exactly this provider, model and voice. */
+    private static function uses(TrainingAttempt $attempt, VoiceProviderInterface $provider): bool
+    {
+        return $attempt->aiProvider === $provider->id() && $attempt->aiModel === $provider->model() && $attempt->aiVoice === $provider->voice();
+    }
+
+    /**
+     * The attempt's provider as the page shows it. No key, no token — only names.
+     *
+     * @return array{id: string, label: string, model: string, voice: string, configured: bool}
+     */
+    private function providerView(TrainingAttempt $attempt): array
+    {
+        $provider = $this->providers->forAttempt($attempt);
+
+        return [
+            'id' => $attempt->aiProvider,
+            'label' => $provider?->label() ?? $attempt->aiProvider,
+            'model' => $attempt->aiModel ?? ($provider?->model() ?? ''),
+            'voice' => $attempt->aiVoice ?? ($provider?->voice() ?? ''),
+            'configured' => $provider?->isConfigured() ?? false,
+        ];
     }
 
     /** @return array<string, string> */
@@ -262,11 +330,16 @@ final readonly class SessionController
                 'storeName' => $order?->storeName ?? ('Store #' . $attempt->accountId),
                 'urls' => $this->sessionUrls($surface, $attempt),
                 'limits' => $this->limits(),
-                'voiceReady' => $this->realtime->isConfigured(),
+                'voiceReady' => $this->providers->forAttempt($attempt)?->isConfigured() ?? false,
+                'provider' => $this->providerView($attempt),
             ]);
     }
 
-    /** POST …/connect — the browser's WebRTC offer in, OpenAI's answer out. No credential leaves this server. */
+    /**
+     * POST …/connect — one call of the attempt, through the attempt's OWN provider (whatever the setting says
+     * now): OpenAI gets the browser's WebRTC offer and answers it; Gemini answers with a short-lived locked token
+     * for its WebSocket. No credential leaves this server.
+     */
     public function connect(ServerRequestInterface $request): ResponseInterface
     {
         $attempt = $this->owned(mustBeOpen: true);
@@ -281,10 +354,17 @@ final readonly class SessionController
             return $this->json->json(429, ['error' => 'Too many calls for this training session. Start a new training.']);
         }
 
-        $offer = (string) $request->getBody();
+        $provider = $this->providers->forAttempt($attempt);
 
-        if (!str_starts_with(trim($offer), 'v=0')) {
-            return $this->json->json(422, ['error' => 'The browser did not send a call offer.']);
+        if ($provider === null || !$provider->isConfigured()) {
+            return $this->json->json(422, ['error' => sprintf('This training uses %s, which is not configured on this server. Ask your administrator, or start a new training with another AI provider.', $provider?->label() ?? $attempt->aiProvider)]);
+        }
+
+        $offer = (string) $request->getBody();
+        $rejected = $provider->rejects($offer);
+
+        if ($rejected !== null) {
+            return $this->json->json(422, ['error' => $rejected]);
         }
 
         // The browser's own previous call, if it is replacing it (a call-done that may not have arrived yet).
@@ -302,9 +382,9 @@ final readonly class SessionController
         try {
             /** @var array<string, mixed> $scenario */
             $scenario = $attempt->scenario;
-            $answer = $this->realtime->answer($offer, $scenario);
+            $answer = $provider->connect($scenario, $attempt->aiModel ?? $provider->model(), $attempt->aiVoice ?? $provider->voice(), $offer);
         } catch (RuntimeException $e) {
-            $this->logger->warning('AI training call could not connect.', ['reason' => 'ai_training_connect_failed', 'error_class' => $e::class]);
+            $this->logger->warning('AI training call could not connect.', ['reason' => 'ai_training_connect_failed', 'provider' => $provider->id(), 'error_class' => $e::class]);
 
             return $this->json->json(502, ['error' => $e->getMessage() . ' Try again in a moment.']);
         }
@@ -319,10 +399,10 @@ final readonly class SessionController
         }
 
         return $this->responseFactory->createResponse(200)
-            ->withHeader('Content-Type', 'application/sdp')
+            ->withHeader('Content-Type', $answer->contentType)
             ->withHeader('Cache-Control', 'no-store')
             ->withHeader('X-Call', (string) $marked['call'])
-            ->withBody(\GuzzleHttp\Psr7\Utils::streamFor($answer));
+            ->withBody(\GuzzleHttp\Psr7\Utils::streamFor($answer->body));
     }
 
     /**
@@ -372,6 +452,15 @@ final readonly class SessionController
             }
 
             return $this->json->json(200, ['output' => self::itemForCustomer($items[$next['index']], $total - $next['index'] - 1)]);
+        }
+
+        if ($name === ReadBackCheck::TOOL && $attempt->aiProvider === GeminiLiveConnector::ID && (int) ($attempt->scenario['version'] ?? 1) >= 2) {
+            // Gemini's customer asks this application to compare the employee's read-back with its order (food only);
+            // the answer goes back to the customer, never into the trainee's order or the score.
+            $raw = FormData::fromRequest($request)->string('args');
+            $args = strlen($raw) <= 20000 ? json_decode($raw, true) : null;
+
+            return $this->json->json(200, ['output' => ReadBackCheck::compare($items, is_array($args) ? $args : [])]);
         }
 
         if ($name === RealtimeConnector::TOOL_END_CALL && (int) ($attempt->scenario['version'] ?? 1) >= 2) {
@@ -434,6 +523,9 @@ final readonly class SessionController
 
         $form = FormData::fromRequest($request);
         $callText = $form->string('call');
+        // The provider and model come from the attempt (what this call actually used), never from the browser.
+        $provider = $this->providers->forAttempt($attempt);
+        $metricsText = $form->string('metrics');
         $this->attempts->recordCallEnd(
             $attempt->id,
             ctype_digit($callText) ? (int) $callText : null,
@@ -441,6 +533,7 @@ final readonly class SessionController
             DbTrainingAttemptRepository::transcriptLines(json_decode($form->string('transcript'), true)),
             $form->string('reason'),
             $this->clock->now(),
+            $metricsText === '' ? null : CallMetrics::sanitize(json_decode($metricsText, true), $attempt->aiProvider, $attempt->aiModel ?? $provider?->model()),
         );
 
         return $this->json->json(200, ['ok' => true]);

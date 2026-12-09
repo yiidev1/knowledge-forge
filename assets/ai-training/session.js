@@ -3,7 +3,8 @@
  *
  * WebRTC to OpenAI Realtime: the browser sends its offer to THIS server, which configures the session,
  * talks to OpenAI with its own key and returns only the answer — no credential and no order reaches the
- * page. The customer learns each item from the `next_order_item` tool, answered by the server one item
+ * page. A training whose AI provider is Google Gemini reaches Gemini Live over a WebSocket instead
+ * (AotVoice.gemini in voice.js, with a short-lived locked token from this server), delivering the same events. The customer learns each item from the `next_order_item` tool, answered by the server one item
  * at a time, and may hang up only when the server agrees the whole order has been given.
  *
  * Every value is written with textContent; every address comes from the page.
@@ -18,6 +19,8 @@
 
     var urls = JSON.parse(root.getAttribute('data-urls') || '{}');
     var limits = JSON.parse(root.getAttribute('data-limits') || '{}');
+    // The attempt's own AI provider (the server decides): only its transport differs.
+    var provider = JSON.parse(root.getAttribute('data-provider') || '{}');
     var $ = function (s) { return root.querySelector(s); };
     var call = null;
     var lastCall = null; // this page's previous call number (a new call replaces it)
@@ -189,6 +192,7 @@
     }
 
     function send(event) {
+        if (call && call.transport) { call.transport.send(event); return; }
         if (call && call.dc && call.dc.readyState === 'open') {
             call.dc.send(JSON.stringify(event));
         }
@@ -203,6 +207,7 @@
 
     function onEvent(e) {
         if (!call) { return; }
+        if (call.metrics) { call.metrics.event(e); }
         switch (e.type) {
             case 'input_audio_buffer.speech_started':
                 call.userSpeaking = true;
@@ -265,8 +270,12 @@
     function tool(item) {
         var args = {};
         try { args = JSON.parse(item.arguments || '{}'); } catch (err) { args = {}; }
-        post(urls.tool, { name: item.name, reason: args.reason || '' }).then(function (r) {
+        var fields = { name: item.name, reason: args.reason || '' };
+        // Gemini's read-back check: what the employee read back, for the server to compare with the order.
+        if (item.name === 'check_read_back') { fields.args = item.arguments || '{}'; }
+        post(urls.tool, fields).then(function (r) {
             if (!call) { return; }
+            if (!r.ok && call.metrics) { call.metrics.toolFailed(); }
             var output = (r.data && r.data.output) || { ok: false };
             send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify(output) } });
             // A failed request after a goodbye ends the call too: prompting again only repeats the goodbye.
@@ -381,10 +390,18 @@
             show($('[data-call-error]'), 'This page is not allowed to use the microphone (the site\'s Permissions-Policy blocks it). Please tell your administrator.');
             return;
         }
+        if (window.AotVoice) {
+            me.metrics = window.AotVoice.metrics({
+                micLevel: function () { return window.AotVoice.rms(me.micMeter); },
+                aiLevel: function () { return window.AotVoice.rms(me.aiMeter); },
+                timers: window,
+            });
+        }
         openMicrophone().then(function (mic) {
             me.mic = mic;
             if (call !== me) { mic.getTracks().forEach(function (t) { t.stop(); }); return null; }
             me.micMeter = analyser(mic);
+            if (provider.id === 'gemini') { return startGemini(me, mic); }
             var pc = new RTCPeerConnection();
             me.pc = pc;
             me.audio = new Audio();
@@ -398,26 +415,7 @@
             mic.getAudioTracks().forEach(function (t) { pc.addTrack(t, mic); });
             var dc = pc.createDataChannel('oai-events');
             me.dc = dc;
-            dc.addEventListener('open', function () {
-                me.connectedAt = Date.now();
-                me.timer = window.setInterval(tick, 1000);
-                // The live call's heartbeat (see call-panel.js): a call that stops beating is closed by the server.
-                me.beat = window.setInterval(function () {
-                    if (call !== me || !me.callNo || !urls.heartbeat) { return; }
-                    post(urls.heartbeat, { call: me.callNo, transcript: JSON.stringify(me.transcript.filter(function (l) { return l.text !== ''; })) })
-                        .then(function (r) { if (r.status === 409 && call === me) { hangUp('This call continued in another window.', 'superseded'); } }, function () { /* next beat */ });
-                }, Math.max(3, Number(limits.heartbeatSeconds) || 20) * 1000);
-                root.setAttribute('data-called', '1');
-                buttons('live');
-                // Like a real call, the employee speaks first; after a few silent seconds the customer says only "Hello?".
-                setState('Ready for conversation', 'listening');
-                activity();
-                me.helloTimer = window.setTimeout(function () {
-                    if (call !== me || me.heardEmployee || me.responding || me.aiSpeaking || me.ending) { return; }
-                    send({ type: 'response.create', response: { instructions: 'The employee picked up the phone but has not said anything yet. Say only a short, natural "Hello?" and nothing else — nothing about your order.', tool_choice: 'none' } });
-                }, 6000);
-                window.requestAnimationFrame(draw);
-            });
+            dc.addEventListener('open', function () { opened(me); });
             dc.addEventListener('message', function (m) { try { onEvent(JSON.parse(m.data)); } catch (err) { /* not ours */ } });
             pc.addEventListener('connectionstatechange', function () {
                 if (pc.connectionState === 'failed') {
@@ -446,6 +444,62 @@
         });
     }
 
+    /* The line is open (OpenAI's data channel, or Gemini's session set up): the same start for every provider. */
+    function opened(me) {
+        if (call !== me) { return; }
+        me.connectedAt = Date.now();
+        if (me.metrics) { me.metrics.connected(); }
+        me.timer = window.setInterval(tick, 1000);
+        // The live call's heartbeat (see call-panel.js): a call that stops beating is closed by the server.
+        me.beat = window.setInterval(function () {
+            if (call !== me || !me.callNo || !urls.heartbeat) { return; }
+            post(urls.heartbeat, { call: me.callNo, transcript: JSON.stringify(me.transcript.filter(function (l) { return l.text !== ''; })) })
+                .then(function (r) { if (r.status === 409 && call === me) { hangUp('This call continued in another window.', 'superseded'); } }, function () { /* next beat */ });
+        }, Math.max(3, Number(limits.heartbeatSeconds) || 20) * 1000);
+        root.setAttribute('data-called', '1');
+        buttons('live');
+        // Like a real call, the employee speaks first; after a few silent seconds the customer says only "Hello?".
+        setState('Ready for conversation', 'listening');
+        activity();
+        me.helloTimer = window.setTimeout(function () {
+            if (call !== me || me.heardEmployee || me.responding || me.aiSpeaking || me.ending) { return; }
+            send({ type: 'response.create', response: { instructions: 'The employee picked up the phone but has not said anything yet. Say only a short, natural "Hello?" and nothing else — nothing about your order.', tool_choice: 'none' } });
+        }, 6000);
+        window.requestAnimationFrame(draw);
+    }
+
+    /* Google Gemini Live (see call-panel.js): a locked short-lived token from this server, then voice.js. */
+    function startGemini(me, mic) {
+        if (!window.AotVoice || !window.WebSocket || !window.AudioWorkletNode) {
+            throw new Error('This browser cannot run the Google Gemini call (it needs a current Chrome or Edge).');
+        }
+        var headers = { 'Content-Type': 'application/json', 'X-CSRF-Token': token(), 'X-Requested-With': 'fetch', Accept: 'application/json' };
+        if (lastCall) { headers['X-Replaces-Call'] = String(lastCall); }
+        return window.fetch(urls.connect, { method: 'POST', body: '{}', credentials: 'same-origin', headers: headers }).then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (d) {
+                if (!r.ok) { throw new Error(d.error || 'The call could not start.'); }
+                me.callNo = Number(r.headers.get('X-Call')) || null;
+                lastCall = me.callNo;
+                return d;
+            });
+        }).then(function (cfg) {
+            if (call !== me) { return; }
+            if (typeof cfg.url !== 'string' || !/^wss?:\/\//.test(cfg.url)) { throw new Error('The call could not start.'); }
+            me.transport = window.AotVoice.gemini({
+                url: cfg.url,
+                model: cfg.model,
+                mic: mic,
+                volume: 1,
+                outputRate: cfg.outputRate || 24000,
+                toolScheduling: !!cfg.toolScheduling,
+                onOpen: function () { opened(me); },
+                onEvent: function (e) { if (call === me) { onEvent(e); } },
+                onClose: function (reason, message) { if (call === me) { hangUp(message, reason); } },
+            });
+            me.aiMeter = analyser(me.transport.outputStream);
+        });
+    }
+
     function hangUp(message, reason) {
         var me = call;
         if (!me) { return; }
@@ -456,6 +510,8 @@
         window.clearTimeout(me.helloTimer);
         try { if (me.dc) { me.dc.close(); } } catch (e) { /* closed */ }
         try { if (me.pc) { me.pc.close(); } } catch (e) { /* closed */ }
+        var providerStats = me.transport && me.transport.stats ? me.transport.stats() : null;
+        if (me.transport) { me.transport.close(); }
         if (me.mic) { me.mic.getTracks().forEach(function (t) { t.stop(); }); }
         if (me.audio) { me.audio.srcObject = null; }
         Object.keys(me.slots).forEach(function (k) {
@@ -468,8 +524,11 @@
                 call: me.callNo || '',
                 seconds: Math.round((Date.now() - me.connectedAt) / 1000),
                 reason: reason,
-                transcript: JSON.stringify(me.transcript.filter(function (l) { return l.text !== ''; }))
+                transcript: JSON.stringify(me.transcript.filter(function (l) { return l.text !== ''; })),
+                metrics: me.metrics ? JSON.stringify(me.metrics.summary(providerStats)) : ''
             }, true);
+        } else if (me.metrics) {
+            me.metrics.summary(null); // stops its timer
         }
         buttons('idle');
         setState(reason === 'failed' ? 'Not connected' : 'Call ended', '');

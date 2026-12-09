@@ -3,6 +3,9 @@
 declare(strict_types=1);
 
 use App\Training\Application\SyncSettings;
+use App\Training\Application\Voice\GeminiLiveConnector;
+use App\Training\Application\Voice\OpenAiRealtimeProvider;
+use App\Training\Application\Voice\VoiceProviders;
 use App\Training\Client\HttpOriginalOrderClient;
 use App\Training\Client\OriginalOrderApiSettings;
 use App\Training\Client\OriginalOrderClientInterface;
@@ -85,6 +88,34 @@ return [
             'baseUrl' => (string) ($training['realtimeBaseUrl'] ?? 'https://api.openai.com/v1'),
         ],
     ],
+    // The AI customer's voice providers, in display order — the first (OpenAI) is the default. Each new attempt
+    // records the provider, model and voice it was created with; its calls always use those.
+    GeminiLiveConnector::class => [
+        '__construct()' => [
+            'http' => DynamicReference::to(static fn(): GuzzleClientInterface => new GuzzleClient(['verify' => true, 'allow_redirects' => false])),
+            'apiKey' => (string) ($training['geminiKey'] ?? ''),
+            'model' => (string) ($training['geminiModel'] ?? 'gemini-4-live'),
+            'voice' => (string) ($training['geminiVoice'] ?? 'Kore'),
+            'language' => (string) ($training['geminiLanguage'] ?? 'en-US'),
+            'thinkingLevel' => (string) ($training['geminiThinkingLevel'] ?? 'MINIMAL'),
+            'baseUrl' => (string) ($training['geminiBaseUrl'] ?? 'https://generativelanguage.googleapis.com'),
+            'webSocketUrl' => (string) ($training['geminiWebSocketUrl'] ?? ''),
+            'maxCallSeconds' => (int) $training['maxCallSeconds'],
+        ],
+    ],
+    // The Gemini WebSocket must be allowed by the content-security policy on the AI Order Training pages
+    // (only there, and only when Gemini is configured). OpenAI's WebRTC media is not governed by connect-src.
+    App\Shared\Web\Middleware\SecurityHeadersMiddleware::class => [
+        '__construct()' => [
+            'aiTrainingConnectSources' => (string) ($training['geminiKey'] ?? '') !== ''
+                ? [GeminiLiveConnector::socketOrigin(GeminiLiveConnector::socketUrl(
+                    (string) ($training['geminiBaseUrl'] ?? 'https://generativelanguage.googleapis.com'),
+                    (string) ($training['geminiWebSocketUrl'] ?? ''),
+                ))]
+                : [],
+        ],
+    ],
+    VoiceProviders::class => static fn(OpenAiRealtimeProvider $openai, GeminiLiveConnector $gemini): VoiceProviders => new VoiceProviders([$openai, $gemini]),
     App\Training\Web\SessionController::class => [
         '__construct()' => [
             'maxCallSeconds' => (int) $training['maxCallSeconds'],
