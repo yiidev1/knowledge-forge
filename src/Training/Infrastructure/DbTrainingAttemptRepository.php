@@ -14,9 +14,12 @@ use Yiisoft\Db\Query\Query;
 
 use function array_map;
 use function array_slice;
+use function array_values;
 use function bin2hex;
 use function count;
+use function implode;
 use function is_numeric;
+use function is_scalar;
 use function is_array;
 use function is_string;
 use function json_decode;
@@ -24,6 +27,7 @@ use function json_encode;
 use function max;
 use function mb_substr;
 use function random_bytes;
+use function round;
 use function trim;
 
 use const JSON_THROW_ON_ERROR;
@@ -722,6 +726,137 @@ final readonly class DbTrainingAttemptRepository
         }
 
         return null;
+    }
+
+    /**
+     * Testing Results: one person's completed and evaluated attempts, grouped by the order they practised (its
+     * source, store and order number together — never the number alone), newest practice first. A page is a page
+     * of ORDER GROUPS, so an order's attempts always stay together; every attempt keeps its own row (nothing is
+     * merged, averaged or dropped). Practised = when its call started (when it was opened, if it never connected),
+     * the same moment the per-order results list shows. Three small queries per page, whatever its size.
+     *
+     * @param string|list<string> $actorType
+     * @param string|null $scopeSql an extra condition on the store row `s` (`order58_stores`), e.g. the agent
+     *                              practice scope; null for none
+     *
+     * @return array{total: int, groups: list<array{source: string, accountId: int, sourceOrderId: int, storeName: string, attempts: list<array{attemptId: string, score: ?float, callSeconds: ?int, practicedAt: DateTimeImmutable}>}>}
+     */
+    public function testingResults(string|array $actorType, int $actorId, ?string $scopeSql, int $page, int $perPage): array
+    {
+        [$where, $params] = $this->resultsWhere($actorType, $actorId, $scopeSql);
+        $from = ' FROM ' . self::TABLE . ' a LEFT JOIN {{%order58_stores}} s ON s.source_id = a.account_id WHERE ' . $where;
+        $total = (int) $this->connection->createCommand(
+            'SELECT COUNT(*) FROM (SELECT 1' . $from . ' GROUP BY a.source, a.account_id, a.source_order_id) g',
+            $params,
+        )->queryScalar();
+
+        $groups = $this->connection->createCommand(
+            'SELECT a.source, a.account_id, a.source_order_id, MAX(s.name) AS store_name,'
+                . ' MAX(COALESCE(a.call_started_at, a.created_at)) AS last_at, MAX(a.id) AS last_id'
+                . $from
+                . ' GROUP BY a.source, a.account_id, a.source_order_id'
+                . ' ORDER BY last_at DESC, last_id DESC'
+                . ' LIMIT ' . max(1, $perPage) . ' OFFSET ' . (max(1, $page) - 1) * max(1, $perPage),
+            $params,
+        )->queryAll();
+
+        if ($groups === []) {
+            return ['total' => $total, 'groups' => []];
+        }
+
+        $keys = [];
+        $out = [];
+        $or = [];
+        foreach ($groups as $g => $row) {
+            $key = self::groupKey($row);
+            $keys[$key] = $g;
+            $out[$g] = [
+                'source' => (string) $row['source'],
+                'accountId' => (int) $row['account_id'],
+                'sourceOrderId' => (int) $row['source_order_id'],
+                'storeName' => is_string($row['store_name']) && $row['store_name'] !== '' ? $row['store_name'] : 'Store #' . (int) $row['account_id'],
+                'attempts' => [],
+            ];
+            $or[] = '(a.source = :gs' . $g . ' AND a.account_id = :ga' . $g . ' AND a.source_order_id = :go' . $g . ')';
+            $params[':gs' . $g] = (string) $row['source'];
+            $params[':ga' . $g] = (int) $row['account_id'];
+            $params[':go' . $g] = (int) $row['source_order_id'];
+        }
+
+        $rows = $this->connection->createCommand(
+            'SELECT a.public_id, a.source, a.account_id, a.source_order_id, a.score, a.call_seconds,'
+                . ' COALESCE(a.call_started_at, a.created_at) AS practiced_at'
+                . $from . ' AND (' . implode(' OR ', $or) . ')'
+                . ' ORDER BY practiced_at DESC, a.id DESC',
+            $params,
+        )->queryAll();
+
+        foreach ($rows as $row) {
+            $g = $keys[self::groupKey($row)] ?? null;
+            if ($g === null) {
+                continue;
+            }
+            $out[$g]['attempts'][] = [
+                'attemptId' => (string) $row['public_id'],
+                'score' => is_numeric($row['score']) ? (float) $row['score'] : null,
+                'callSeconds' => is_numeric($row['call_seconds']) ? (int) $row['call_seconds'] : null,
+                'practicedAt' => DbDateTime::parse((string) $row['practiced_at']),
+            ];
+        }
+
+        return ['total' => $total, 'groups' => array_values($out)];
+    }
+
+    /**
+     * Average Call Time over the same results: every completed, evaluated attempt (not every order) with a recorded
+     * call time — the attempt's own `call_seconds`, i.e. all its calls together. Missing or zero times are left out.
+     *
+     * @param string|list<string> $actorType
+     *
+     * @return array{seconds: ?int, attempts: int}
+     */
+    public function averageCallTime(string|array $actorType, int $actorId, ?string $scopeSql): array
+    {
+        [$where, $params] = $this->resultsWhere($actorType, $actorId, $scopeSql);
+        $row = $this->connection->createCommand(
+            'SELECT COUNT(*) AS n, AVG(a.call_seconds) AS avg_seconds FROM ' . self::TABLE . ' a'
+                . ' LEFT JOIN {{%order58_stores}} s ON s.source_id = a.account_id WHERE ' . $where
+                . ' AND a.call_seconds IS NOT NULL AND a.call_seconds > 0',
+            $params,
+        )->queryOne();
+        $n = is_array($row) ? (int) $row['n'] : 0;
+        $avg = is_array($row) ? ($row['avg_seconds'] ?? null) : null;
+
+        return ['seconds' => $n > 0 && is_numeric($avg) ? (int) round((float) $avg) : null, 'attempts' => $n];
+    }
+
+    /** @param array<array-key, mixed> $row */
+    private static function groupKey(array $row): string
+    {
+        return (is_scalar($row['source'] ?? null) ? (string) $row['source'] : '') . '|' . (int) ($row['account_id'] ?? 0) . '|' . (int) ($row['source_order_id'] ?? 0);
+    }
+
+    /**
+     * A result: the person's own attempt, completed with its Practice Order linked and finished (the same rule as
+     * Last Order Result), on a store that passes the optional scope.
+     *
+     * @param string|list<string> $actorType
+     *
+     * @return array{0: string, 1: array<non-empty-string, int|string>}
+     */
+    private function resultsWhere(string|array $actorType, int $actorId, ?string $scopeSql): array
+    {
+        $types = is_string($actorType) ? [$actorType] : $actorType;
+        $params = [':actor' => $actorId];
+        $in = [];
+        foreach ($types as $i => $type) {
+            $in[] = ':t' . $i;
+            $params[':t' . $i] = $type;
+        }
+        $where = 'a.actor_id = :actor AND a.actor_type IN (' . ($in === [] ? "''" : implode(', ', $in)) . ')'
+            . " AND a.status = 'COMPLETED' AND a.demo_order_id IS NOT NULL AND a.finished_at IS NOT NULL";
+
+        return [$scopeSql === null ? $where : $where . ' AND ' . $scopeSql, $params];
     }
 
     /** @param string|list<string> $actorType */

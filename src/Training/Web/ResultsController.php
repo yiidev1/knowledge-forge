@@ -22,9 +22,12 @@ use Yiisoft\Db\Query\Query;
 use Yiisoft\Router\CurrentRoute;
 use Yiisoft\Yii\View\Renderer\WebViewRenderer;
 
+use function ceil;
+use function ctype_digit;
 use function in_array;
 use function is_array;
 use function is_string;
+use function max;
 use function parse_str;
 use function str_starts_with;
 
@@ -117,6 +120,34 @@ final readonly class ResultsController
         return $this->resultPage($attempt);
     }
 
+    /**
+     * GET /agent/ai-training/testing-results — "Testing Results": the signed-in person's OWN completed training
+     * results, grouped by order (newest practice first; a page is 25 order groups, so an order's attempts stay
+     * together), each attempt on its own row with its score, call time and practice time, and the Average Call Time
+     * of all of them. Only their own attempts (the effective identity, as Last Order Result) on stores still in
+     * their practice scope — in the query itself. View Details opens the attempt's existing result page in a
+     * dialog ({@see detail()} with `?embed=1`), which applies the same ownership rule again.
+     */
+    public function testing(): ResponseInterface
+    {
+        $types = AttemptOwnership::typesFor($this->testActor->initiatorType());
+        $actorId = $this->testActor->initiatorId();
+        $scope = PracticeStoreScope::storeSql('s', 'source_id');
+        parse_str($this->currentRoute->getUri()?->getQuery() ?? '', $queryParams);
+        $pageParam = $queryParams['page'] ?? null;
+        $page = is_string($pageParam) && ctype_digit($pageParam) ? max(1, (int) $pageParam) : 1;
+        $perPage = 25;
+        $results = $this->attempts->testingResults($types, $actorId, $scope, $page, $perPage);
+
+        return $this->render('testing-results', [
+            'groups' => $results['groups'],
+            'total' => $results['total'],
+            'page' => $page,
+            'pageCount' => max(1, (int) ceil($results['total'] / $perPage)),
+            'average' => $this->attempts->averageCallTime($types, $actorId, $scope),
+        ]);
+    }
+
     /** The result page for one attempt the reader may see. */
     private function resultPage(TrainingAttempt $attempt): ResponseInterface
     {
@@ -205,13 +236,21 @@ final readonly class ResultsController
         return $attempt;
     }
 
+    /** `?embed=1`: the page shown inside the Testing Results dialog — the same page without the panel around it. */
+    private function embedded(): bool
+    {
+        parse_str($this->currentRoute->getUri()?->getQuery() ?? '', $queryParams);
+
+        return ($queryParams['embed'] ?? null) === '1';
+    }
+
     /** @param array<string, mixed> $data */
     private function render(string $view, array $data, int $status = 200): ResponseInterface
     {
         $surface = $this->surface();
 
         return $this->viewRenderer
-            ->withLayout($surface->layout)
+            ->withLayout($this->embedded() ? __DIR__ . '/embed-layout.php' : $surface->layout)
             ->render(__DIR__ . '/' . $view, $data + ['surface' => $surface])
             ->withStatus($status);
     }

@@ -1359,6 +1359,35 @@ comparison, unified score, section scores, serious mistakes, View Receipt). Owne
 `last-empty.php` — "No completed training results yet." with a link back to AI Order Training. Other people's results
 stay 404 by their own URLs (`visible()`, unchanged).
 
+**Testing Results (2026-12-09, replaces the Last Order Result menu entry).** The agent and trainee sidebar entry is now
+**Testing Results** (route `agent.ai-training.testing-results`, `ResultsController::testing()`, view
+`testing-results.php`); the old `agent.ai-training.last-result` address still works and lights the same entry. The
+page lists the signed-in person's OWN results — the same rule as Last Order Result (`COMPLETED`, Practice Order
+linked, `finished_at` set, effective identity via `AttemptOwnership`, store in the practice scope via
+`PracticeStoreScope::storeSql`) applied in SQL — one group per order practised (source + store + order number,
+never the number alone): Order No. (with "n attempts") and Store once, then one row per attempt with its own Score,
+Call Time (`call_seconds`, MM:SS / H:MM:SS) and Practice Date & Time (call start, else creation — as the per-order
+results list; UTC). Groups are ordered by their newest practice, attempts newest first; a page is 25 ORDER GROUPS
+(`DbTrainingAttemptRepository::testingResults()`: count, page of groups, their attempts — three queries). **Average Call
+Time** (`averageCallTime()`): `AVG(call_seconds)` over every such attempt with a recorded time above zero, all pages,
+rounded to the second, "00:00" when none. **View Details** opens the attempt's existing result page in a dialog on
+the same page (`…/attempt/{id}/result?embed=1` renders it with `embed-layout.php` — no sidebar, links target the
+whole tab); ownership is checked again there (`visible()`), so another user's id is a 404. No migration.
+Tests: `tests/Integration/Training/TestingResultsTest`, `tests/E2E/ai-training-trainee.js` (menu, empty state,
+listing, average, dialog, isolation), `tests/E2E/user-management.js` (sidebars).
+
+**Same-tab training workspace (2026-12-09): not built — Order58 blocks it.** Order58 sends no `X-Frame-Options` or
+`frame-ancestors`, so its page does load in a frame, but its session and CSRF cookies (`_swti_cc_backend`,
+`_csrf-backend`) carry no `SameSite` (and no `Secure`), so Chrome treats them as `Lax` and refuses to store them in a
+cross-site frame — measured in Chrome on 2026-12-09: `blockedCookies: SameSiteUnspecifiedTreatedAsLax` for both, no
+Order58 cookie stored. Signing in and submitting an order inside the frame therefore cannot work while Knowledge
+Forge runs on a different site (`joymeal.seawolf.io`, `knowledge-forge.local`) — and Incognito blocks third-party
+cookies regardless. Options: (1) Order58 sets both cookies `SameSite=None; Secure; Partitioned` and sends
+`Content-Security-Policy: frame-ancestors` listing the Knowledge Forge origins — then a workspace dialog with the
+Order58 frame (CSP `frame-src` for the exact store origin) becomes possible; (2) serve Knowledge Forge from a host
+under `order58.com` over HTTPS (same-site: works with no Order58 change, measured earlier; the 5 `17ip.com` stores
+stay cross-site); (3) keep today's flow — the Practice Order tab with the floating AI Customer panel above it.
+
 **The call starts by itself.** A press of Start Training / Start New Training is the intent to call: `call-panel.js`
 opens the panel and the Practice Order tab as before and, when this training's call has never started, connects the
 call at once (`startCall` after `render`). A training that already had a call (Resume after the call ended) offers

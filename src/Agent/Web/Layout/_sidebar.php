@@ -49,25 +49,26 @@ $items = [
         'icon' => '🤖',
         'route' => 'agent.ai-training',
         'match' => ['agent.ai-training'],
-        'except' => ['agent.ai-training.last-result'],
+        'except' => ['agent.ai-training.testing-results', 'agent.ai-training.last-result'],
     ],
-    // The reader's own most recent completed training result (the result page itself), right below.
+    // The reader's own completed training results (grouped by order, View Details in a dialog), right below.
+    // The old Last Order Result address still answers and lights this entry.
     [
-        'label' => 'Last Order Result',
+        'label' => 'Testing Results',
         'icon' => '🧾',
-        'route' => 'agent.ai-training.last-result',
-        'match' => ['agent.ai-training.last-result'],
+        'route' => 'agent.ai-training.testing-results',
+        'match' => ['agent.ai-training.testing-results', 'agent.ai-training.last-result'],
     ],
 ];
 
-// A trainee's whole application is AI Order Training (and their last result), so those are the only entries they see. Presentation
+// A trainee's whole application is AI Order Training (and their Testing Results), so those are the only entries they see. Presentation
 // only: every other address here is refused to them server-side (RequireAgentMiddleware and the practice
 // gate send them back to AI Order Training), whether or not it is linked.
 $role = $agent !== null ? Order58Role::fromUserType($agent->userType) : null;
 $isTrainee = $role === Order58Role::Trainee;
 
 if ($isTrainee) {
-    $items = array_values(array_filter($items, static fn(array $item): bool => in_array($item['route'], ['agent.ai-training', 'agent.ai-training.last-result'], true)));
+    $items = array_values(array_filter($items, static fn(array $item): bool => in_array($item['route'], ['agent.ai-training', 'agent.ai-training.testing-results'], true)));
 }
 
 $navItems = [];

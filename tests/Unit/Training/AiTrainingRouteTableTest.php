@@ -70,6 +70,8 @@ final class AiTrainingRouteTableTest extends TestCase
         'agent.ai-training.session.status',
         'agent.ai-training.session.tool',
         'agent.ai-training.settings',
+        // Testing Results: the reader's own completed results, grouped by order.
+        'agent.ai-training.testing-results',
     ];
 
     public function testTheStaffAddressesAreExactlyThese(): void

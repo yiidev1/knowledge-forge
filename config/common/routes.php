@@ -1097,7 +1097,11 @@ return [
             Route::get('/agent/ai-training/attempt/{attemptId:[0-9a-f]{32}}/result')
                 ->action([Training\ResultsController::class, 'detail'])
                 ->name('agent.ai-training.result'),
-            // Last Order Result: the reader's own most recently completed training, on the result page itself.
+            // Testing Results: the reader's own completed trainings, grouped by order, with the Average Call Time.
+            Route::get('/agent/ai-training/testing-results')
+                ->action([Training\ResultsController::class, 'testing'])
+                ->name('agent.ai-training.testing-results'),
+            // Last Order Result (kept for old links): the reader's own most recently completed training.
             Route::get('/agent/ai-training/last-result')
                 ->action([Training\ResultsController::class, 'last'])
                 ->name('agent.ai-training.last-result'),

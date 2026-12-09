@@ -353,3 +353,20 @@ body.aot-pip {
 /* Last Order Result before any training is completed. */
 .aot-last-empty { padding: 1.5rem 1.25rem; }
 .aot-last-empty__text { margin: 0 0 .35rem; font-size: 1.05rem; font-weight: 600; }
+
+/* Testing Results (Agent and Trainee panels): the Average Call Time card, order groups, and the View Details dialog. */
+.aot-average { display: flex; align-items: baseline; flex-wrap: wrap; gap: .35rem 1rem; margin-bottom: 1rem; }
+.aot-average__label { font-size: .85rem; font-weight: 600; color: var(--text-muted); }
+.aot-average__value { font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.aot-average__note { font-size: .8rem; color: var(--text-muted); }
+.aot-testing-results__group + .aot-testing-results__group { border-top: 2px solid var(--border-strong); }
+.aot-testing-results td[rowspan] { vertical-align: top; }
+.aot-testing-results__count { display: block; margin-top: .2rem; font-size: .75rem; font-weight: 500; color: var(--text-muted); }
+.aot-view-details { white-space: nowrap; }
+.aot-dialog.source-modal.aot-result-dialog { width: min(92vw, 90rem); height: 90vh; max-height: 90vh; }
+.aot-result-dialog[open] { display: flex; flex-direction: column; }
+.aot-result-dialog .source-modal__body.aot-result-dialog__body { flex: 1 1 auto; min-height: 0; padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+.aot-result-dialog__body > .aot-empty, .aot-result-dialog__body > .alert { margin: 1rem; }
+.aot-result-dialog__frame { flex: 1 1 auto; width: 100%; border: 0; background: var(--bg, var(--surface)); }
+/* The result page inside that dialog: just its content. */
+.aot-embedded .content { padding: 1rem 1.25rem; max-width: none; }

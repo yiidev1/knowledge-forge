@@ -511,3 +511,46 @@
         showProvider();
     }
 }());
+
+/*
+ * Testing Results: View Details opens the attempt's result page in a dialog on this page (`?embed=1`: the same page,
+ * without the panel around it). The listing stays where it was (page and scroll); closing empties the frame. The link
+ * still works on its own (it is the result page) where scripts do not run.
+ */
+(function () {
+    'use strict';
+
+    var dialog = document.querySelector('[data-aot-result-dialog]');
+    if (!dialog || typeof dialog.showModal !== 'function') { return; }
+    var frame = dialog.querySelector('[data-aot-result-frame]');
+    var loading = dialog.querySelector('[data-aot-result-loading]');
+    var error = dialog.querySelector('[data-aot-result-error]');
+
+    function state(isLoading, isError) {
+        loading.hidden = !isLoading;
+        error.hidden = !isError;
+        frame.hidden = isLoading || isError;
+    }
+
+    frame.addEventListener('load', function () {
+        if (!dialog.open || frame.getAttribute('src') === 'about:blank') { return; }
+        var ok = false;
+        try { ok = !!(frame.contentDocument && frame.contentDocument.querySelector('[data-aot]')) && !frame.contentDocument.querySelector('[data-aot-missing]'); } catch (e) { ok = false; }
+        state(false, !ok);
+    });
+
+    document.addEventListener('click', function (event) {
+        var link = event.target instanceof Element ? event.target.closest('[data-aot-result-open]') : null;
+        if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) { return; }
+        event.preventDefault();
+        if (dialog.open) { return; }
+        state(true, false);
+        frame.setAttribute('src', link.getAttribute('data-aot-result-open'));
+        dialog.showModal();
+    });
+
+    // Closing (the button or Esc) empties the frame, so nothing of the result keeps running behind the listing.
+    var empty = function () { frame.setAttribute('src', 'about:blank'); };
+    dialog.querySelector('[data-aot-result-close]').addEventListener('click', function () { empty(); dialog.close(); });
+    dialog.addEventListener('close', empty);
+}());
