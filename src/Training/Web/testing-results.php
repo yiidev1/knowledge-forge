@@ -108,7 +108,10 @@ $pageUrl = static fn(int $p): string => $indexUrl . ($p > 1 ? '?' . http_build_q
     </div>
     <div class="source-modal__body aot-result-dialog__body">
         <p class="aot-empty" data-aot-result-loading>Loading…</p>
-        <p class="alert alert--error" data-aot-result-error hidden>This result could not be opened. Close this window and try again.</p>
+        <div class="alert alert--error" data-aot-result-error hidden>
+            <span data-aot-result-error-text>This result could not be opened here.</span>
+            <a href="#" data-aot-result-full>Open the full result page</a>
+        </div>
         <iframe class="aot-result-dialog__frame" title="Training result" data-aot-result-frame></iframe>
     </div>
 </dialog>

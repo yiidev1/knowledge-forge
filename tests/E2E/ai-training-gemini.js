@@ -164,6 +164,16 @@ const closeOrder58Tabs = async (browser, keep) => {
     await p.click('form[action$="/' + O + '/train"] button');
     await wait(1500);
     if (!(await p.evaluate(() => !!window.__aotPanel))) { await p.click('form[action$="/' + O + '/train"] button'); await wait(1500); }
+    {
+        // The Practice Order opens in a compact popup WINDOW of its own (not a tab beside this listing).
+        const practice = await until(() => browser.targets().find((t) => t.type() === 'page' && /order58\.com/.test(t.url())), 8000);
+        const cdp = await browser.target().createCDPSession();
+        const idOf = (t) => t._targetId || (t._getTargetInfo && t._getTargetInfo().targetId);
+        const listWin = await cdp.send('Browser.getWindowForTarget', { targetId: idOf(p.target()) });
+        const popWin = practice ? await cdp.send('Browser.getWindowForTarget', { targetId: idOf(practice) }) : null;
+        check('the Practice Order opened in its own compact, separate window (a popup, not a tab of this one)', !!popWin && popWin.windowId !== listWin.windowId && popWin.bounds.width >= 700 && popWin.bounds.width <= 1300 && popWin.bounds.height >= 500, JSON.stringify({ list: listWin.bounds, popup: popWin && popWin.bounds }));
+        await cdp.detach();
+    }
     await closeOrder58Tabs(browser, p);
     await p.bringToFront();
     const attempt = await p.evaluate(() => window.__aotPanel && window.__aotPanel.attempt());

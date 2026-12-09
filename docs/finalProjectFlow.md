@@ -1388,6 +1388,18 @@ Order58 frame (CSP `frame-src` for the exact store origin) becomes possible; (2)
 under `order58.com` over HTTPS (same-site: works with no Order58 change, measured earlier; the 5 `17ip.com` stores
 stay cross-site); (3) keep today's flow — the Practice Order tab with the floating AI Customer panel above it.
 
+**Practice Order in a compact popup window (2026-12-09, chosen instead).** Start Training, Continue Training and Train
+Again now open the Order58 Practice Order in a popup window of its own (`practiceWindow()` in `call-panel.js`:
+`window.open(url, '_blank', 'popup=yes,width,height,left,top')`, about the screen width minus 400 px — at least
+760 × 560, at most 1280 × 960 — at the top left, leaving the right side to the floating AI Customer panel, which
+Chrome keeps on top). Everything else is unchanged: the panel's Open Practice Order uses the same window, an
+already-open window is focused rather than duplicated (`practiceTabs`), a blocked window still shows the panel's
+one-press Open Practice Order, closing the window ends nothing, and the call keeps running in this listing tab. It
+is an ordinary top-level window of the same browser profile, so Order58's sign-in, cookies and form posts work as
+in a tab. Browsers may ignore the size or position, or open a tab instead; nothing depends on it. Opening Order58
+in THIS tab with the customer in a popup was rejected: the call (and the Document PiP panel, which dies with its
+opener) runs in the listing document, so navigating this tab away would end the call and the order detection.
+
 **The call starts by itself.** A press of Start Training / Start New Training is the intent to call: `call-panel.js`
 opens the panel and the Practice Order tab as before and, when this training's call has never started, connects the
 call at once (`startCall` after `render`). A training that already had a call (Resume after the call ended) offers

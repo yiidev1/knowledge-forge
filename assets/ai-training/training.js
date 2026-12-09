@@ -525,6 +525,8 @@
     var frame = dialog.querySelector('[data-aot-result-frame]');
     var loading = dialog.querySelector('[data-aot-result-loading]');
     var error = dialog.querySelector('[data-aot-result-error]');
+    var errorText = dialog.querySelector('[data-aot-result-error-text]');
+    var fullPage = dialog.querySelector('[data-aot-result-full]');
 
     function state(isLoading, isError) {
         loading.hidden = !isLoading;
@@ -532,11 +534,24 @@
         frame.hidden = isLoading || isError;
     }
 
+    // Why the page did not show, in words the reader (or whoever they ask) can act on — the server's answer, asked
+    // once more; the full result page stays one press away.
+    function failed() {
+        state(false, true);
+        if (errorText) { errorText.textContent = 'This result could not be opened here.'; }
+        window.fetch(frame.getAttribute('src'), { credentials: 'same-origin', headers: { Accept: 'text/html' } }).then(function (r) {
+            if (!errorText || !dialog.open) { return; }
+            errorText.textContent = r.status === 404
+                ? 'This result is not available to you (it may belong to someone else, or its store is no longer in your practice list).'
+                : (r.ok ? 'This result could not be shown in this window.' : 'This result could not be opened (the server answered ' + r.status + ').');
+        }).catch(function () { /* offline: the general message stays */ });
+    }
+
     frame.addEventListener('load', function () {
         if (!dialog.open || frame.getAttribute('src') === 'about:blank') { return; }
         var ok = false;
-        try { ok = !!(frame.contentDocument && frame.contentDocument.querySelector('[data-aot]')) && !frame.contentDocument.querySelector('[data-aot-missing]'); } catch (e) { ok = false; }
-        state(false, !ok);
+        try { ok = !!(frame.contentDocument && frame.contentDocument.querySelector('[data-aot]')); } catch (e) { ok = false; }
+        if (ok) { state(false, false); } else { failed(); }
     });
 
     document.addEventListener('click', function (event) {
@@ -545,6 +560,7 @@
         event.preventDefault();
         if (dialog.open) { return; }
         state(true, false);
+        if (fullPage) { fullPage.setAttribute('href', link.getAttribute('href')); }
         frame.setAttribute('src', link.getAttribute('data-aot-result-open'));
         dialog.showModal();
     });

@@ -2,10 +2,11 @@
  * AI Order Training — Start Training with the floating AI Customer panel.
  *
  * One press of Start Training on the listing:
- *   1. asks for a Document Picture-in-Picture window (the floating panel) and a new tab, BOTH inside the
- *      click — the panel first, because window.open() consumes the user's gesture (see order-testing.js);
+ *   1. asks for a Document Picture-in-Picture window (the floating panel) and a compact popup window for the
+ *      Practice Order (practiceWindow), BOTH inside the click — the panel first, because window.open()
+ *      consumes the user's gesture (see order-testing.js);
  *   2. creates or resumes the training session (the existing train action, answered as JSON);
- *   3. opens the Practice Order for it (the existing practice action) and points the new tab at it;
+ *   3. opens the Practice Order for it (the existing practice action) and points that window at it;
  *   4. furnishes the panel: the AI Customer call, the order and training status, Finish and Cancel;
  *   5. connects the call at once when this training's call has never started (the press IS the intent to
  *      call — no separate Start Call). A training that already had a call offers Call Again instead, and
@@ -51,6 +52,26 @@
      * back to this page (`opener`), which this module deliberately cuts.
      */
     var practiceTabs = {};
+
+    /*
+     * The Practice Order opens in a compact popup window of its own (2026-12-09) rather than a full tab, so the
+     * Order58 form, the floating AI Customer panel (always on top) and this listing can share one screen. It is a
+     * normal top-level window of the same browser profile — Order58's own sign-in, cookies and form posts work
+     * exactly as in a tab (an iframe could not: Order58's cookies are refused inside another site's frame). Sized
+     * from the screen and kept clear of the right-hand side, where Chrome puts the floating panel; it can be
+     * moved and resized. A browser may ignore size and position, or open a tab instead — the training works
+     * the same either way, and a blocked window leaves the panel's Open Practice Order button (a fresh press).
+     */
+    function practiceWindow(from, url) {
+        var s = from.screen || window.screen;
+        var availWidth = s.availWidth || 1280;
+        var availHeight = s.availHeight || 800;
+        var left = typeof s.availLeft === 'number' ? s.availLeft : 0;
+        var top = typeof s.availTop === 'number' ? s.availTop : 0;
+        var width = Math.max(760, Math.min(1280, availWidth - 400));
+        var height = Math.max(560, Math.min(availHeight - 60, 960));
+        return from.open(url, '_blank', 'popup=yes,width=' + width + ',height=' + height + ',left=' + (left + 16) + ',top=' + (top + 16));
+    }
 
     /*
      * The floating panel needs a GENUINELY secure page: https, or this computer's own loopback address
@@ -184,7 +205,7 @@
         asked.then(function (pip) { if (panel === null || panel.pipFailed) { try { pip.close(); } catch (e) { /* closed */ } } }, function () { /* refused */ });
         var known = practiceTabs[form.action];
         var reused = !!(known && !known.closed);
-        var tab = reused ? known : window.open('about:blank', '_blank');
+        var tab = reused ? known : practiceWindow(window, 'about:blank');
         if (tab && !reused) { try { tab.opener = null; } catch (e) { /* read-only */ } practiceTabs[form.action] = tab; }
         if (button) { button.disabled = true; }
         note(form, '');
@@ -501,12 +522,12 @@
                 return;
             }
             if (me.practiceUrl) {
-                var t = me.pip.open(me.practiceUrl, '_blank');
+                var t = practiceWindow(me.pip, me.practiceUrl);
                 if (t) { try { t.opener = null; } catch (e) { /* read-only */ } practiceTabs[me.form.action] = t; show(me, 'blocked', false); }
                 return;
             }
             me.ui.practice.disabled = true;
-            me.tab = me.pip.open('about:blank', '_blank');
+            me.tab = practiceWindow(me.pip, 'about:blank');
             if (me.tab) { try { me.tab.opener = null; } catch (e) { /* read-only */ } practiceTabs[me.form.action] = me.tab; }
             openPractice(me).then(function () { me.ui.practice.disabled = false; });
         };
