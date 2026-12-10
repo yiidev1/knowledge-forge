@@ -68,7 +68,7 @@ $money = static function (?string $value): string {
         <div class="table-wrap">
             <table class="table aot-testing-results" data-aot-testing-results>
                 <thead>
-                    <tr><th>Order No.</th><th>Store</th><th>Score</th><th title="The total of the Practice Order you entered in that attempt (the original order's total is under its number)">Total Amount</th><th>Call Time</th><th>Practice Date &amp; Time</th><th><span class="util-visually-hidden">View Details</span></th></tr>
+                    <tr><th>Order No.</th><th>Store</th><th>Score</th><th title="The total of the Practice Order you entered in that attempt">Total Amount</th><th>Call Time</th><th>Practice Date &amp; Time</th><th><span class="util-visually-hidden">View Details</span></th></tr>
                 </thead>
                 <?php foreach ($groups as $group): ?>
                     <?php $n = count($group['attempts']); ?>
@@ -79,7 +79,6 @@ $money = static function (?string $value): string {
                                 <td class="aot-strong" rowspan="<?= $n ?>" data-label="Order No.">
                                     #<?= Html::encode((string) $group['sourceOrderId']) ?>
                                     <?php if ($n > 1): ?><span class="aot-testing-results__count" data-aot-attempt-count><?= $n ?> attempts</span><?php endif; ?>
-                                    <?php if ($group['orderTotal'] !== null): ?><span class="aot-testing-results__count" data-aot-order-total>Order total <?= $money($group['orderTotal']) ?></span><?php endif; ?>
                                 </td>
                                 <td rowspan="<?= $n ?>" data-label="Store"><?= Html::encode($group['storeName']) ?></td>
                             <?php endif; ?>
