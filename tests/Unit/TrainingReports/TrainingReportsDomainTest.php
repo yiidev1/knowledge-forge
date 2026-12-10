@@ -118,6 +118,23 @@ final class TrainingReportsDomainTest extends Unit
         self::assertSame('', ReportFilters::fromRequest([], $this->zone(), $this->now())->role, 'administrators left out by default');
     }
 
+    public function testTheDefaultScopeOverridesStaleParameters(): void
+    {
+        $stale = ReportFilters::fromRequest(['role' => 'all', 'as_user' => 'include', 'source' => 'case', 'person' => 'admin:5', 'store' => '7', 'provider' => 'gemini'], $this->zone(), $this->now());
+        $scoped = $stale->withDefaultScope();
+
+        self::assertSame(['', null, null, null], [$scoped->role, $scoped->asUser, $scoped->source, $scoped->person]);
+        self::assertSame([7, 'gemini'], [$scoped->store, $scoped->provider], 'the other filters stay');
+        self::assertFalse(
+            ReportFilters::fromRequest(['role' => 'all', 'as_user' => 'only', 'source' => 'case'], $this->zone(), $this->now())->withDefaultScope()->hasAdvanced(),
+            'hidden filters never open More filters',
+        );
+
+        $own = ReportFilters::fromRequest(['person' => 'person:5'], $this->zone(), $this->now())->withDefaultScope();
+        self::assertSame('person:5', $own->person?->toString(), 'an agent or trainee stays');
+        self::assertFalse((new ReportVisibility())->scopeFilters, 'hidden by default');
+    }
+
     public function testTheOrderDifferenceFilterCanBeDropped(): void
     {
         $f = ReportFilters::fromRequest(['mistake' => 'payment', 'store' => '7'], $this->zone(), $this->now());
@@ -210,9 +227,14 @@ final class TrainingReportsDomainTest extends Unit
         self::assertSame('N/A', ReportFormat::rate(3, 0), 'nothing to divide by');
         self::assertSame('50%', ReportFormat::rate(1, 2));
         self::assertSame('N/A', ReportFormat::duration(null));
-        self::assertSame('2:05', ReportFormat::duration(125.0));
-        self::assertSame('1:01:01', ReportFormat::duration(3661.0));
-        self::assertSame('2 h 05 min', ReportFormat::total(7500));
+        self::assertSame('00:00:00', ReportFormat::duration(0));
+        self::assertSame('00:02:05', ReportFormat::duration(125.0));
+        self::assertSame('01:01:01', ReportFormat::duration(3661));
+        self::assertSame('02:05:00', ReportFormat::duration(7500));
+        self::assertSame('120:00:00', ReportFormat::duration(432000), 'hours past 99 keep every digit');
+        self::assertSame('00:03:03', ReportFormat::duration(1647 / 9), 'an average is rounded to the nearest second');
+        // Exact, so the parts add up to the whole (minute rounding showed 3 + 25 = 28 against a total of 27).
+        self::assertSame(['00:02:32', '00:24:55', '00:27:27'], [ReportFormat::duration(152), ReportFormat::duration(1495), ReportFormat::duration(1647)]);
         self::assertSame('+30 pts', ReportFormat::delta(30.0, ' pts'));
         self::assertSame('−20 pts', ReportFormat::delta(-20.0, ' pts'));
         self::assertSame('$1,234.57', ReportFormat::money('1234.56700'));

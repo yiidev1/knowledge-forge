@@ -1816,10 +1816,13 @@ wide table scrolls inside its card.
   ranked on the Overview lists — only with **at least 5** completed, scored attempts ("Not enough attempts yet"
   otherwise; "No completed training" with none). Presentation only; no pass/fail, exam, assignment or certification.
 - **Administrators only** (operation users, agents and trainees refused by the gate).
-- Administrators' own test attempts **left out by default** ("Who is included" under More filters brings them in).
-- **Login as User** attempts (an administrator signed in as the trainee, `impersonation_session_id` set) **left out by
-  default** from every figure, so they never count as the trainee's own work ("Login as User attempts: Include / Only
-  these" under More filters).
+- Administrators' and operation users' own test attempts **left out**, and **Login as User** attempts (an administrator
+  signed in as the trainee, `impersonation_session_id` set) **left out** from every figure, so they never count as the
+  trainee's own work; every order source included. Their filters ("Who is included", "Login as User attempts", "Order
+  source") are **hidden** (`ReportVisibility::$scopeFilters = false`): while hidden, the controller applies these
+  defaults whatever a link says (`ReportFilters::withDefaultScope()` resets `role`, `as_user` and `source`, and drops a
+  `person` who is an administrator or operation user; such a person's own report answers 404). The implementation and
+  its tests stay; `scopeFilters: true` offers the filters again.
 - Serious mistakes are not shown anywhere in these reports (no card, column, chart or warning) and play no part in any
   ranking. Their detection, storage, the scoring and the Order Comparison / result page are unchanged.
 - **Mistake Analysis** and **AI Provider Performance** are hidden but kept — queries, templates, exports and tests:
@@ -1832,9 +1835,13 @@ entry is absent from the operation allow-list (presentation only). Route names s
 result (order comparison and the call's conversation) and its receipt.
 
 **Filters.** Always visible: period (Today, Yesterday, Last 7 days, Last 30 days, This month, Last month, or From–To),
-trainee or agent (name / username), store, order type, status. Under **More filters**: who is included (role), Login as
-User attempts, AI customer (OpenAI / Gemini), order number, order source, first or repeat attempt, score range. AI model
-and prompt version are no longer offered on the form (the reader still accepts them for the hidden provider report).
+trainee or agent (name / username), store, order type, status. Under **More filters** (collapsed unless one of them is
+set, laid out in the same columns as the row above): AI customer (OpenAI / Gemini), **Original order number** (matches
+the Original order column, `source_order_id` — the order the AI customer placed; not the Practice Order), **Attempt type**
+(first attempts / repeat attempts), **Score range (%)** (completed trainings). A filter that cannot change the page is not
+shown: the store on a store's page, the trainee search on a trainee's page. Not on the form (still accepted by the
+reader for the hidden pages and the hidden scope filters): who is included, Login as User attempts, order source, AI model,
+prompt version.
 
 **Data and definitions** (`DbTrainingReportReader`; everything aggregated in MySQL, nothing written, no AI call):
 - *Attempt* = one `ai_training_attempts` row that is completed or whose call started — the existing results list's rule
@@ -1853,7 +1860,15 @@ and prompt version are no longer offered on the form (the reader still accepts t
   never reset by a filter); *Attempt* = position in that sequence. The per-order results page numbers per role, so the
   two differ only for someone who practised one order as both trainee and agent.
 - *Call time* = `call_seconds`: the attempt's connected time over ALL its calls (each call added once, Call Again
-  included); averages leave out attempts with no call time. Not working hours; elapsed session time is not reported.
+  included). *Total call time* = the sum over every counted attempt, finished or not (all time spent on training
+  calls). *Average call time* = the average over COMPLETED attempts with a call time — the definition of the existing
+  Testing Results page (`DbTrainingAttemptRepository::averageCallTime()`); until 2026-12-10 the reports also averaged
+  unfinished attempts, so a short abandoned call pulled a trainee's average down (e.g. 0:15 + 2:17 averaged 1:16, now
+  2:17). Not working hours; elapsed session time is not reported.
+- *Durations are printed exactly* as `HH:MM:SS` everywhere — cards, tables, the trainee and store pages, chart labels and
+  the CSV exports (`ReportFormat::duration()`; an average is rounded to the nearest second). Until 2026-12-10 totals were
+  rounded to whole minutes per row, so rows could seem not to add up (2:32 → "3 min" + 24:55 → "25 min" against a total
+  of 27:27 → "27 min"); the stored seconds always added up (`TrainingReportReaderTest::testTotalCallTimesAddUpExactly`).
 - *Practice Order total* (Training Attempts) = the total of the order the trainee entered; the original order's total is
   on the result page (and both are in the CSV).
 - Kept for the hidden reports: *order differences* (`MistakeCategory`, from the stored result only, each difference in
@@ -1879,7 +1894,7 @@ Performance: trainee, username, role, account, attempts, completed, incomplete, 
 / latest score, change, average and total call time, performance, last training. Store Performance: store, id, trainees,
 attempts, completed, average score, average and total call time, last training. Training Attempts and a person's
 history: training date, trainee, store, original order, Practice Order, attempt, order type, original and Practice
-Order totals, score, call time, status, completed. UTF-8 CSV with BOM, `no-store`, `nosniff`; formula-like text cells
+Order totals, score, call time, status, completed. Call times are `hh:mm:ss` (Excel reads them as times). UTF-8 CSV with BOM, `no-store`, `nosniff`; formula-like text cells
 prefixed with `'`; times in the business time zone; no customer name, phone or address.
 
 **Tests.** `tests/Integration/TrainingReports/TrainingReportReaderTest` (49 cases against a known history in Nov 2031 —

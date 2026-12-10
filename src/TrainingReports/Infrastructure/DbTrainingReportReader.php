@@ -128,8 +128,8 @@ final readonly class DbTrainingReportReader
             . " SUM(p.status = 'COMPLETED' AND p.has_result = 1) AS with_result,"
             . " SUM(CASE WHEN p.status = 'COMPLETED' THEN p.serious ELSE 0 END) AS serious,"
             . " SUM(p.status = 'COMPLETED' AND p.serious > 0) AS with_serious,"
-            . ' SUM(p.call_seconds > 0) AS timed,'
-            . ' AVG(CASE WHEN p.call_seconds > 0 THEN p.call_seconds END) AS avg_seconds,'
+            . " SUM(p.status = 'COMPLETED' AND p.call_seconds > 0) AS timed,"
+            . " AVG(CASE WHEN p.status = 'COMPLETED' AND p.call_seconds > 0 THEN p.call_seconds END) AS avg_seconds,"
             . ' SUM(CASE WHEN p.call_seconds > 0 THEN p.call_seconds ELSE 0 END) AS total_seconds,'
             . ' SUM(p.calls) AS calls,'
             . " AVG(CASE WHEN p.status = 'COMPLETED' AND p.is_first = 1 THEN p.score END) AS first_avg,"
@@ -203,8 +203,8 @@ final readonly class DbTrainingReportReader
             . " SUM(a.status = 'COMPLETED') AS completed,"
             . " SUM(CASE WHEN a.status = 'COMPLETED' THEN a.score END) AS score_sum,"
             . " SUM(a.status = 'COMPLETED' AND a.score IS NOT NULL) AS scored,"
-            . ' SUM(CASE WHEN a.call_seconds > 0 THEN a.call_seconds ELSE 0 END) AS seconds,'
-            . ' SUM(a.call_seconds > 0) AS timed,'
+            . " SUM(CASE WHEN a.status = 'COMPLETED' AND a.call_seconds > 0 THEN a.call_seconds ELSE 0 END) AS seconds,"
+            . " SUM(a.status = 'COMPLETED' AND a.call_seconds > 0) AS timed,"
             . " SUM(CASE WHEN a.status = 'COMPLETED' THEN " . self::SERIOUS . ' ELSE 0 END) AS serious'
             . $this->from($f) . ' WHERE ' . $where . ' GROUP BY h ORDER BY h',
             $params,
@@ -242,7 +242,7 @@ final readonly class DbTrainingReportReader
             . " SUM(a.status = 'COMPLETED') AS completed,"
             . " SUM(a.status = 'COMPLETED' AND a.score IS NOT NULL) AS scored,"
             . " AVG(CASE WHEN a.status = 'COMPLETED' THEN a.score END) AS avg_score,"
-            . ' AVG(CASE WHEN a.call_seconds > 0 THEN a.call_seconds END) AS avg_seconds,'
+            . " AVG(CASE WHEN a.status = 'COMPLETED' AND a.call_seconds > 0 THEN a.call_seconds END) AS avg_seconds,"
             . " SUM(a.status = 'COMPLETED' AND a.result_json IS NOT NULL) AS with_result,"
             . " SUM(a.status = 'COMPLETED' AND " . self::SERIOUS . ' > 0) AS with_serious,'
             . ' COUNT(DISTINCT ' . self::PG . ', a.actor_id) AS people'
@@ -461,7 +461,7 @@ final readonly class DbTrainingReportReader
             . " AVG(CASE WHEN a.status = 'COMPLETED' THEN a.score END) AS avg_score,"
             . " MAX(CASE WHEN a.status = 'COMPLETED' THEN a.score END) AS best,"
             . " MIN(CASE WHEN a.status = 'COMPLETED' THEN a.score END) AS worst,"
-            . ' AVG(CASE WHEN a.call_seconds > 0 THEN a.call_seconds END) AS avg_seconds,'
+            . " AVG(CASE WHEN a.status = 'COMPLETED' AND a.call_seconds > 0 THEN a.call_seconds END) AS avg_seconds,"
             . ' SUM(CASE WHEN a.call_seconds > 0 THEN a.call_seconds ELSE 0 END) AS total_seconds,'
             . " SUM(a.status = 'COMPLETED' AND a.score >= 100) AS perfect,"
             . " SUM(CASE WHEN a.status = 'COMPLETED' THEN " . self::SERIOUS . ' ELSE 0 END) AS serious,'
@@ -652,7 +652,7 @@ final readonly class DbTrainingReportReader
             . " SUM(a.status = 'CANCELLED') AS cancelled,"
             . " SUM(a.status = 'COMPLETED' AND a.score IS NOT NULL) AS scored,"
             . " AVG(CASE WHEN a.status = 'COMPLETED' THEN a.score END) AS avg_score,"
-            . ' AVG(CASE WHEN a.call_seconds > 0 THEN a.call_seconds END) AS avg_seconds,'
+            . " AVG(CASE WHEN a.status = 'COMPLETED' AND a.call_seconds > 0 THEN a.call_seconds END) AS avg_seconds,"
             . ' SUM(' . self::CALLS . ') AS calls,'
             . " SUM(a.status = 'COMPLETED' AND a.result_json IS NOT NULL) AS with_result,"
             . " SUM(a.status = 'COMPLETED' AND " . self::SERIOUS . ' > 0) AS with_serious,'
@@ -948,7 +948,7 @@ final readonly class DbTrainingReportReader
             . " SUM(p.status = 'COMPLETED' AND p.score >= 100) AS perfect,"
             . " SUM(CASE WHEN p.status = 'COMPLETED' THEN p.serious ELSE 0 END) AS serious,"
             . " SUM(p.status = 'COMPLETED' AND p.serious > 0) AS with_serious,"
-            . ' AVG(CASE WHEN p.call_seconds > 0 THEN p.call_seconds END) AS avg_seconds,'
+            . " AVG(CASE WHEN p.status = 'COMPLETED' AND p.call_seconds > 0 THEN p.call_seconds END) AS avg_seconds,"
             . ' SUM(CASE WHEN p.call_seconds > 0 THEN p.call_seconds ELSE 0 END) AS total_seconds,'
             . ' COUNT(DISTINCT p.account_id) AS stores,'
             . ' MIN(p.created_at) AS first_at,'

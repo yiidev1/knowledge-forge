@@ -22,10 +22,12 @@ return [
         (int) $reports['minCompleted'],
     )),
 
-    // Mistake Analysis and AI Provider Performance are hidden for now (owner, 2026-12-10). Set either to true to
-    // offer it again — its tab, links and address come back; its code was never removed.
+    // Hidden for now (owner, 2026-12-10): Mistake Analysis, AI Provider Performance, and the scope filters ("Who is
+    // included", "Login as User attempts", "Order source" — while hidden their defaults always apply). Set any to true
+    // to offer it again; its code was never removed.
     ReportVisibility::class => DynamicReference::to(static fn(): ReportVisibility => new ReportVisibility(
         mistakeAnalysis: false,
         providerPerformance: false,
+        scopeFilters: false,
     )),
 ];

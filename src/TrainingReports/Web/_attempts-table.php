@@ -16,6 +16,7 @@ use Yiisoft\Html\Html;
  * @var ReportViews $v
  * @var list<array<string, mixed>> $rows
  * @var bool $showPerson
+ * @var bool $showStore false on a store's own page, where every row is that store
  * @var App\Shared\Application\Time\AppTimeZone $timeZone
  */
 
@@ -29,7 +30,7 @@ $opt = static fn(mixed $x): ?string => is_string($x) && $x !== '' ? $x : null;
             <tr>
                 <?= $v->th('started', 'Training date', 'When the training started', false, 'started') ?>
                 <?php if ($showPerson): ?><?= $v->th('person', 'Trainee', '', false, 'started') ?><?php endif; ?>
-                <?= $v->th('store', 'Store', '', false, 'started') ?>
+                <?php if ($showStore): ?><?= $v->th('store', 'Store', '', false, 'started') ?><?php endif; ?>
                 <?= $v->th('order', 'Original order', 'The order the AI customer placed (from the restaurant\'s real orders)', false, 'started') ?>
                 <?= ReportViews::plainTh('Practice order', 'The order the trainee entered in Order58 Practice Orders') ?>
                 <?= ReportViews::plainTh('Attempt', "The trainee's try number at that order", true) ?>
@@ -56,11 +57,11 @@ $opt = static fn(mixed $x): ?string => is_string($x) && $x !== '' ? $x : null;
                 $type = $opt($row['orderType'] ?? null);
                 ?>
                 <tr data-trp-attempt="<?= Html::encodeAttribute($publicId) ?>">
-                    <td><?= Html::encode(ReportFormat::when($opt($row['startedAt'] ?? null), $timeZone)) ?></td>
+                    <td><?= Html::encode(ReportFormat::when($opt($row['startedAt'] ?? null), $timeZone, 'M j, Y')) ?><span class="trp-sub"><?= Html::encode(ReportFormat::when($opt($row['startedAt'] ?? null), $timeZone, 'g:i A')) ?></span></td>
                     <?php if ($showPerson): ?>
                         <td class="trp-name"><?php if ($personHref !== null): ?><a href="<?= Html::encodeAttribute($personHref) ?>"><?= Html::encode($str($row['personName'] ?? null)) ?></a><?php else: ?><?= Html::encode($str($row['personName'] ?? null)) ?><?php endif; ?></td>
                     <?php endif; ?>
-                    <td><a href="<?= Html::encodeAttribute($v->store($int($row['store'] ?? null))) ?>"><?= Html::encode($str($row['storeName'] ?? null)) ?></a></td>
+                    <?php if ($showStore): ?><td><a href="<?= Html::encodeAttribute($v->store($int($row['store'] ?? null))) ?>"><?= Html::encode($str($row['storeName'] ?? null)) ?></a></td><?php endif; ?>
                     <td>#<?= $int($row['order'] ?? null) ?><?php if ($type !== null): ?><span class="trp-sub"><?= Html::encode(ReportFormat::orderType($type)) ?></span><?php endif; ?></td>
                     <td><?= $practice !== null ? '#' . $practice : '<span class="trp-na">—</span>' ?></td>
                     <td class="num"><?= $int($row['attemptNo'] ?? null) ?></td>

@@ -49,7 +49,7 @@ final readonly class ReportFilters
     public const ORDER_TYPES = ['pickup' => 'Pickup', 'delivery' => 'Delivery'];
     public const SOURCES = ['original' => 'Original order', 'case' => 'Case order'];
     public const PROVIDERS = ['openai' => 'OpenAI', 'gemini' => 'Google Gemini'];
-    public const ATTEMPT_KINDS = ['first' => 'First attempt at the order', 'repeat' => 'Repeat attempts'];
+    public const ATTEMPT_KINDS = ['first' => 'First attempts', 'repeat' => 'Repeat attempts'];
     /** Attempts an administrator made while signed in as the user (Login as User): left out unless chosen (owner, 2026-12-10). */
     public const AS_USER = ['include' => 'Include', 'only' => 'Only these'];
     public const GROUPS = ['provider' => 'Provider', 'model' => 'Provider and model', 'prompt' => 'Provider, model and prompt version'];
@@ -201,6 +201,49 @@ final readonly class ReportFilters
     public function forStore(int $store): self
     {
         return $this->with(store: $store);
+    }
+
+    /**
+     * The same filters with the default scope, whatever the link said: agents and trainees only (no administrators' or
+     * operation users' own attempts), Login as User attempts left out, every order source — and no person outside that
+     * scope (an administrator's or operation user's own report). Used while the scope filters are hidden, so a stale
+     * `role`, `as_user`, `source` or `person` parameter can never widen a report.
+     */
+    public function withDefaultScope(): self
+    {
+        $person = $this->person !== null && $this->person->group === PersonKey::PERSON ? $this->person : null;
+
+        if ($this->role === '' && $this->asUser === null && $this->source === null && $person === $this->person) {
+            return $this;
+        }
+
+        return new self(
+            range: $this->range,
+            role: '',
+            search: $this->search,
+            person: $person,
+            store: $this->store,
+            order: $this->order,
+            orderType: $this->orderType,
+            source: null,
+            provider: $this->provider,
+            model: $this->model,
+            prompt: $this->prompt,
+            status: $this->status,
+            attemptKind: $this->attemptKind,
+            scoreMin: $this->scoreMin,
+            scoreMax: $this->scoreMax,
+            asUser: null,
+            mistake: $this->mistake,
+            band: $this->band,
+            withInactive: $this->withInactive,
+            sort: $this->sort,
+            dir: $this->dir,
+            page: $this->page,
+            perPage: $this->perPage,
+            group: $this->group,
+            allColumns: $this->allColumns,
+        );
     }
 
     /** The same filters without an order-difference category (the category filter belongs to Mistake Analysis). */

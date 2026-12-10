@@ -67,8 +67,8 @@ $hidden = array_filter(['sort' => $filters->sort, 'dir' => $filters->sort !== ''
     <?= ReportViews::kpi('Attempts', ReportFormat::number($s['attempts']), Html::encode('On ' . $s['orders'] . ' different ' . ($s['orders'] === 1 ? 'order' : 'orders'))) ?>
     <?= ReportViews::kpi('Completed', ReportFormat::number($s['completed']), Html::encode(ReportFormat::rate($s['completed'], $s['attempts'])) . ' of attempts') ?>
     <?= ReportViews::kpi('Average score', ReportFormat::score($s['avgScore']), 'Completed trainings') ?>
-    <?= ReportViews::kpi('Average call time', ReportFormat::duration($s['avgSeconds']), 'Per training') ?>
-    <?= ReportViews::kpi('Total call time', ReportFormat::total($s['totalSeconds'])) ?>
+    <?= ReportViews::kpi('Average call time', ReportFormat::duration($s['avgSeconds']), 'Per completed training') ?>
+    <?= ReportViews::kpi('Total call time', ReportFormat::duration($s['totalSeconds']), 'All training calls') ?>
 </section>
 
 <section class="card trp-panel" data-trp-store-people>
@@ -84,7 +84,7 @@ $hidden = array_filter(['sort' => $filters->sort, 'dir' => $filters->sort !== ''
     <?php if ($history['rows'] === []): ?>
         <p class="trp-empty">No trainings on this store's orders in this period.</p>
     <?php else: ?>
-        <?= $this->render(__DIR__ . '/_attempts-table', ['v' => $v, 'rows' => $history['rows'], 'showPerson' => true, 'timeZone' => $timeZone]) ?>
+        <?= $this->render(__DIR__ . '/_attempts-table', ['v' => $v, 'rows' => $history['rows'], 'showPerson' => true, 'showStore' => false, 'timeZone' => $timeZone]) ?>
         <div class="trp-pager">
             <span>Page <?= $filters->page ?> of <?= $pageCount ?></span>
             <?= $this->render(dirname(__DIR__, 2) . '/Web/Shared/_partial/pager', [

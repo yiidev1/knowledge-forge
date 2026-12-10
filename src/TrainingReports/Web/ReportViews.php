@@ -39,6 +39,12 @@ final readonly class ReportViews
         private ReportVisibility $visibility = new ReportVisibility(),
     ) {}
 
+    /** Whether the scope filters (who is included, Login as User attempts, order source) are offered. */
+    public function showsScopeFilters(): bool
+    {
+        return $this->visibility->scopeFilters;
+    }
+
     /** @return array<string, array{0: string, 1: string}> the tabs this installation offers */
     public function tabs(): array
     {

@@ -34,31 +34,20 @@ final class ReportFormat
         return $whole <= 0 ? self::NA : self::trim($part / $whole * 100, 1) . '%';
     }
 
-    /** A call time: `m:ss`, or `h:mm:ss` from an hour. */
-    public static function duration(?float $seconds): string
+    /**
+     * A call time or a total of call time, exactly, as `HH:MM:SS` (e.g. `00:24:55`, `01:02:03`; more hour digits past
+     * 99 hours). Every duration in the reports — cards, tables, charts and exports — is printed this way, so the parts
+     * always add up to the whole: nothing is rounded to minutes. An average (a fraction of a second) is rounded to the
+     * nearest second.
+     */
+    public static function duration(int|float|null $seconds): string
     {
         if ($seconds === null) {
             return self::NA;
         }
-        $s = (int) round($seconds);
+        $s = max(0, (int) round($seconds));
 
-        return $s >= 3600
-            ? sprintf('%d:%02d:%02d', intdiv($s, 3600), intdiv($s % 3600, 60), $s % 60)
-            : sprintf('%d:%02d', intdiv($s, 60), $s % 60);
-    }
-
-    /** A total of call time in words: "3 h 05 min", "12 min", "45 s". */
-    public static function total(int $seconds): string
-    {
-        if ($seconds <= 0) {
-            return '0 min';
-        }
-        if ($seconds < 60) {
-            return $seconds . ' s';
-        }
-        $minutes = intdiv($seconds + 30, 60);
-
-        return $minutes >= 60 ? sprintf('%d h %02d min', intdiv($minutes, 60), $minutes % 60) : $minutes . ' min';
+        return sprintf('%02d:%02d:%02d', intdiv($s, 3600), intdiv($s % 3600, 60), $s % 60);
     }
 
     public static function money(?string $amount): string

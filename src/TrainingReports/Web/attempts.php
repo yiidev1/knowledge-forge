@@ -75,7 +75,7 @@ $hidden = array_filter([
     <?php if ($attempts['rows'] === []): ?>
         <p class="trp-empty">No trainings match these filters in this period.</p>
     <?php else: ?>
-        <?= $this->render(__DIR__ . '/_attempts-table', ['v' => $v, 'rows' => $attempts['rows'], 'showPerson' => true, 'timeZone' => $timeZone]) ?>
+        <?= $this->render(__DIR__ . '/_attempts-table', ['v' => $v, 'rows' => $attempts['rows'], 'showPerson' => true, 'showStore' => true, 'timeZone' => $timeZone]) ?>
         <div class="trp-pager">
             <span><?= $attempts['total'] ?> <?= $attempts['total'] === 1 ? 'attempt' : 'attempts' ?></span>
             <?= $this->render(dirname(__DIR__, 2) . '/Web/Shared/_partial/pager', [

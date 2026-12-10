@@ -82,6 +82,7 @@ $change = $improvement === null
     'storeOptions' => $storeOptions,
     'timeZone' => $timeZone,
     'showStore' => true,
+    'showSearch' => false,
 ]) ?>
 
 <section class="trp-kpis" data-trp-summary>
@@ -90,8 +91,8 @@ $change = $improvement === null
     <?= ReportViews::kpi('Highest score', ReportFormat::score($best)) ?>
     <?= ReportViews::kpi('Latest score', ReportFormat::score($latest), 'Most recent completed training') ?>
     <?= ReportViews::kpi('Improvement', $improvement === null ? ReportFormat::NA : ReportFormat::delta($improvement, ' pts'), Html::encode($change), 'Latest score minus the first score in the period. Different orders can differ in difficulty.') ?>
-    <?= ReportViews::kpi('Average call time', ReportFormat::duration($s['avgSeconds']), 'Per training') ?>
-    <?= ReportViews::kpi('Total call time', ReportFormat::total($s['totalSeconds'])) ?>
+    <?= ReportViews::kpi('Average call time', ReportFormat::duration($s['avgSeconds']), 'Per completed training', 'Unfinished trainings are not averaged.') ?>
+    <?= ReportViews::kpi('Total call time', ReportFormat::duration($s['totalSeconds']), 'All training calls') ?>
     <div class="card stat" data-trp-performance>
         <div class="stat__label">Performance</div>
         <div class="stat__value"><span class="badge badge--<?= $band->badge() ?>" data-trp-band="<?= $band->value ?>"><?= Html::encode($band->label()) ?></span></div>
@@ -114,7 +115,7 @@ $change = $improvement === null
             <li><span>Last training</span><strong><?= Html::encode(ReportFormat::when($person['lastAt'], $timeZone, 'M j, Y')) ?></strong></li>
             <li><span>Trainings (completed)</span><strong><?= $person['attempts'] ?> (<?= $person['completed'] ?>)</strong></li>
             <li><span>Different orders · stores</span><strong><?= $person['orders'] ?> · <?= $person['stores'] ?></strong></li>
-            <li><span>Total call time</span><strong><?= Html::encode(ReportFormat::total($person['totalSeconds'])) ?></strong></li>
+            <li><span>Total call time</span><strong><?= Html::encode(ReportFormat::duration($person['totalSeconds'])) ?></strong></li>
         </ul>
     </section>
 </div>
@@ -126,7 +127,7 @@ $change = $improvement === null
     <?php else: ?>
         <div class="table-wrap">
             <table class="table trp-table">
-                <thead><tr><th>Store</th><th class="num">Attempts</th><th class="num">Completed</th><th class="num">Average score</th><th class="num">Average call time</th><th>Last training</th></tr></thead>
+                <thead><tr><th>Store</th><th class="num">Attempts</th><th class="num">Completed</th><th class="num">Average score</th><th class="num" title="Per completed training">Average call time</th><th>Last training</th></tr></thead>
                 <tbody>
                     <?php foreach ($stores as $r): ?>
                         <tr>
@@ -149,7 +150,7 @@ $change = $improvement === null
     <?php if ($history['rows'] === []): ?>
         <p class="trp-empty">No training in this period.</p>
     <?php else: ?>
-        <?= $this->render(__DIR__ . '/_attempts-table', ['v' => $v, 'rows' => $history['rows'], 'showPerson' => false, 'timeZone' => $timeZone]) ?>
+        <?= $this->render(__DIR__ . '/_attempts-table', ['v' => $v, 'rows' => $history['rows'], 'showPerson' => false, 'showStore' => true, 'timeZone' => $timeZone]) ?>
         <div class="trp-pager">
             <span>Page <?= $filters->page ?> of <?= $pageCount ?></span>
             <?= $this->render(dirname(__DIR__, 2) . '/Web/Shared/_partial/pager', [

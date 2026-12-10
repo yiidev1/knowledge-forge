@@ -100,8 +100,8 @@ $personList = static function (array $rows) use ($v): string {
     <?= ReportViews::kpi('Completed', ReportFormat::number($s['completed']), Html::encode(ReportFormat::rate($s['completed'], $s['attempts'])) . ' of attempts', 'Trainings finished and scored against the order the trainee entered.') ?>
     <?= ReportViews::kpi('Incomplete', ReportFormat::number($s['incomplete'] + $s['cancelled']), 'Started but not finished', 'Trainings started but not finished yet, or cancelled.') ?>
     <?= ReportViews::kpi('Average score', ReportFormat::score($s['avgScore']), ReportViews::change($s['avgScore'], $p['avgScore'], ' pts') ?: 'Completed trainings', 'The average Overall Match Score of completed trainings. Unfinished trainings are not counted.') ?>
-    <?= ReportViews::kpi('Average call time', ReportFormat::duration($s['avgSeconds']), 'Per training', 'The time on the call with the AI customer per training (all its calls together).') ?>
-    <?= ReportViews::kpi('Total call time', ReportFormat::total($s['totalSeconds']), 'All training calls', 'The time on all training calls in this period.') ?>
+    <?= ReportViews::kpi('Average call time', ReportFormat::duration($s['avgSeconds']), 'Per completed training', 'The average time on the call with the AI customer for a completed training (all its calls together). Unfinished trainings are not averaged.') ?>
+    <?= ReportViews::kpi('Total call time', ReportFormat::duration($s['totalSeconds']), 'All training calls', 'The exact time on all training calls in this period, finished or not (hours:minutes:seconds).') ?>
 </section>
 
 <div class="trp-grid">
@@ -117,7 +117,7 @@ $personList = static function (array $rows) use ($v): string {
 
 <div class="trp-grid trp-grid--3">
     <section class="card trp-panel" data-trp-chart="duration">
-        <div class="trp-panel__head"><h2 class="trp-panel__title">Average call time</h2><p class="trp-panel__note">Per <?= $per ?></p></div>
+        <div class="trp-panel__head"><h2 class="trp-panel__title">Average call time</h2><p class="trp-panel__note">Per <?= $per ?>, completed trainings</p></div>
         <?= SvgChart::line($timeLine, 'Average call time per ' . $per, 's', null) ?: '<p class="trp-empty">No call times in this period.</p>' ?>
     </section>
     <section class="card trp-panel" data-trp-best>

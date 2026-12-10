@@ -76,9 +76,9 @@ final class TrainingReportReaderTest extends Unit
         self::assertSame(4, $s['withResult']);
         self::assertSame(5, $s['serious'], 'A3: 2 entries, A6: 3 entries');
         self::assertSame(2, $s['withSerious']);
-        self::assertSame(6, $s['timed'], 'A6 has no call time');
-        self::assertSame(85.8, $s['avgSeconds'], '(120 + 90 + 200 + 30 + 60 + 15) / 6');
-        self::assertSame(515, $s['totalSeconds']);
+        self::assertSame(4, $s['timed'], 'completed trainings with a call time: A1, A2, A3, A7 (A6 has none)');
+        self::assertSame(117.5, $s['avgSeconds'], '(120 + 90 + 200 + 60) / 4 — the average covers completed trainings, as Testing Results does');
+        self::assertSame(515, $s['totalSeconds'], 'the total covers every call, finished or not: 120 + 90 + 200 + 30 + 60 + 15');
         self::assertSame(8, $s['calls'], 'A2 had two calls');
         self::assertSame(30.0, $s['firstAvg'], 'first attempts: A3 60 and A6 0 — A1 is NOT P1\'s first at 101 (A10, before the period, was)');
         self::assertSame(2, $s['firstScored']);
@@ -179,8 +179,8 @@ final class TrainingReportReaderTest extends Unit
         self::assertSame(60.0, $p1['firstAvg']);
         self::assertSame(1, $p1['perfect']);
         self::assertSame(2, $p1['serious']);
-        self::assertSame(110.0, $p1['avgSeconds']);
-        self::assertSame(440, $p1['totalSeconds']);
+        self::assertSame(136.7, $p1['avgSeconds'], '(120 + 90 + 200) / 3 — the unfinished A4 (30 s) is not averaged');
+        self::assertSame(440, $p1['totalSeconds'], 'but it is part of the total');
         self::assertSame(2, $p1['stores']);
         self::assertSame('Trainee', $p1['role']);
         self::assertSame(PerformanceBand::NeedsImprovement, $p1['band']);
@@ -273,8 +273,27 @@ final class TrainingReportReaderTest extends Unit
         [$s1, $s2] = $rows;
 
         self::assertSame([4, 2, 2, 4, 3, 60.0, 100.0, 0.0, 90.0, 270, 1, 3], [$s1['attempts'], $s1['people'], $s1['orders'], $s1['completed'], $s1['scored'], $s1['avgScore'], $s1['best'], $s1['worst'], $s1['avgSeconds'], $s1['totalSeconds'], $s1['perfect'], $s1['serious']]);
-        self::assertSame([3, 2, 2, 1, 1, 1, 60.0, 81.7, 245, 2], [$s2['attempts'], $s2['people'], $s2['orders'], $s2['completed'], $s2['incomplete'], $s2['cancelled'], $s2['avgScore'], $s2['avgSeconds'], $s2['totalSeconds'], $s2['serious']]);
+        self::assertSame([3, 2, 2, 1, 1, 1, 60.0, 200.0, 245, 2], [$s2['attempts'], $s2['people'], $s2['orders'], $s2['completed'], $s2['incomplete'], $s2['cancelled'], $s2['avgScore'], $s2['avgSeconds'], $s2['totalSeconds'], $s2['serious']]);
         self::assertSame('TRF Store One', $s1['name']);
+    }
+
+    /**
+     * The totals add up exactly: a store's total call time is the sum of its trainees' totals, in seconds, and so is the
+     * period's — so the exact HH:MM:SS displays add up too (minutes rounded per row would not: 2:32 + 24:55 = 27:27, yet
+     * "3 min" + "25 min" ≠ "27 min").
+     */
+    public function testTotalCallTimesAddUpExactly(): void
+    {
+        foreach ([[], ['store' => (string) F::S1], ['store' => (string) F::S2], ['as_user' => 'include']] as $params) {
+            $f = $this->filters($params);
+            $people = array_sum(array_column($this->reader->people($f, $this->bands, true)['rows'], 'totalSeconds'));
+            $stores = array_sum(array_column($this->reader->stores($f, true)['rows'], 'totalSeconds'));
+
+            self::assertSame($this->reader->summary($f)['totalSeconds'], $people, 'people: ' . json_encode($params));
+            self::assertSame($this->reader->summary($f)['totalSeconds'], $stores, 'stores: ' . json_encode($params));
+        }
+
+        self::assertSame('00:08:35', \App\TrainingReports\Web\ReportFormat::duration($this->reader->summary($this->filters())['totalSeconds']));
     }
 
     public function testAttemptRowsCarryTheSequenceAndTheirOrders(): void

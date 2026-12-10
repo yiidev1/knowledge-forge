@@ -66,7 +66,7 @@ $hidden = array_filter(['sort' => $filters->sort, 'dir' => $filters->sort !== ''
                         <?= $v->th('attempts', 'Attempts', '', true, 'attempts') ?>
                         <?= $v->th('completed', 'Completed', '', true, 'attempts') ?>
                         <?= $v->th('avg', 'Average score', 'Average score of completed trainings', true, 'attempts') ?>
-                        <?= $v->th('avg_call', 'Average call time', 'Time on the call per training', true, 'attempts') ?>
+                        <?= $v->th('avg_call', 'Average call time', 'Per completed training (hours:minutes:seconds)', true, 'attempts') ?>
                         <?= $v->th('last', 'Last training', '', false, 'attempts') ?>
                         <?= ReportViews::plainTh('') ?>
                     </tr>

@@ -103,6 +103,9 @@ final class TrainingReportsCest
         }
         $I->see('7', '[data-trp-kpis]');
         $I->see('60%', '[data-trp-kpis]');
+        $I->see('00:08:35', '[data-trp-kpis]');
+        $I->see('00:01:58', '[data-trp-kpis]');
+        $I->dontSee(' min', '[data-trp-kpis]');
         $I->seeElement('[data-trp-chart="attempts"] svg');
         $I->seeElement('[data-trp-chart="score"] svg');
         $I->seeElement('[data-trp-chart="duration"] svg');
@@ -128,8 +131,9 @@ final class TrainingReportsCest
         $I->see('N/A', '[data-trp-person="person:' . F::P3 . '"] [data-trp-avg]');
         $I->see('0%', '[data-trp-person="person:' . F::P2 . '"] [data-trp-avg]', 'the Login as User attempt (100 %) is left out');
 
+        // The Login as User filter is hidden, so an old link asking to include those attempts changes nothing.
         $I->amOnPage('/admin/ai-training-reports/trainees' . self::PERIOD . '&as_user=include');
-        $I->see('50%', '[data-trp-person="person:' . F::P2 . '"] [data-trp-avg]');
+        $I->see('0%', '[data-trp-person="person:' . F::P2 . '"] [data-trp-avg]');
 
         $I->amOnPage('/admin/ai-training-reports/trainees' . self::PERIOD . '&columns=all');
         $I->see('−20 pts', '[data-trp-person="person:' . F::P1 . '"] [data-trp-change]');
@@ -181,8 +185,49 @@ final class TrainingReportsCest
         foreach (['Prompt', 'Model', 'Serious', 'ID '] as $technical) {
             $I->dontSee($technical, '[data-trp-attempts]');
         }
+        // "Who is included" is hidden: an old role=all link still leaves the administrator's attempt out.
         $I->amOnPage('/admin/ai-training-reports/attempts' . self::PERIOD . '&role=all');
-        $I->see('8 attempts', '.trp-pager');
+        $I->see('7 attempts', '.trp-pager');
+    }
+
+    /** The filters a manager needs, nothing else — and the hidden scope filters' defaults always apply. */
+    public function theFiltersAreSimpleAndTheDefaultsHold(WebTester $I): void
+    {
+        $this->signIn($I);
+        $I->amOnPage('/admin/ai-training-reports/attempts' . self::PERIOD);
+
+        foreach (['From', 'To', 'Trainee or agent', 'Store', 'Order type', 'Status', 'AI customer', 'Original order number', 'Attempt type', 'Score range (%)'] as $label) {
+            $I->see($label, '[data-trp-filters]');
+        }
+        foreach (['Who is included', 'Login as User', 'Order source'] as $hidden) {
+            $I->dontSee($hidden, '[data-trp-filters]');
+        }
+        foreach (['role', 'as_user', 'source'] as $name) {
+            $I->dontSeeElement('[data-trp-filters] [name="' . $name . '"]');
+        }
+        $I->dontSeeElement('details.trp-filters__more[open]');
+
+        $I->amOnPage('/admin/ai-training-reports/attempts' . self::PERIOD . '&attempt=first');
+        $I->seeElement('details.trp-filters__more[open]');
+        $I->see('5 attempts', '.trp-pager');
+
+        // Old links cannot widen a report while those filters are hidden.
+        $stale = '&role=all&as_user=include&source=case';
+        $I->amOnPage('/admin/ai-training-reports' . self::PERIOD . $stale);
+        $I->see('7', '[data-trp-kpis]');
+        $I->amOnPage('/admin/ai-training-reports/attempts' . self::PERIOD . $stale . '&export=csv');
+        Assert::assertSame(8, substr_count(trim($I->grabPageSource()), "\n") + 1, 'the header and the same seven attempts');
+        $I->amOnPage('/admin/ai-training-reports/attempts' . self::PERIOD . '&person=admin:' . F::ADMIN_ACTOR);
+        $I->see('7 attempts', '.trp-pager');
+        $I->dontSeeElement('[data-trp-chip="person"]');
+        $I->amOnPage('/admin/ai-training-reports/trainee/admin/' . F::ADMIN_ACTOR . self::PERIOD);
+        $I->seeResponseCodeIs(404);
+
+        // A trainee's own page has no trainee search; a store's page has no store choice.
+        $I->amOnPage('/admin/ai-training-reports/trainee/person/' . F::P1 . self::PERIOD);
+        $I->dontSeeElement('[data-trp-filters] [name="q"]');
+        $I->amOnPage('/admin/ai-training-reports/store/' . F::S1 . self::PERIOD);
+        $I->dontSeeElement('[data-trp-filters] [name="store"]');
     }
 
     public function exportsAreCsvOfTheWholeFilteredList(WebTester $I): void
@@ -202,7 +247,8 @@ final class TrainingReportsCest
         $I->amOnPage('/admin/ai-training-reports/trainees' . self::PERIOD . '&export=csv');
         $people = $I->grabPageSource();
         Assert::assertStringStartsWith("\xEF\xBB\xBF" . 'Trainee,Username,Role', $people);
-        Assert::assertStringContainsString('"TRF Alice",trf_alice,Trainee,Active,4,3,1,3,80,100,60,60,-20,110,440,"Not enough attempts yet","2031-11-08 10:00"', $people);
+        Assert::assertStringContainsString('"TRF Alice",trf_alice,Trainee,Active,4,3,1,3,80,100,60,60,-20,00:02:17,00:07:20,"Not enough attempts yet","2031-11-08 10:00"', $people);
+        Assert::assertStringContainsString('"Average call time (hh:mm:ss)","Total call time (hh:mm:ss)"', $people);
         Assert::assertStringNotContainsString('Serious', $people);
 
         foreach (['/stores' => 'Store,"Store ID",Trainees', '/trainee/person/' . F::P1 => '"Training date (local)"'] as $path => $head) {

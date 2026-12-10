@@ -31,20 +31,26 @@
     align-items: end;
 }
 /* The everyday filters and the buttons on ONE row wherever it fits (from, to, trainee, store, type, status, buttons). */
+/* "More filters" sits in the same columns, so its fields line up under the ones above. */
 @media (min-width: 1480px) {
-    .trp-filters__row--main {
+    .trp-filters__row--main,
+    .trp-filters__row--more {
         grid-template-columns: minmax(130px, .8fr) minmax(130px, .8fr) minmax(150px, 1fr) minmax(180px, 1.5fr) minmax(140px, 1fr) minmax(140px, 1fr) auto;
     }
-    .trp-filters__row--main.trp-filters__row--no-store {
-        grid-template-columns: minmax(130px, .8fr) minmax(130px, .8fr) minmax(150px, 1.2fr) minmax(140px, 1fr) minmax(140px, 1fr) auto;
+    .trp-filters__row--main.trp-filters__row--no-store,
+    .trp-filters__row--main.trp-filters__row--no-search {
+        grid-template-columns: minmax(130px, .8fr) minmax(130px, .8fr) minmax(170px, 1.3fr) minmax(140px, 1fr) minmax(140px, 1fr) auto;
+    }
+    .trp-filters__row--main.trp-filters__row--no-store.trp-filters__row--no-search {
+        grid-template-columns: minmax(130px, .8fr) minmax(130px, .8fr) minmax(140px, 1fr) minmax(140px, 1fr) auto;
     }
 }
 .trp-filters__row .field { margin: 0; min-width: 0; }
 .trp-filters__row .field__label { font-size: .76rem; margin-bottom: .25rem; white-space: nowrap; }
-.trp-filters__row .field__control { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.trp-filters__row .field__control { width: 100%; min-width: 0; text-overflow: ellipsis; height: 2.6rem; box-sizing: border-box; }
 .trp-filters__date { min-width: 130px; }
 .trp-filters__actions { display: flex; gap: .5rem; align-items: center; }
-.trp-filters__actions .btn { white-space: nowrap; }
+.trp-filters__actions .btn { white-space: nowrap; height: 2.6rem; display: inline-flex; align-items: center; }
 .trp-filters__pair { display: grid; grid-template-columns: 1fr 1fr; gap: .4rem; }
 .trp-filters__more { margin-top: .6rem; }
 .trp-filters__more > summary { cursor: pointer; font-size: .82rem; color: var(--text-muted); font-weight: 600; width: max-content; }
@@ -84,7 +90,7 @@
 
 /* Tables: readable, and only as wide as their columns. */
 .trp .table-wrap { overflow-x: auto; }
-.trp-table th, .trp-table td { white-space: nowrap; font-size: .88rem; padding: .6rem .8rem; }
+.trp-table th, .trp-table td { white-space: nowrap; font-size: .88rem; padding: .6rem .55rem; }
 /* Headings may wrap onto two lines, so a table fits a laptop screen instead of scrolling sideways. */
 .trp-table th { font-size: .72rem; white-space: normal; line-height: 1.25; vertical-align: bottom; min-width: 4.5rem; }
 .trp-table td .badge { white-space: normal; line-height: 1.25; text-align: center; }
@@ -94,9 +100,10 @@
 .trp-table th.is-sorted.is-asc a::after { content: " ▴"; }
 .trp-table td.num, .trp-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .trp-table .trp-sub { display: block; font-size: .74rem; color: var(--text-muted); }
-.trp-table .trp-name { white-space: normal; min-width: 11rem; }
+.trp-table .trp-name { white-space: normal; min-width: 8.5rem; }
 .trp-table .trp-strong { font-weight: 600; }
 .trp-table .trp-action { text-align: right; }
+.trp-table .trp-action .trp-link { display: block; margin: .25rem 0 0; }
 .trp-link { font-size: .8rem; margin-left: .45rem; color: var(--text-muted); }
 .trp-actions { display: flex; gap: .4rem; flex-wrap: wrap; }
 .trp-na { color: var(--text-faint); }

@@ -84,7 +84,8 @@ final readonly class ReportsController
         $key = PersonKey::of((string) $this->currentRoute->getArgument('group'), (int) $this->currentRoute->getArgument('id'));
         $person = $key === null ? null : $this->reader->person($key);
 
-        if ($key === null || $person === null) {
+        // Outside the reports' scope while the scope filters are hidden: administrators' and operation users' own attempts.
+        if ($key === null || $person === null || (!$this->visibility->scopeFilters && $key->group !== PersonKey::PERSON)) {
             return $this->missing('That person has no AI Order Training record.');
         }
 
@@ -202,10 +203,17 @@ final readonly class ReportsController
 
     // ------------------------------------------------------------------ internals
 
-    /** The request's filters; the order-difference filter only while Mistake Analysis is offered. */
+    /**
+     * The request's filters. While a filter is hidden its default applies whatever the link says: the default scope
+     * (agents and trainees, no Login as User attempts, every source) and no order-difference category.
+     */
     private function filters(ServerRequestInterface $request): ReportFilters
     {
         $filters = ReportFilters::fromRequest($request->getQueryParams(), $this->timeZone, $this->clock->now());
+
+        if (!$this->visibility->scopeFilters) {
+            $filters = $filters->withDefaultScope();
+        }
 
         return $this->visibility->mistakeAnalysis ? $filters : $filters->withoutMistake();
     }

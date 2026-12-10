@@ -22,7 +22,7 @@ final class SvgChart
 {
     private const W = 640;
     private const H = 190;
-    private const LEFT = 40;
+    private const LEFT = 64;
     private const RIGHT = 8;
     private const TOP = 10;
     private const BOTTOM = 26;

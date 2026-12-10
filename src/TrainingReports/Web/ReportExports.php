@@ -28,17 +28,17 @@ final class ReportExports
     public const PEOPLE = [
         'Trainee', 'Username', 'Role', 'Account status', 'Attempts', 'Completed', 'Incomplete', 'Unique orders',
         'Average score %', 'Highest score %', 'Lowest score %', 'Latest score %', 'Change (points)',
-        'Average call time (s)', 'Total call time (s)', 'Performance', 'Last training (local)',
+        'Average call time (hh:mm:ss)', 'Total call time (hh:mm:ss)', 'Performance', 'Last training (local)',
     ];
 
     public const STORES = [
-        'Store', 'Store ID', 'Trainees', 'Attempts', 'Completed', 'Average score %', 'Average call time (s)',
-        'Total call time (s)', 'Last training (local)',
+        'Store', 'Store ID', 'Trainees', 'Attempts', 'Completed', 'Average score %', 'Average call time (hh:mm:ss)',
+        'Total call time (hh:mm:ss)', 'Last training (local)',
     ];
 
     public const ATTEMPTS = [
         'Training date (local)', 'Trainee', 'Store', 'Original order', 'Practice order', 'Attempt #', 'Order type',
-        'Original order total', 'Practice order total', 'Score %', 'Call time (s)', 'Status', 'Completed (local)',
+        'Original order total', 'Practice order total', 'Score %', 'Call time (hh:mm:ss)', 'Status', 'Completed (local)',
     ];
 
     public const MISTAKES = [
@@ -68,8 +68,8 @@ final class ReportExports
                 self::s($r['name'] ?? null), self::s($r['username'] ?? null), self::s($r['role'] ?? null), self::s($r['status'] ?? null),
                 self::n($r['attempts'] ?? null), self::n($r['completed'] ?? null), self::i($r['incomplete'] ?? null) + self::i($r['cancelled'] ?? null),
                 self::n($r['orders'] ?? null), self::n($r['avgScore'] ?? null), self::n($r['best'] ?? null), self::n($r['worst'] ?? null),
-                self::n($r['latestScore'] ?? null), self::n($r['improvement'] ?? null), self::n($r['avgSeconds'] ?? null),
-                self::n($r['totalSeconds'] ?? null), $band instanceof PerformanceBand ? $band->label() : null,
+                self::n($r['latestScore'] ?? null), self::n($r['improvement'] ?? null), self::d($r['avgSeconds'] ?? null),
+                self::d($r['totalSeconds'] ?? null), $band instanceof PerformanceBand ? $band->label() : null,
                 self::time($r['lastAt'] ?? null, $timeZone),
             ];
         }
@@ -84,8 +84,8 @@ final class ReportExports
     {
         foreach ($rows as $r) {
             yield [
-                $r['name'], $r['store'], $r['people'], $r['attempts'], $r['completed'], $r['avgScore'], $r['avgSeconds'],
-                $r['totalSeconds'], self::time($r['lastAt'], $timeZone),
+                $r['name'], $r['store'], $r['people'], $r['attempts'], $r['completed'], $r['avgScore'], self::d($r['avgSeconds']),
+                self::d($r['totalSeconds']), self::time($r['lastAt'], $timeZone),
             ];
         }
     }
@@ -103,7 +103,7 @@ final class ReportExports
                 self::time($r['startedAt'] ?? null, $timeZone), self::s($r['personName'] ?? null), self::s($r['storeName'] ?? null),
                 self::n($r['order'] ?? null), self::n($r['practiceOrder'] ?? null), self::n($r['attemptNo'] ?? null),
                 ReportFormat::orderType(self::s($r['orderType'] ?? null)), self::s($r['orderTotal'] ?? null), self::s($r['practiceTotal'] ?? null),
-                $status === 'COMPLETED' ? self::n($r['score'] ?? null) : null, self::n($r['seconds'] ?? null),
+                $status === 'COMPLETED' ? self::n($r['score'] ?? null) : null, self::d($r['seconds'] ?? null),
                 ReportFormat::status($status, self::s($r['callStatus'] ?? null) ?? ''), self::time($r['finishedAt'] ?? null, $timeZone),
             ];
         }
@@ -174,6 +174,12 @@ final class ReportExports
     private static function s(mixed $value): ?string
     {
         return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    /** A duration as the pages print it, `HH:MM:SS` (empty when there is none). */
+    private static function d(mixed $value): ?string
+    {
+        return is_int($value) || is_float($value) ? ReportFormat::duration($value) : null;
     }
 
     private static function n(mixed $value): int|float|null

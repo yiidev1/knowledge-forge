@@ -49,8 +49,8 @@ $th = static fn(string $key, string $label, string $title = '', bool $num = fals
                     <?= $th('latest', 'Latest', 'Score of the most recent completed training', true) ?>
                     <?= $th('improvement', 'Change', 'Latest score minus first score in the period (points)', true) ?>
                 <?php endif; ?>
-                <?= $th('avg_call', 'Average call time', 'Time on the call per training', true) ?>
-                <?= $th('total_call', 'Total call time', '', true) ?>
+                <?= $th('avg_call', 'Average call time', 'Per completed training (hours:minutes:seconds)', true) ?>
+                <?= $th('total_call', 'Total call time', 'All training calls, finished or not (hours:minutes:seconds)', true) ?>
                 <?= ReportViews::plainTh('Performance', 'Based on the average score, once someone has enough completed trainings') ?>
                 <?= $th('last', 'Last training') ?>
                 <?= ReportViews::plainTh('') ?>
@@ -86,7 +86,7 @@ $th = static fn(string $key, string $label, string $title = '', bool $num = fals
                         <td class="num" data-trp-change><?= ReportViews::maybe(ReportFormat::delta($float($row['improvement'] ?? null), ' pts')) ?></td>
                     <?php endif; ?>
                     <td class="num"><?= ReportViews::maybe(ReportFormat::duration($float($row['avgSeconds'] ?? null))) ?></td>
-                    <td class="num"><?= Html::encode(ReportFormat::total($int($row['totalSeconds'] ?? null))) ?></td>
+                    <td class="num"><?= Html::encode(ReportFormat::duration($int($row['totalSeconds'] ?? null))) ?></td>
                     <td><?php if ($band instanceof PerformanceBand): ?><span class="badge badge--<?= $band->badge() ?>" data-trp-band="<?= $band->value ?>"><?= Html::encode($band->label()) ?></span><?php endif; ?></td>
                     <td><?= Html::encode(ReportFormat::when($opt($row['lastAt'] ?? null), $timeZone, 'M j, Y')) ?></td>
                     <td class="trp-action"><?php if ($href !== null): ?><a class="btn btn--ghost btn--sm" href="<?= Html::encodeAttribute($href) ?>">View report</a><?php endif; ?></td>
