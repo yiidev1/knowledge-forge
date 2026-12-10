@@ -19,6 +19,8 @@ use App\Shared\Web\Flash\FlashMessages;
 use App\Shared\Web\Support\FormData;
 use App\Shared\Web\Support\Redirect;
 use App\Training\Application\PracticeReadiness;
+use App\Training\Application\Prompt\CustomerPrompt;
+use App\Training\Application\Session\EndCallContext;
 use App\Training\Application\Session\ExpectedOrderReader;
 use App\Training\Application\Session\RealtimeConnector;
 use App\Training\Application\Session\PracticeOrderMatcher;
@@ -45,7 +47,9 @@ use Yiisoft\Router\UrlGeneratorInterface;
 use Yiisoft\Session\SessionInterface;
 use Yiisoft\Yii\View\Renderer\WebViewRenderer;
 
+use function array_filter;
 use function array_slice;
+use function array_values;
 use function basename;
 use function count;
 use function ctype_digit;
@@ -104,6 +108,8 @@ final readonly class SessionController
         private int $silenceEndSeconds = 20,
         private int $callStaleSeconds = TrainingAttempt::CALL_STALE_SECONDS,
         private int $silenceWaitSeconds = 60,
+        private int $typingPauseMs = 3000,
+        private CustomerPrompt $prompts = new CustomerPrompt(),
     ) {}
 
     /** POST …/order/{source}/{sourceId}/{orderId}/train — create or resume, then open the session. */
@@ -256,6 +262,8 @@ final readonly class SessionController
             'silenceWaitSeconds' => max($this->silenceAskSeconds, $this->silenceWaitSeconds),
             // A live call's heartbeat interval: a quarter of the stale limit, at most 20 s.
             'heartbeatSeconds' => max(3, min(20, intdiv($this->callStaleSeconds, 4))),
+            // A delivery address given in parts: the employee's typing time after each part (wait_for_typing; 0 = off).
+            'typingPauseMs' => max(0, $this->typingPauseMs),
         ];
     }
 
@@ -289,6 +297,19 @@ final readonly class SessionController
         }
 
         $this->session->close();
+        $files = $this->submittedPracticeOrders($attempt);
+
+        return $this->json->json(200, ['status' => $attempt->status, 'callStatus' => $attempt->callStatus, 'files' => array_slice($files, 0, 20)]);
+    }
+
+    /**
+     * The Practice Order files the trainee has submitted for this attempt's order since its practice started — the
+     * only authoritative sign that the order was placed (Order58's cart is not visible to this application).
+     *
+     * @return list<string>
+     */
+    private function submittedPracticeOrders(TrainingAttempt $attempt): array
+    {
         $files = [];
 
         if ($attempt->isOpen() && $attempt->practiceAttemptId !== null) {
@@ -309,7 +330,7 @@ final readonly class SessionController
             }
         }
 
-        return $this->json->json(200, ['status' => $attempt->status, 'callStatus' => $attempt->callStatus, 'files' => array_slice($files, 0, 20)]);
+        return $files;
     }
 
     /** GET …/session/{attemptId} — the training page. */
@@ -467,9 +488,32 @@ final readonly class SessionController
         }
 
         if ($name === RealtimeConnector::TOOL_END_CALL && (int) ($attempt->scenario['version'] ?? 1) >= 2) {
-            // Version 2: the customer holds the whole order and the instructions say when the call is over;
-            // the end is the model's structured signal, honoured once its goodbye has been heard.
-            return $this->json->json(200, ['allow' => true, 'output' => ['ok' => true]]);
+            // Version 2 (owner, 2026-12-10): the call ends like a real one. The AI customer may hang up at once when
+            // the Practice Order is in, or when the employee has wrapped up (their latest words) and the customer has
+            // said every item of its order — no Practice Order is needed for the CALL to end; the training simply
+            // waits for it. Anything else — an early "Bye, thank you" before ordering (a real call ended that way), or
+            // the customer leaving while the employee is still busy — gets ONE check: the customer is asked to look
+            // again (end_call_refused.md, its own provider's words), and its next request before the employee speaks
+            // again (`checked`) is final: an employee who insists is never kept on the line. The employee's own
+            // controls (Hang up, Finish Training, Cancel) and the silence and time limits are not involved.
+            $form = FormData::fromRequest($request);
+            $raw = $form->string('said');
+            $said = strlen($raw) <= 60000 ? json_decode($raw, true) : null;
+            $customerLines = is_array($said) ? array_values(array_filter($said, 'is_string')) : [];
+
+            if ($form->string('checked') === '1'
+                || $this->submittedPracticeOrders($attempt) !== []
+                || EndCallContext::concluded($items, $customerLines, $form->string('heard'))) {
+                return $this->json->json(200, ['allow' => true, 'output' => ['ok' => true]]);
+            }
+
+            $provider = $attempt->aiProvider === GeminiLiveConnector::ID ? CustomerPrompt::GEMINI : CustomerPrompt::OPENAI;
+
+            return $this->json->json(200, ['allow' => false, 'output' => [
+                'ok' => false,
+                'call_continues' => true,
+                'message' => $this->prompts->endCallRefused($provider),
+            ]]);
         }
 
         if ($name === RealtimeConnector::TOOL_END_CALL) {

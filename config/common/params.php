@@ -287,6 +287,7 @@ return [
         'geminiStartSensitivity' => Environment::string('AI_TRAINING_GEMINI_START_SENSITIVITY'),
         'geminiEndSensitivity' => Environment::string('AI_TRAINING_GEMINI_END_SENSITIVITY'),
         'geminiSilenceMs' => Environment::int('AI_TRAINING_GEMINI_SILENCE_MS'),
+        'typingPauseMs' => Environment::int('AI_TRAINING_TYPING_PAUSE_MS'),
         'geminiBaseUrl' => Environment::string('GEMINI_API_BASE_URL'),
         'geminiWebSocketUrl' => Environment::string('GEMINI_WEBSOCKET_URL'),
     ],

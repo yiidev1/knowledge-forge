@@ -68,6 +68,21 @@ final readonly class CustomerPrompt
         return $this->body($provider, 'end_call.md');
     }
 
+    /**
+     * What the customer is told when it asks to hang up before the employee has submitted the Practice Order: the
+     * call goes on (the application never lets the AI end an order call that has not been placed).
+     */
+    public function endCallRefused(string $provider): string
+    {
+        return $this->body($provider, 'end_call_refused.md');
+    }
+
+    /** The provider's description of the `wait_for_typing` tool (a delivery address given in parts). */
+    public function waitForTypingDescription(string $provider): string
+    {
+        return $this->body($provider, 'wait_for_typing.md');
+    }
+
     /** The `Version:` its `system.md` declares (in the leading comment); saved with every call. */
     public function version(string $provider): string
     {

@@ -1605,7 +1605,10 @@ messages are turned into the same events the pages already handle for OpenAI, so
   `AI_TRAINING_SILENCE_END_SECONDS` later; since the live test of 2026-12-10 — the earlier 10/20 s quiet release cut
   off an employee who was submitting the order). Hang up, Finish, Cancel, the time limit, a dropped line,
   Call Again and every OpenAI call are unchanged. The fallback session page (no floating panel) does not watch for
-  the order during the call, so its calls end as before.
+  the order during the call, so its calls end as before. *Since 2026-12-10 the server refuses ANY AI hang-up before
+  the Practice Order is submitted, for both providers ([below](#aot-no-early-hangup)); this hold now applies only when
+  the order is already on the server but the panel has not seen it yet; since the owner's correction the same day an
+  AI hang-up needs no Practice Order when the conversation has ended — see the one-check rule below.*
 - **Closing after a mutual goodbye (floating panel, both providers, added 2026-12-09).** Reported: after both sides
   said goodbye the customer kept answering ("Bye!" three or four times). Cause, reproduced in
   `tests/E2E/ai-training-call-ending.js`: the microphone kept reaching the AI, both providers answer every employee
@@ -1747,6 +1750,45 @@ goodbye, the line closed about 2 s after it. Issues found and fixed:
   after 25 s — 60 s after a hold-on phrase — and the hang-up 20 s later), and an end already scheduled is cancelled
   when the order arrives. Covered by the call-ending simulation (case S); not yet re-run as a live call.
 
+<a id="aot-no-early-hangup"></a>
+**Call ending like a real call; address typing time; live rounds 4–6 (2026-12-10).**
+- *Reported:* an early "Bye, thank you" from the employee ended the call before anything was ordered (the version-2
+  `end_call` was always allowed). A first fix (no AI hang-up before a submitted Practice Order) was too strict — the
+  owner's manual test: calls did not end after the employee's goodbye, its "order not placed" wording made the
+  customer ask managing questions, and Finish Training sometimes left the call connected.
+- *The rule (`SessionController::tool()` + `EndCallContext`, version 2):* the AI's `end_call` is allowed at once when
+  (a) the Practice Order is in; or (b) the employee says plainly that the call is ending ("I have to end the call",
+  "we're closing"); or (c) the employee wrapped up (goodbye, "have a nice day", the ready time, "your order is in"…)
+  AND the customer has said every item (one distinctive word of each item name in its lines) or has already objected
+  once ("Oh, wait — I haven't placed my order yet.") — the employee insisting. Anything else gets ONE check
+  (`end_call_refused.md`, each provider's own words); the customer's next request before the employee speaks again
+  (`checked`) is final. Conversation end, call end, Practice Order submission, training completion and scoring stay
+  separate: an ended call never completes or scores the training. The page sends `said` (the customer's lines),
+  `heard` (the employee's latest line, waited for up to 3 s while it is still being transcribed — OpenAI's transcript
+  arrived 2.4 s late on a live call) and `checked`. The old Gemini-only hold (`holdEnd`) is removed: it kept finished
+  Gemini calls open. **Finish Training now always ends a live call first** (it returned early during an automatic
+  order check or the goodbye).
+- *Address typing time:* **Gemini** — tool `wait_for_typing` (`BLOCKING`): after each address part the page answers
+  once the part has been heard and the line has been quiet for `AI_TRAINING_TYPING_PAUSE_MS` (3000 ms); any word from
+  the employee ends the wait (`voice.js` hands the mid-turn call to the page and keeps the late transcript in that
+  reply). Live: ~4 s between street, apartment, city and ZIP; an interruption was answered (the street repeated).
+  **OpenAI** — no tool: on 3 of 3 live delivery calls it made the customer talk *about* the address ("I'll give it in
+  parts so you can type it") instead of saying it, and one call dropped; OpenAI keeps its proven instructions-only
+  pacing (short parts, a silent stop after each; the employee's next words let it go on). Re-test: 3 of 3 delivery
+  calls gave the full address naturally.
+- *Order facts (shared builder):* an option whose value Order58 never filled in ("Change Sauce to {0}") is given
+  without the placeholder and marked "which one is not on your order — never name one" (live: one customer said
+  "change the sauce to zero", the other invented "brown sauce").
+- *Instructions (`…-2026-12-10.6`, each provider's own files):* the customer's goal is its whole order; an early
+  goodbye is answered once, then the employee's decision is accepted (Gemini: a plain "I have to end the call" at
+  once); it never runs the call (no "are you ready", no "anything else I can help you with", no comments on the call;
+  rule words like "wrap up" were removed after "Let me just wrap up" was said back). OpenAI: no narration ("let me say
+  that clearly so you can type it"), choices in plain words (not "the sauce additional, chopped up"), an unasked note
+  given with "that's all". Gemini: each item ordered once, "anything else?" is never the end.
+- *Live tests (owner-approved, synthetic customers on 8 real order structures from 3 stores; test database):* round 4
+  — 16 calls (8 per provider); round 5 — 12 re-test calls; round 6 — 3 targeted calls. Details, costs and remaining
+  limits: the final report of 2026-12-10 (recordings and transcripts in `runtime/ai-training-live/`, gitignored).
+
 <a id="aot-gemini-instruction-accuracy"></a>
 **Known limitation — Gemini special-instruction accuracy (open; future improvement).** OpenAI is the default
 provider; Gemini is optional, and this is the main reason.
@@ -1787,7 +1829,13 @@ description, the prompt version, Gemini VAD only when set), `tests/Integration/T
 version per call) and `TestingResultsTest` (totals), `tests/E2E/ai-training-call-ending.js` (the longer wait after a
 hold-on phrase), `tests/Web/AiTrainingCest` (Total Amount column) and `UnifiedScoringCest` (no section badges; the
 results list's total), `tests/E2E/ai-training-trainee.js` (Testing Results columns and total, no badges). How the real
-models follow the new wording can only be judged on live calls, which were not made.
+models follow the new wording can only be judged on live calls, which were not made. For the no-early-hang-up rule and
+the typing time: `CustomerInstructionsTest::testTheCustomerNeverEndsTheCallBeforeItsWholeOrder` (both files),
+`CustomerPromptTest::testTheRefusalAndTypingFilesArePerProvider`, `VoiceProvidersTest` (Gemini's third tool,
+OpenAI's `wait_for_typing`), `tests/E2E/ai-training-call-ending.js` (cases RA–RH: refused, once per turn, order
+arrives, failed request, silence and time limits; TA–TF: typing time, the employee speaking, setting 0, hang-up,
+ending), `tests/E2E/ai-training-gemini.js` (steps 4c, 4d, 5 against the Gemini stand-in) and
+`tests/E2E/ai-training-panel.js` (step 2c, OpenAI through the real server path with the local fake voice peer).
 
 <a id="sec-ai-training-reports"></a>
 ### 4.19 AI Training Reports — management reporting over the training attempts (added 2026-12-10)
@@ -13151,6 +13199,7 @@ to boot. Defaults are the `SPEC` defaults in code.
 | `AI_TRAINING_REALTIME_MODEL`, `AI_TRAINING_REALTIME_VOICE`, `AI_TRAINING_TURN_DETECTION` | the AI customer's voice session (`gpt-realtime-2.1` / `marin` / `semantic_high`; also `semantic_medium`, `server_vad`); uses `OPENAI_API_KEY` | no | [AI Order Training](#sec-ai-training-panel) |
 | `AI_TRAINING_MAX_CALL_SECONDS`, `AI_TRAINING_SILENCE_ASK_SECONDS`, `AI_TRAINING_SILENCE_END_SECONDS`, `AI_TRAINING_CALL_STALE_SECONDS` | call limits (600 / 25 / 20 / 120 s) | no | [AI Order Training](#sec-ai-training-panel) |
 | `AI_TRAINING_SILENCE_WAIT_SECONDS` | 60 — the silence before "are you still there?" after the employee asked the customer to hold on | no | [AI Order Training](#sec-ai-training-prompts) |
+| `AI_TRAINING_TYPING_PAUSE_MS` | 3000 — the typing time the customer leaves after each part of a delivery address (`wait_for_typing`); any word from the employee ends it; 0 = none | no | [AI Order Training](#aot-no-early-hangup) |
 | `AI_TRAINING_REPORT_BANDS`, `AI_TRAINING_REPORT_MIN_COMPLETED` | AI Training Reports' performance bands (`95,85,70`) and the completed, scored attempts a band or a ranking needs (5) — approved 2026-12-10; presentation only | no | [AI Training Reports](#sec-ai-training-reports) |
 | `AI_TRAINING_SYNC_MAX_DATES`, `AI_TRAINING_SYNC_CONCURRENCY` | Original Order sync: widest date range (6 — Order58 refuses 7 since 2026-12-08) and parallel item requests (8) | no | [AI Order Training](#sec-trainee) |
 | `AI_TRAINING_REALTIME_BASE_URL` | voice provider API base (default `https://api.openai.com/v1`); **test-only** — browser tests point it at a local stand-in so no paid call is made | never set in production | [AI Order Training](#sec-ai-training-panel) |
@@ -13834,6 +13883,9 @@ records intent in long docblocks instead, so stale docblocks are the main form o
    Provider Performance are built and tested but hidden (`ReportVisibility`); offering them again is a one-line change.
    The owner's decisions (bands 95/85/70, a minimum of 5 attempts, administrators only, administrator and Login as User
    attempts left out by default) are applied.
+14. **AI Order Training — live check of the call-ending rule and the typing time** (2026-12-10,
+   [§4.18](#aot-no-early-hangup)): the one-check ending rule and the typing time were live-tested on both providers
+   (round 4, 2026-12-10); a real human agent should still try early goodbyes, interruptions and Finish/Hang up.
 
 <a id="sec-status-docs"></a>
 ### 13.7 Statements in older documents that the code contradicts
@@ -14131,6 +14183,7 @@ The same five steps work for every screen: **URL → `routes.php` → `Web/*/Act
 | 2026-12-10 | working tree on `b7b4615` (uncommitted) | Generated by Claude Code for the project owner | AI Order Training [§4.18](#sec-ai-training-prompts): the AI customer's instructions are one file per voice provider (`src/Training/Prompts/Customer/{openai,gemini}/system.md` + `end_call.md`, read by `CustomerPrompt`; order facts shared via `CustomerFacts`; version saved per call in `state_json.prompts`); a human pace in both files (address in parts, phone in groups, patience on "one moment", no restarted answers); the silence before "are you still there?" grows to `AI_TRAINING_SILENCE_WAIT_SECONDS` after a hold-on phrase; Gemini VAD settings `AI_TRAINING_GEMINI_START_SENSITIVITY/_END_SENSITIVITY/_SILENCE_MS` (unset = unchanged); Total Amount on the listing (original total), the per-order results and Testing Results (each attempt's Practice Order total, original total shown separately); section-wise score badges hidden on the training result page (scoring unchanged). No migration. |
 | 2026-12-10 | working tree on `5970461` (uncommitted) | Generated by Claude Code for the project owner | AI Training Reports [§4.19](#sec-ai-training-reports): new read-only module `src/TrainingReports/` (administrators only, `training-reports.*` routes in the administrator group; sidebar entry below AI Order Training and a View Training Reports button) — Overview, Trainee Performance + one person's report, Store Performance + one store's report, Training Attempts, each list exportable as CSV; simplified for managers (8 cards, 3 trends, two short lists; management columns; everyday filters visible, the rest under More filters; full width beside the sidebar); Mistake Analysis and AI Provider Performance kept but hidden (`ReportVisibility`, 404); owner's decisions applied (bands 95/85/70, at least 5 completed attempts, administrator and Login as User attempts left out by default, no serious mistakes shown); metrics from stored data only; migration `M261210120000AddCreatedIndexToTrainingAttempts` (index on `created_at`). |
 | 2026-12-09 | working tree on `4bcb2fa` (uncommitted) | Generated by Claude Code for the project owner | AI Order Training [§4.17](#sec-ai-training-providers): Google Gemini Live (`gemini-4-live`) as a second AI customer voice beside OpenAI (default, unchanged); Setting AI Tool button and AI Tool Settings dialog (per-person choice, `ai_training_preferences`); `ai_training_attempts.ai_provider/ai_model/ai_voice` recorded per attempt (Continue Training and Call Again keep it); provider registry (`App\\Training\\Application\\Voice`), Gemini ephemeral locked tokens (no key or order in the browser), 16/24 kHz PCM over the Live WebSocket (`voice.js`, `voice-pcm-worklet.js`), identical customer instructions; per-call measurements in `state_json.metrics`; provider + model + response time on the result page, provider column and filter on the attempts list; CSP connect-src for the Gemini origin on training pages only; new settings `GEMINI_API_KEY`, `AI_TRAINING_GEMINI_*`. Migration `M261209100000AddAiProviderToTrainingAttempts` (additive, reversible; existing rows = openai, model not recorded). Scoring, lifecycle and permissions unchanged. |
+| 2026-12-10 | working tree on `8ffbdc7` (uncommitted) | Generated by Claude Code for the project owner | AI Order Training [§4.18](#aot-no-early-hangup): call ending like a real call (`EndCallContext`: Practice Order in, the employee ending the call, or a wrap-up with the whole order said / the customer's one objection; otherwise one check, the next request final; the Gemini-only hold removed; the page waits up to 3 s for the employee's transcript); Finish Training always ends a live call; prompts `…-2026-12-10.6`; `wait_for_typing` Gemini-only (`AI_TRAINING_TYPING_PAUSE_MS`, new, 3000), removed for OpenAI after live tests; unfilled `{0}` option placeholders kept out of the order facts. Live rounds 4–6 (31 paid calls). No migration. |
 
 ### 16.1 How to keep this document current
 

@@ -7,8 +7,11 @@ provider has its own instructions, in plain-text files you can edit without touc
 |---|---|---|
 | `openai/system.md` | OpenAI only | The customer's system instructions (`session.instructions`) |
 | `openai/end_call.md` | OpenAI only | The `end_call` tool description |
+| `openai/end_call_refused.md` | OpenAI only | What the customer is told, as `end_call`'s result, when the application asks it to check before hanging up (its next request is final) |
 | `gemini/system.md` | Gemini only | The customer's system instructions (`systemInstruction`), plus section 8 (phone-system notes, `check_read_back`) |
 | `gemini/end_call.md` | Gemini only | The `end_call` tool description |
+| `gemini/end_call_refused.md` | Gemini only | The same check, heard as a `[Phone system: …]` note (Gemini's `end_call` is never answered) |
+| `gemini/wait_for_typing.md` | Gemini only | The `wait_for_typing` tool description (`BLOCKING`): the delivery address in parts, with the employee's typing time between them. OpenAI has no such tool — on live calls it made OpenAI talk *about* the address instead of saying it — and paces the address with its instructions |
 
 Each provider reads **only its own folder**. Change `gemini/system.md` and OpenAI is told exactly what it was told
 before, and the other way round. `CustomerPromptTest::testEditingOneProviderLeavesTheOtherUntouched` checks that.
@@ -28,7 +31,12 @@ before, and the other way round. `CustomerPromptTest::testEditingOneProviderLeav
   - **Gemini:** voice activity detection is `AI_TRAINING_GEMINI_START_SENSITIVITY`, `…_END_SENSITIVITY` and
     `…_SILENCE_MS`. When these are empty, Gemini's default is used. Thinking is `AI_TRAINING_GEMINI_THINKING_LEVEL`.
   - **Both, in the panel:** the silence before "are you still there?" is `AI_TRAINING_SILENCE_ASK_SECONDS`. After the
-    employee says "one moment" or similar, it is `AI_TRAINING_SILENCE_WAIT_SECONDS`.
+    employee says "one moment" or similar, it is `AI_TRAINING_SILENCE_WAIT_SECONDS`. The typing time the Gemini customer
+    leaves after each part of a delivery address is `AI_TRAINING_TYPING_PAUSE_MS` (3000 by default; 0 = none).
+- **Both, in the application (not in these files):** when the AI customer asks to hang up, the server allows it at
+  once if the Practice Order is in, or if the employee has wrapped up and the customer has said every item; otherwise
+  the customer gets ONE check (its provider's `end_call_refused.md`) and its next request is final
+  (`SessionController::tool`, `EndCallContext`).
 - **Gemini's `check_read_back` tool description** lives with its code: `src/Training/Application/Session/ReadBackCheck.php`.
 
 ## Editing a file

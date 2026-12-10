@@ -5,8 +5,10 @@
  *   Setting AI Tool (save Gemini) → Start Training → the server creates a locked single-use token at the stand-in
  *   (POST /v1beta/auth_tokens, the key in a header) → the panel opens the Live WebSocket with it → setup → the
  *   microphone streams 16 kHz PCM → "Hello?" prompt → turns, transcripts, the customer's audio, an interruption,
- *   a read-back checked by the server (check_read_back) → an early end_call held → end_call (handled once, no
- *   tool response) → call-done with the call's measurements → Call Again keeps the
+ *   a read-back checked by the server (check_read_back) → an early end_call REFUSED by the server (no Practice
+ *   Order yet: the line stays open, one phone-system note) → the delivery address in parts with typing time between
+ *   them (wait_for_typing, answered by the page) → the employee's goodbye answered by end_call, refused too (handled
+ *   once, no tool response) → the trainee hangs up → call-done with the call's measurements → Call Again keeps the
  *   attempt's provider even after the setting changed → the order placed during the call → one spoken goodbye
  *   → the result shows the provider and model → Train Again uses the CURRENT setting → refusals and a dropped
  *   connection are explained. Every message is checked against the documented Live API shapes.
@@ -63,6 +65,16 @@ const employee = (text) => {
     ws.send(JSON.stringify({ voiceActivity: { type: 'ACTIVITY_END' } }));
 };
 const sent = (filter) => gemini.received.filter(filter);
+const usage = { promptTokenCount: 1500, responseTokenCount: 120, totalTokenCount: 1620, promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 300 }, { modality: 'TEXT', tokenCount: 1200 }], responseTokensDetails: [{ modality: 'AUDIO', tokenCount: 120 }] };
+// One part of the address, the way a BLOCKING call comes mid-turn: audio, the call, its late transcription — and no
+// turnComplete (the model waits for the answer).
+const addressPart = (text, seconds, callId) => {
+    const ws = gemini.socket;
+    ws.send(JSON.stringify({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: tone(seconds) } }] } } }));
+    ws.send(JSON.stringify({ toolCall: { functionCalls: [{ id: callId, name: 'wait_for_typing', args: {} }] } }));
+    ws.send(JSON.stringify({ serverContent: { outputTranscription: { text } } }));
+};
+const notes = (re) => sent((m) => m.clientContent && re.test(m.clientContent.turns[0].parts[0].text));
 
 const rest = http.createServer((req, res) => {
     let body = '';
@@ -184,7 +196,7 @@ const closeOrder58Tabs = async (browser, keep) => {
     check('the call connected by itself over the Gemini WebSocket', !!live && gemini.tokens.length === 1 && !!gemini.socket, gemini.tokens.length);
     check('the token request carried the key in its header only, single use, one minute to start, the setup locked', token.key === KEY && !token.raw.includes(KEY) && token.body.uses === 1 && !!token.body.newSessionExpireTime && !!token.body.expireTime && !('fieldMask' in token.body), JSON.stringify({ uses: token.body.uses, n: token.body.newSessionExpireTime }));
     const decl = setup.tools[0].functionDeclarations;
-    check('the locked setup: gemini-4-live, the configured voice, audio out, both transcriptions, end_call (non-blocking) and check_read_back (blocking)', setup.model === 'models/gemini-4-live' && setup.generationConfig.responseModalities[0] === 'AUDIO' && !!setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName && !!setup.inputAudioTranscription && !!setup.outputAudioTranscription && decl.length === 2 && decl[0].name === 'end_call' && decl[0].behavior === 'NON_BLOCKING' && decl[1].name === 'check_read_back' && decl[1].behavior === 'BLOCKING', setup.model);
+    check('the locked setup: gemini-4-live, the configured voice, audio out, both transcriptions, end_call (non-blocking), check_read_back and wait_for_typing (blocking)', setup.model === 'models/gemini-4-live' && setup.generationConfig.responseModalities[0] === 'AUDIO' && !!setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName && !!setup.inputAudioTranscription && !!setup.outputAudioTranscription && decl.length === 3 && decl[0].name === 'end_call' && decl[0].behavior === 'NON_BLOCKING' && decl[1].name === 'check_read_back' && decl[1].behavior === 'BLOCKING' && decl[2].name === 'wait_for_typing' && decl[2].behavior === 'BLOCKING', setup.model);
     check('the customer is the shared one: the original order\'s items and the disclosure rules, plus the phone-system note', /Boneless Spare Ribs/.test(instructions) && /FIVE PRIVATE DETAILS/.test(instructions) && /\[Phone system:/.test(instructions), instructions.length + ' chars');
     const connectBody = connectBodies[0] || '';
     check('the browser received only the WebSocket address and names — no key, no order, no customer', /access_token=auth_tokens%2Fe2e-1/.test(connectBody) && !connectBody.includes(KEY) && !/Spare Ribs|Jamie|Riley|FIVE PRIVATE/.test(connectBody), connectBody.slice(0, 160));
@@ -245,27 +257,57 @@ const closeOrder58Tabs = async (browser, keep) => {
     say('Actually, just one, with egg, well done.', 0.5);
     await wait(900);
 
-    console.log('4c. An end_call before the order is submitted is held: the line stays open, nothing is sent to Gemini:');
+    console.log('4c. An end_call right after the read-back (the employee has not wrapped up) gets ONE check: the line stays open, one phone-system note:');
     say('Yes, that\'s right. Thanks, bye!', 0.5, (ws) => { ws.send(JSON.stringify({ toolCall: { functionCalls: [{ id: 'fc-0', name: 'end_call', args: { reason: 'order_complete' } }] } })); });
     await wait(4000);
     check('the early end_call did not hang up (the employee can still say the order is in)', (await p.evaluate(() => window.__aotPanel.state())) === 'live' && !sent((m) => m.toolResponse && m.toolResponse.functionResponses[0].name === 'end_call').length, await panelState(p));
+    const refused = notes(/^\[Phone system: Not hung up yet — check first/);
+    check('…the server asks the customer to check (no wrap-up by the employee yet) ONCE, as a phone-system note in Gemini\'s own words', refused.length === 1 && refused[0].clientContent.turnComplete === true && /haven't placed my order yet/.test(refused[0].clientContent.turns[0].parts[0].text), JSON.stringify(refused.map((m) => m.clientContent.turns[0].parts[0].text.slice(0, 90))));
+    say('Oh, sorry — one more thing, it\'s for delivery.', 0.5);
+    await wait(900);
 
-    console.log('5. end_call: handled once, no tool response, the goodbye heard, the line closed; the call recorded:');
+    console.log('4d. The delivery address in parts: after each part the customer gives the employee time to type (wait_for_typing):');
+    employee('Sure. What is the delivery address?');
+    await wait(300);
+    const typedFrom = Date.now();
+    addressPart('Sure, it\'s 61 Test Avenue.', 0.8, 'wt-1');
+    const wt1 = await until(() => sent((m) => m.toolResponse && m.toolResponse.functionResponses[0].id === 'wt-1')[0], 9000);
+    const waitedMs = Date.now() - typedFrom;
+    const wt1r = wt1 ? wt1.toolResponse.functionResponses[0] : {};
+    check('the part is heard, then about 3 s of typing time — answered once by the page, "go on", never SILENT (the customer continues)', !!wt1 && waitedMs >= 3500 && waitedMs <= 6000 && wt1r.name === 'wait_for_typing' && wt1r.response.result.go_on === true && !('scheduling' in wt1r.response), waitedMs + ' ms ' + JSON.stringify(wt1r).slice(0, 160));
+    const addrLines = await transcript(p);
+    check('the part\'s late transcript joins its own reply — one customer line, no extra reply opened', addrLines.filter((l) => /61 Test Avenue/.test(l)).length === 1 && (await panelState(p)) !== 'Speaking…', JSON.stringify(addrLines.slice(-3)));
+    // The customer goes on by itself with the next part — the employee never said "okay" or "one moment".
+    addressPart('Apartment 2.', 0.5, 'wt-2');
+    await wait(1600);
+    const beforeWords = sent((m) => m.toolResponse && m.toolResponse.functionResponses[0].id === 'wt-2').length;
+    employee('Sorry, which apartment?');
+    const wt2 = await until(() => sent((m) => m.toolResponse && m.toolResponse.functionResponses[0].id === 'wt-2')[0], 1500);
+    check('the employee speaks during the typing time: the wait ends at once ("do not go on") and they are answered instead', beforeWords === 0 && !!wt2 && wt2.toolResponse.functionResponses[0].response.result.go_on === false, JSON.stringify(wt2 ? wt2.toolResponse.functionResponses[0].response.result : null));
+    gemini.socket.send(JSON.stringify({ serverContent: { turnComplete: true }, usageMetadata: usage }));
+    say('Apartment two. Then Freeport, one one five two zero.', 0.6);
+    await wait(900);
+
+    console.log('5. The employee says goodbye before the whole order was said (end_call) — one check: the line stays open; the trainee hangs up; the call recorded:');
     employee('Okay, that\'s all set. Bye!');
     const goodbyeCall = { functionCalls: [{ id: 'fc-1', name: 'end_call', args: { reason: 'employee_asked' } }] };
     say('Thanks, bye!', 0.5, (ws) => { ws.send(JSON.stringify({ toolCall: goodbyeCall })); ws.send(JSON.stringify({ toolCall: goodbyeCall })); });
-    const ended = await until(() => p.evaluate(() => window.__aotPanel.state() === 'ended'), 8000);
+    await wait(3000);
     const responses = sent((m) => m.toolResponse && m.toolResponse.functionResponses[0].name === 'end_call');
-    check('the call ended by itself after the goodbye', !!ended, await panelState(p));
-    // end_call ends the call: no tool response is sent (on a live call one made Gemini start speaking again).
-    check('the repeated end_call is handled once, and no tool response is sent for it (the call simply ends)', responses.length === 0, JSON.stringify(responses.map((r) => r.toolResponse)));
+    const stillLive = (await p.evaluate(() => window.__aotPanel.state())) === 'live';
+    check('an AI hang-up after the employee\'s goodbye, with an item never said, gets a check: the call stays open', stillLive, await panelState(p));
+    // end_call gets no tool response (on a live call one made Gemini start speaking again); one note per employee turn.
+    check('the repeated end_call is handled once — ONE more note (the employee spoke since the last), no tool response', responses.length === 0 && notes(/^\[Phone system: Not hung up yet — check first/).length === 2, JSON.stringify(responses.map((r) => r.toolResponse)) + ' notes=' + notes(/^\[Phone system: Not hung up yet — check first/).length);
+    await p.evaluate(() => window.__aotPanel.endCall());
+    const ended = await until(() => p.evaluate(() => window.__aotPanel.state() === 'ended'), 8000);
+    check('the trainee\'s own Hang up still ends the call at once', !!ended, await panelState(p));
     await until(() => gemini.closes.length >= 1, 3000);
     check('the WebSocket was closed normally (1000)', gemini.closes[0] === 1000, gemini.closes.join(','));
     await wait(1500);
     const saved = JSON.parse(sql("SELECT state_json FROM ai_training_attempts WHERE public_id='" + attempt + "'") || '{}');
     const m1 = (saved.metrics || {})['1'] || {};
-    check('call-done saved the call: ended by the customer, the conversation kept', /^OPEN\|ENDED\|employee_asked\|gemini\|/.test(row(attempt)) && /what can I get you/.test(sql("SELECT transcript_json FROM ai_training_attempts WHERE public_id='" + attempt + "'")), row(attempt));
-    check('the call\'s measurements were stored with the provider and model from the SERVER', m1.provider === 'gemini' && m1.model === 'gemini-4-live' && typeof m1.connectMs === 'number' && m1.turns >= 3 && m1.interruptions >= 1 && m1.toolCalls === 3 && m1.agentLines >= 3 && m1.customerLines >= 3 && m1.usage && m1.usage.reports >= 4 && m1.usage.totalTokens === 1620 * m1.usage.reports && m1.usageScope === 'sum_of_turn_reports', JSON.stringify(m1).slice(0, 260));
+    check('call-done saved the call: ended by the trainee (manual) — not completed — the conversation kept', /^OPEN\|ENDED\|manual\|gemini\|/.test(row(attempt)) && /what can I get you/.test(sql("SELECT transcript_json FROM ai_training_attempts WHERE public_id='" + attempt + "'")), row(attempt));
+    check('the call\'s measurements were stored with the provider and model from the SERVER', m1.provider === 'gemini' && m1.model === 'gemini-4-live' && typeof m1.connectMs === 'number' && m1.turns >= 3 && m1.interruptions >= 1 && m1.toolCalls === 5 && m1.agentLines >= 3 && m1.customerLines >= 3 && m1.usage && m1.usage.reports >= 4 && m1.usage.totalTokens === 1620 * m1.usage.reports && m1.usageScope === 'sum_of_turn_reports', JSON.stringify(m1).slice(0, 260));
 
     console.log('6. Call Again keeps the attempt\'s provider even after the setting changed:');
     sql("UPDATE ai_training_preferences SET ai_provider='openai' WHERE actor_type='ADMIN' AND actor_id=" + adminId);

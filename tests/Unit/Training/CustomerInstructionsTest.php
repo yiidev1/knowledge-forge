@@ -126,6 +126,53 @@ final class CustomerInstructionsTest extends TestCase
     }
 
     /**
+     * Training call, 2026-12-10: the employee said "Anything else?" and "Bye, thank you" before taking any order, and
+     * the customer said goodbye and hung up. The customer's goal is its WHOLE order; an early goodbye, "that's all" or
+     * "your order is complete" is answered from what it has really said — and only then does it hang up.
+     *
+     * @dataProvider providers
+     */
+    public function testTheCustomerNeverEndsTheCallBeforeItsWholeOrder(string $provider): void
+    {
+        $text = self::prompt($provider, self::DELIVERY);
+
+        self::assertStringContainsString('Your reason for calling is to get your WHOLE order taken.', $text);
+        self::assertStringContainsString('Keep track, privately, of what you have actually said so far', $text);
+        self::assertStringContainsString('Never mention this tracking.', $text);
+        // "Anything else?" with nothing ordered yet: say so and start, one item.
+        self::assertStringContainsString('first check your facts against what you have actually said — if you have not', $text);
+        self::assertStringContainsString('that is not a goodbye: then let the employee finish.', $text);
+        // An early goodbye / "that's all" / "your order is complete": corrected ONCE, naturally (owner, 2026-12-10)…
+        self::assertStringContainsString('"your order is complete" BEFORE you have given your whole order, tell them ONCE', $text);
+        self::assertStringContainsString('"Oh, wait — I haven\'t placed my order yet."', $text);
+        self::assertStringContainsString('"One moment, I still have another item."', $text);
+        // …and if the employee still ends the call, the customer accepts it like a real one — never forced on.
+        self::assertStringContainsString('If they still end the call (another goodbye, "sorry, we have to go", "I need to end the call"), accept it like a real customer: one short goodbye ("Okay, thanks, bye.") and end_call with reason employee_asked. Never argue or ask again.', $text);
+        self::assertStringNotContainsString('If the employee clearly ends the call, do the same', $text);
+        self::assertStringNotContainsString('do NOT call end_call', $text);
+        // The customer never runs the call (manual test, 2026-12-10: it asked managing questions).
+        self::assertStringContainsString('You are the customer; the employee runs the call. Never ask them whether they are ready or what comes next, never comment on the call or on what you are doing, and never offer help', $text);
+        // Live round 4: words like "wrap up" in a rule were said back ("Let me just wrap up") — none in the rules now.
+        self::assertStringNotContainsString('wrap up', $text);
+        if ($provider === CustomerPrompt::OPENAI) {
+            // OpenAI read choice labels aloud ("the sauce additional, chopped up") and narrated — its own fixes.
+            self::assertStringContainsString('Say every choice in plain words, never its label from your facts', $text);
+            self::assertStringContainsString('"let me say that clearly", "so you can type it", "before I hang up"', $text);
+            self::assertStringContainsString('Never say that you are giving it in parts or that they can type — just say each part.', $text);
+        } else {
+            // Gemini ordered an item twice and said goodbye to "Anything else?" — its own fixes.
+            self::assertStringContainsString('Order each item of your facts once — never order an item again after you have named it', $text);
+            self::assertStringContainsString('"Anything else?" and "that\'s all" are never the end of the call', $text);
+            self::assertStringNotContainsString("Actually, I haven't ordered yet", $text);
+        }
+        // The application's check is heard in each provider's own way — and never answered with a second goodbye.
+        self::assertStringContainsString($provider === CustomerPrompt::GEMINI
+            ? 'If a note asks you to check before hanging up, do what it says; never say goodbye a second time.'
+            : 'If the phone system asks you to check before hanging up, do what it says, and never say goodbye a second time.', $text);
+        self::assertStringNotContainsString('has not been placed yet', $text);
+    }
+
+    /**
      * The order is reference data inside markers, never instructions; the rules around it decide disclosure.
      *
      * @dataProvider providers
@@ -285,6 +332,16 @@ final class CustomerInstructionsTest extends TestCase
         self::assertStringContainsString('first the house number and street', $text);
         self::assertStringContainsString('If they move on before you have given all of it, give the rest first.', $text);
         self::assertStringContainsString('Repeat only the part they ask for, and spell a street name letter by letter when asked.', $text);
+        // Client, 2026-12-10 ("people need to type, so wait a slight moment"). Gemini: after each part the customer itself
+        // leaves typing time (wait_for_typing) — the employee never has to say "okay" first. OpenAI: no tool (live, it
+        // talked ABOUT the address instead of saying it) — a silent stop after each part, as before.
+        if ($provider === CustomerPrompt::GEMINI) {
+            self::assertStringContainsString('After each part that still has more to come, call wait_for_typing', $text);
+            self::assertStringContainsString('They never have to say "okay" first; if they speak meanwhile, listen and answer them.', $text);
+        } else {
+            self::assertStringNotContainsString('wait_for_typing', $text);
+            self::assertStringContainsString('stopping silently after each so the employee can type it', $text);
+        }
         // The phone number in its natural groups, a group repeated on request, only the wrong part corrected.
         self::assertStringContainsString('Say a phone number slowly, digit by digit, in its natural groups', $text);
         self::assertStringContainsString('if they read it back wrong, correct only the wrong part', $text);

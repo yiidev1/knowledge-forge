@@ -1,0 +1,2 @@
+<!-- The wait_for_typing tool's description for the Google Gemini customer (sent with every call). OpenAI has its own: ../openai/wait_for_typing.md. Versioned with system.md. -->
+Give the employee a moment to type. Call this right after you say ONE part of your delivery address when more parts are still to come, and say nothing more until it answers. Its answer tells you whether to go on with the next part (only the next part) or to answer the employee, who spoke first. Never use it for food, your name, your phone number or anything else.

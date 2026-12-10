@@ -81,7 +81,7 @@ async function status(p, attempt) {
             osc.connect(gain); gain.connect(dest); osc.start();
             window.fake = { pc, gain, dc: null };
             dest.stream.getAudioTracks().forEach((t) => pc.addTrack(t, dest.stream));
-            pc.ondatachannel = (e) => { window.fake.dc = e.channel; e.channel.onmessage = (m) => { try { const ev = JSON.parse(m.data); window.sent.push({ t: Date.now(), type: ev.type, text: (ev.response && ev.response.instructions) || '' }); } catch (x) { /* */ } }; };
+            pc.ondatachannel = (e) => { window.fake.dc = e.channel; e.channel.onmessage = (m) => { try { const ev = JSON.parse(m.data); window.sent.push({ t: Date.now(), type: ev.type, text: (ev.response && ev.response.instructions) || '', bare: ev.type === 'response.create' && !ev.response, callId: (ev.item && ev.item.call_id) || '', output: (ev.item && ev.item.type === 'function_call_output' && ev.item.output) || '' }); } catch (x) { /* */ } }; };
             await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
             await pc.setLocalDescription(await pc.createAnswer());
             await new Promise((r) => { if (pc.iceGatheringState === 'complete') { r(); return; } pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') r(); }); setTimeout(r, 3000); });
@@ -183,14 +183,70 @@ async function status(p, attempt) {
     await press('[aria-label="Unmute microphone"]');
     const unmuted = await ui('[aria-label="Mute microphone"]');
     check('Mute and Unmute switch the microphone button (icon and label)', !!muted && muted.off && !!unmuted && !unmuted.off);
+
+    console.log('2c. An AI hang-up that does not fit the conversation gets one check (its next request is final), and an address part gets typing time:');
+    const sentFrom = async () => peer.evaluate(() => window.sent.length);
+    const sentSince = (n) => peer.evaluate((k) => window.sent.slice(k), n);
+    let mark = await sentFrom();
+    // The reported call: "Bye, thank you" + end_call before any order (no Practice Order file exists yet).
+    await peer.evaluate(() => {
+        window.emit({ type: 'response.created', response: { id: 'rb1' } });
+        window.emit({ type: 'response.output_item.added', item: { type: 'message', id: 'mb1' } });
+        window.emit({ type: 'response.output_audio_transcript.done', item_id: 'mb1', transcript: 'Bye, thank you.' });
+        window.emit({ type: 'response.done', response: { id: 'rb1', status: 'completed', output: [{ type: 'message', id: 'mb1' }, { type: 'function_call', name: 'end_call', call_id: 'eb1', arguments: '{"reason":"employee_asked"}' }] } });
+    });
+    await wait(2500);
+    let since = await sentSince(mark);
+    const refusedOut = since.find((e) => e.type === 'conversation.item.create' && e.callId === 'eb1');
+    const refusal = refusedOut ? JSON.parse(refusedOut.output) : {};
+    const asked = since.filter((e) => e.type === 'response.create');
+    check('an AI hang-up before any order (the reported early "Bye, thank you") gets a check: the call stays live, the microphone on', (await p.evaluate(() => window.__aotPanel.state())) === 'live' && !!(await ui('[aria-label="Mute microphone"]')) && sql("SELECT call_status FROM ai_training_attempts WHERE public_id='" + attempt + "'") === 'IN_CALL', await p.evaluate(() => window.__aotPanel.state()));
+    check('…the check (OpenAI\'s own words) goes back as end_call\'s result and ONE plain reply is asked for — nothing shown to the trainee', refusal.ok === false && refusal.call_continues === true && /^Not hung up yet — check first/.test(refusal.message || '') && !/has not been placed/.test(refusal.message || '') && asked.length === 1 && asked[0].bare && !/check first/.test((await pip(p)) || ''), JSON.stringify(refusal).slice(0, 120) + ' asked=' + asked.length);
+    // The customer goes on with its order (the employee answers) — the call continues normally.
+    await peer.evaluate(() => { window.emit({ type: 'input_audio_buffer.speech_started' }); window.emit({ type: 'input_audio_buffer.speech_stopped' }); });
+    await wait(600);
+    // The delivery address in parts: "61 Test Avenue" (audio), then wait_for_typing.
+    mark = await sentFrom();
+    await peer.evaluate(() => {
+        window.voice(true);
+        window.emit({ type: 'response.created', response: { id: 'ra1' } });
+        window.emit({ type: 'output_audio_buffer.started' });
+        window.emit({ type: 'response.done', response: { id: 'ra1', status: 'completed', output: [{ type: 'message', id: 'ma1' }, { type: 'function_call', name: 'wait_for_typing', call_id: 'wt1', arguments: '{}' }] } });
+    });
+    await wait(900);
+    await peer.evaluate(() => { window.voice(false); window.emit({ type: 'output_audio_buffer.stopped' }); });
+    const heardAt = Date.now();
+    const goOn = await until(async () => (await sentSince(mark)).find((e) => e.callId === 'wt1'), 7000);
+    const typedMs = Date.now() - heardAt;
+    since = await sentSince(mark);
+    check('after an address part: about 3 s of typing time once it has been heard, then "go on" and the next part is asked for', !!goOn && JSON.parse(goOn.output).go_on === true && typedMs >= 2600 && typedMs <= 4800 && since.filter((e) => e.bare).length === 1, typedMs + ' ms ' + (goOn ? goOn.output : '-'));
+    // The employee speaks during the next pause: the wait ends at once, and no next part is asked for over them.
+    mark = await sentFrom();
+    await peer.evaluate(() => window.emit({ type: 'response.done', response: { id: 'ra2', status: 'completed', output: [{ type: 'message', id: 'ma2' }, { type: 'function_call', name: 'wait_for_typing', call_id: 'wt2', arguments: '{}' }] } }));
+    await wait(1000);
+    await peer.evaluate(() => window.emit({ type: 'input_audio_buffer.speech_started' }));
+    const stopped = await until(async () => (await sentSince(mark)).find((e) => e.callId === 'wt2'), 1500);
+    await peer.evaluate(() => window.emit({ type: 'input_audio_buffer.speech_stopped' }));
+    await wait(3500);
+    since = await sentSince(mark);
+    check('…the employee speaks during the typing time: answered "do not go on" at once, and no next part is asked for', !!stopped && JSON.parse(stopped.output).go_on === false && since.filter((e) => e.bare).length === 0, stopped ? stopped.output : '-');
     await press('[aria-label="End call"]');
     await wait(1200);
     const ended = { s: await panelStatus(), again: await ui('.aot-pip__start'), timer: await ui('.aot-pip__timer'), mute: await ui('[aria-label="Mute microphone"]') };
     const saved = sql("SELECT CONCAT_WS('|', call_status, JSON_SEARCH(transcript_json, 'one', 'Hi, I would like to place an order for pickup.') IS NOT NULL, call_started_at IS NOT NULL, JSON_EXTRACT(state_json, '$.connects')) FROM ai_training_attempts WHERE public_id='" + attempt + "'");
     check('End Call → Call ended, the final duration and Call Again (the conversation is saved)', ended.s.text === 'Call ended' && /Call Again/.test(ended.again.text) && !ended.again.hidden && /^\d\d:\d\d$/.test(ended.timer.text) && !ended.timer.hidden && ended.mute.hidden && saved === 'ENDED|1|1|1', JSON.stringify(ended.s) + ' ' + ended.timer.text + ' ' + saved);
+    check('…recorded as the trainee\'s own hang-up — the refused AI goodbye never ended or completed anything', sql("SELECT CONCAT_WS('|', status, call_end_reason) FROM ai_training_attempts WHERE public_id='" + attempt + "'") === 'OPEN|manual', sql("SELECT CONCAT_WS('|', status, call_end_reason) FROM ai_training_attempts WHERE public_id='" + attempt + "'"));
     await pipClick(p, 'Call Again');
     const live2 = await until(() => p.evaluate(() => window.__aotPanel.state() === 'live'));
     check('Call Again connects once more — never two calls at once', !!live2 && connects === 2, String(connects));
+    // The employee insists on ending the call: checked once, the customer's next hang-up is final — never kept on the line.
+    await peer.evaluate(() => window.emit({ type: 'response.done', response: { id: 'rf1', status: 'completed', output: [{ type: 'message', id: 'mf1' }, { type: 'function_call', name: 'end_call', call_id: 'ef1', arguments: '{"reason":"employee_asked"}' }] } }));
+    await wait(1800);
+    const afterCheck = await p.evaluate(() => window.__aotPanel.state());
+    await peer.evaluate(() => window.emit({ type: 'response.done', response: { id: 'rf2', status: 'completed', output: [{ type: 'function_call', name: 'end_call', call_id: 'ef2', arguments: '{"reason":"employee_asked"}' }] } }));
+    const endedByCustomer = await until(() => p.evaluate(() => window.__aotPanel.state() === 'ended'), 8000);
+    await wait(1200);
+    check('the employee insists: one check, then the customer\'s next hang-up ends the call (employee_asked) — the training stays open', afterCheck === 'live' && !!endedByCustomer && sql("SELECT CONCAT_WS('|', status, call_end_reason) FROM ai_training_attempts WHERE public_id='" + attempt + "'") === 'OPEN|employee_asked', afterCheck + ' / ' + sql("SELECT CONCAT_WS('|', status, call_end_reason) FROM ai_training_attempts WHERE public_id='" + attempt + "'"));
     await press('[aria-label="End call"]');
     await wait(800);
     await shot(p, 'panel-call-ended');

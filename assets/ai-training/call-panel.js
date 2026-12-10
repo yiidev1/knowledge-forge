@@ -825,6 +825,7 @@
                 c.employeeSpokeAt = Date.now();
                 activity(me);
                 setState(me, 'Listening…', 'listening');
+                if (c.typingCall && c.answerTyping) { c.answerTyping(); }
                 if (c.ending && !c.orderSubmitted) {
                     window.clearTimeout(c.endTimer);
                     c.ending = false;
@@ -898,6 +899,8 @@
     function tool(me, item, spoke) {
         var args = {};
         try { args = JSON.parse(item.arguments || '{}'); } catch (err) { args = {}; }
+        // A delivery address given in parts: the page itself gives the employee time to type (no server call).
+        if (item.name === 'wait_for_typing') { typingPause(me, item); return; }
         // The customer has said goodbye: the "order placed" prompt must not ask for a second one. A hang-up with
         // nothing said, after the order was placed and before any goodbye (seen on a real call), is not one: the
         // customer is asked for it out loud first.
@@ -906,31 +909,77 @@
         var fields = { name: item.name, reason: args.reason || '' };
         // Gemini's read-back check: what the employee read back, for the server to compare with the order.
         if (item.name === 'check_read_back') { fields.args = item.arguments || '{}'; }
-        request(me.session.urls.tool, 'POST', fields, me.token).then(function (r) {
-            if (!me.call) { return; }
-            if (!r.ok && me.call.metrics) { me.call.metrics.toolFailed(); }
-            var output = (r.data && r.data.output) || { ok: false };
-            send(me, { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify(output) } });
-            // Hang up when the server allows it — and also when the order was already placed during the call (the
-            // attempt is then completed and no longer answers tool calls) or the request failed: prompting the
-            // customer again after a goodbye only made them say goodbye again. Only an explicit refusal (an
-            // earlier scenario with food still to order) keeps the call going.
-            var placed = me.training === 'COMPLETED' || me.call.orderSubmitted;
-            if (item.name === 'end_call' && (r.data.allow || placed || !r.ok)) {
-                if (holdEnd(me, args, spoke)) { return; }
-                // The customer said goodbye: hang up once it has been heard (never cut it off).
-                me.call.ending = true;
-                me.call.endReason = me.call.orderSubmitted ? 'order_submitted' : (args.reason === 'employee_asked' ? 'employee_asked' : 'order_complete');
-                me.call.endDeadline = Date.now() + 15000;
-                // A spoken goodbye is the closing; so is a silent hang-up before the order is in (its goodbye was said
-                // earlier — the instructions say to hang up without a second one). After the order is in, a hang-up
-                // with nothing said since is asked for its one spoken goodbye first.
-                if (silent) { askGoodbye(me, me.call, true); } else if (spoke || !me.call.orderSubmitted) { closing(me); return; }
-                maybeEnd(me);
-                return;
-            }
-            send(me, { type: 'response.create' });
+        // A hang-up is judged by the conversation (see SessionController::tool): what was said, and whether this
+        // request answers the one check the customer was given.
+        if (item.name === 'end_call' && me.call) {
+            // The employee's latest words are often transcribed a second or two after the customer has answered them
+            // (live, 2026-12-10: 2.4 s): wait for them (at most 3 s), or the server judges an older line.
+            var c0 = me.call;
+            var asked = Date.now();
+            (function ready() {
+                if (me.call !== c0) { return; }
+                if (pendingWords(c0) && Date.now() - asked < 3000) { window.setTimeout(ready, 150); return; }
+                endContext(c0, fields);
+                ask();
+            })();
+            return;
+        }
+        ask();
+        function ask() {
+            request(me.session.urls.tool, 'POST', fields, me.token).then(function (r) {
+                if (!me.call) { return; }
+                if (!r.ok && me.call.metrics) { me.call.metrics.toolFailed(); }
+                var output = (r.data && r.data.output) || { ok: false };
+                send(me, { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify(output) } });
+                // Hang up when the order has been placed: the server allows it once the trainee has submitted the
+                // Practice Order (or the order was already found during the call — the attempt is then completed and no
+                // longer answers tool calls). Before that the AI never ends the call (the server's `call_continues`, or
+                // no answer at all): see refuseEnd(). An earlier scenario's own refusal (food still to order) keeps the
+                // call going as before.
+                var placed = me.training === 'COMPLETED' || me.call.orderSubmitted;
+                if (item.name === 'end_call' && !placed && (!r.ok || (!r.data.allow && output.call_continues === true))) {
+                    refuseEnd(me, spoke, r.ok ? output : null);
+                    return;
+                }
+                if (item.name === 'end_call' && (r.data.allow || placed)) {
+                    // The customer said goodbye: hang up once it has been heard (never cut it off).
+                    me.call.ending = true;
+                    me.call.endReason = me.call.orderSubmitted ? 'order_submitted' : (args.reason === 'employee_asked' ? 'employee_asked' : 'order_complete');
+                    me.call.endDeadline = Date.now() + 15000;
+                    // A spoken goodbye is the closing; so is a silent hang-up before the order is in (its goodbye was said
+                    // earlier — the instructions say to hang up without a second one). After the order is in, a hang-up
+                    // with nothing said since is asked for its one spoken goodbye first.
+                    if (silent) { askGoodbye(me, me.call, true); } else if (spoke || !me.call.orderSubmitted) { closing(me); return; }
+                    maybeEnd(me);
+                    return;
+                }
+                send(me, { type: 'response.create' });
+            });
+        }
+    }
+
+    /* The employee's latest words are still being transcribed (their line is still empty). */
+    function pendingWords(c) {
+        for (var i = c.transcript.length - 1; i >= 0; i--) {
+            if (c.transcript[i].role !== 'customer') { return c.transcript[i].text === ''; }
+        }
+        return false;
+    }
+
+    /*
+     * For the server's hang-up rule: everything the customer has said, the employee's latest words, and whether the
+     * customer was asked to check since the employee last spoke — its answer is then final (2026-12-10).
+     */
+    function endContext(c, fields) {
+        var said = [];
+        var heard = '';
+        c.transcript.forEach(function (l) {
+            if (!l.text) { return; }
+            if (l.role === 'customer') { said.push(l.text); } else { heard = l.text; }
         });
+        fields.said = JSON.stringify(said.slice(-80));
+        fields.heard = heard.slice(-500);
+        fields.checked = c.refusedAt && (c.employeeSpokeAt || 0) <= c.refusedAt ? '1' : '';
     }
 
     function isGemini(me) {
@@ -938,21 +987,20 @@
     }
 
     /*
-     * Google Gemini only. On live calls (2026-12-09) Gemini took the confirmed read-back as the end and hung up before
-     * the employee could say the order was in, despite its instructions. So a hang-up it asks for before the order has
-     * been submitted is HELD: the line stays open and the customer answers whatever the employee says next (nothing
-     * is sent to Gemini — answering end_call makes it speak again). The order is checked for every 2 s meanwhile; once
-     * it arrives the call ends the usual way (goodbye). Otherwise the ordinary silence rule bounds it ("are you still
-     * there?", then the hang-up — see tick): a person entering the order may type in silence for a while (live test
-     * 2026-12-10: a 10 s quiet release hung up on an employee who was submitting the order). A hang-up
-     * the employee asked for is never held; Hang up, Finish, Cancel, the time limit, a dropped line and Call Again
-     * are unchanged, and OpenAI calls never come here.
+     * The server asked the customer to check before hanging up (2026-12-10, both providers): the employee had not
+     * wrapped up, or the customer had not said its whole order yet (on a training call an early "Bye, thank you" ended
+     * the call before anything was ordered). The line stays open and the order is looked for every 2 s (as for
+     * Gemini's held hang-up: once it is in, the call ends the usual way, no second goodbye if the customer had the
+     * last word). The customer hears the check in its own provider's words (end_call_refused.md) once per employee
+     * turn and says what it still needs ("Wait, I haven't placed my order yet.") — or, if the employee clearly ends
+     * the call, hangs up again: that request is final (`checked`, see endContext), so an employee who insists is
+     * never kept on the line. An unanswered request (no output) is held silently. Hang up, Finish, Cancel, the
+     * silence and time limits, a dropped line and Call Again end a call exactly as before.
      */
-    function holdEnd(me, args, spoke) {
+    function refuseEnd(me, spoke, output) {
         var c = me.call;
-        if (!c || !isGemini(me) || c.orderSubmitted || me.training === 'COMPLETED' || args.reason === 'employee_asked') { return false; }
+        if (!c) { return; }
         c.held = true;
-        // Said before the employee's next words, so it is not yet the last word (see goodbye()).
         c.saidGoodbye = false;
         if (spoke) {
             c.heldBye = Date.now();
@@ -962,7 +1010,56 @@
         }
         activity(me);
         if (me.polling) { poll(me); }
-        return true;
+        if (!output || (c.refusedAt && (c.employeeSpokeAt || 0) <= c.refusedAt)) { return; }
+        c.refusedAt = Date.now();
+        // OpenAI reads the end_call result just sent and answers on its own instructions; Gemini's end_call is never
+        // answered (voice.js), so it hears the same words as a phone-system note.
+        if (isGemini(me)) {
+            send(me, { type: 'response.create', response: { instructions: String(output.message || '') } });
+        } else {
+            send(me, { type: 'response.create' });
+        }
+    }
+
+    /*
+     * The customer has given one part of its delivery address and more is to come (wait_for_typing — Gemini only since
+     * live round 4; OpenAI paces the address with its instructions — 2026-12-10, client: "people need to type, so wait a
+     * slight moment"). Neither provider can pause in the middle of
+     * speaking, so the pause is here: once the customer's words have been heard and the line has been quiet for the
+     * typing time (limits.typingPauseMs), it is told to go on and gives the next part — without the employee having to
+     * say "one moment". The employee speaking first ends the wait at once and is answered instead (see onEvent).
+     */
+    function typingPause(me, item) {
+        var c = me.call;
+        if (!c) { return; }
+        var started = Date.now();
+        var pause = Math.max(0, Number(me.session.limits.typingPauseMs) || 0);
+        window.clearTimeout(c.typingTimer);
+        c.typingCall = item.call_id;
+        function answer(goOn, note) {
+            if (me.call !== c || c.typingCall !== item.call_id) { return; }
+            c.typingCall = null;
+            window.clearTimeout(c.typingTimer);
+            send(me, { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify({ ok: true, go_on: goOn, note: note }) } });
+            // Gemini's tool is BLOCKING: its answer lets it go on by itself. OpenAI is asked for the next part.
+            if (goOn && !isGemini(me)) { send(me, { type: 'response.create' }); }
+        }
+        c.answerTyping = function () { answer(false, 'The employee is talking: listen and answer them.'); };
+        (function check() {
+            if (me.call !== c || c.typingCall !== item.call_id) { return; }
+            if (c.closing || c.ending) {
+                // The call is ending: nothing more of the address is asked for. Gemini is left unanswered — an answer
+                // would let it speak on as the line closes, and its next prompt drops the pending call anyway.
+                if (isGemini(me)) { c.typingCall = null; } else { answer(false, 'The call is ending.'); }
+                return;
+            }
+            var quietSince = Math.max(c.lastActivity || 0, started);
+            if (!c.aiSpeaking && !c.userSpeaking && !c.responding && Date.now() - quietSince >= pause) {
+                answer(true, 'Go on: say only the next part of the address, nothing else.');
+                return;
+            }
+            c.typingTimer = window.setTimeout(check, 150);
+        })();
     }
 
     /* Each second while a hang-up is held: look for the order (every 2 s). The silence rule in tick still applies. */
@@ -1207,6 +1304,8 @@
         me.call = null;
         window.clearTimeout(c.endTimer);
         window.clearTimeout(c.helloTimer);
+        window.clearTimeout(c.typingTimer);
+        c.typingCall = null;
         window.clearInterval(c.beat);
         if (me.pip && !me.pip.closed) { me.pip.clearInterval(c.timer); }
         try { if (c.dc) { c.dc.close(); } } catch (e) { /* closed */ }
@@ -1281,9 +1380,11 @@
     }
 
     function finish(me, manual) {
+        // A press always ends a live call first (2026-12-10: pressed while the order was being checked by the poll,
+        // or during the goodbye after a placed order, it returned here and the call stayed connected).
+        if (manual && me.call) { hangUp(me, '', 'finish'); }
         if (me.finishing || me.training === 'COMPLETED') { return Promise.resolve(); }
         me.finishing = true;
-        if (manual && me.call) { hangUp(me, '', 'finish'); }
         me.ui.finish.disabled = true;
         if (manual) { orderStatus(me, 'Checking your Practice Order…'); }
         return request(me.session.urls.finish, 'POST', {}, me.token).then(function (r) {
@@ -1365,8 +1466,12 @@
             return;
         }
         // Spoken only (no tool): the panel closes the line once the goodbye has been heard.
+        // OpenAI said the instruction back on a live call ("Let me just say a quick goodbye." — 2026-12-10): its own
+        // wording gives the goodbye's words, not the action. Gemini keeps the wording it handled well.
         send(me, { type: 'response.create', response: {
-            instructions: 'The employee has just placed your order. Say one short, natural goodbye out loud in your own words (for example "Thank you, have a nice day!") and nothing else.',
+            instructions: isGemini(me)
+                ? 'The employee has just placed your order. Say one short, natural goodbye out loud in your own words (for example "Thank you, have a nice day!") and nothing else.'
+                : 'Your order is in. Your whole reply is a short goodbye in your own words, like "Great, thank you, bye!"',
             tool_choice: 'none',
         } });
         c.goodbyeAsked = Date.now();

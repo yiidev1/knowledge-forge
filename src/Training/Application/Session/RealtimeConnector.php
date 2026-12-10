@@ -47,6 +47,12 @@ final readonly class RealtimeConnector
 {
     public const TOOL_NEXT_ITEM = 'next_order_item';
     public const TOOL_END_CALL = 'end_call';
+    /**
+     * A delivery address given in parts: the page answers it after the employee's typing time. Gemini only — on live
+     * OpenAI calls (2026-12-10) the tool made the customer talk ABOUT the address ("I'll give it in parts so you can
+     * type it") instead of saying it, so OpenAI keeps its own instructions-only pacing.
+     */
+    public const TOOL_WAIT_FOR_TYPING = 'wait_for_typing';
 
     public function __construct(
         private ClientInterface $http,

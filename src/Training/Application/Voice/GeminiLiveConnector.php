@@ -211,6 +211,13 @@ final readonly class GeminiLiveConnector implements VoiceProviderInterface
                     'description' => ReadBackCheck::DESCRIPTION,
                     'behavior' => 'BLOCKING',
                     'parameters' => ReadBackCheck::parameters(),
+                ], [
+                    // A delivery address given in parts: BLOCKING, so the customer really stops after a part — the
+                    // page answers once the employee has had time to type (voice.js hands the call over mid-turn). An
+                    // employee who speaks first is simply answered: Gemini drops a pending call when new speech comes.
+                    'name' => RealtimeConnector::TOOL_WAIT_FOR_TYPING,
+                    'description' => $prompts->waitForTypingDescription(CustomerPrompt::GEMINI),
+                    'behavior' => 'BLOCKING',
                 ]],
             ]],
             'realtimeInputConfig' => ['activityHandling' => 'START_OF_ACTIVITY_INTERRUPTS']

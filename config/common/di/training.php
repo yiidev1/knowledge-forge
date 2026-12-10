@@ -126,6 +126,7 @@ return [
             'silenceEndSeconds' => (int) $training['silenceEndSeconds'],
             'silenceWaitSeconds' => (int) ($training['silenceWaitSeconds'] ?? 60),
             'callStaleSeconds' => (int) ($training['callStaleSeconds'] ?? 120),
+            'typingPauseMs' => (int) ($training['typingPauseMs'] ?? 3000),
         ],
     ],
     App\Training\Web\IndexAction::class => [

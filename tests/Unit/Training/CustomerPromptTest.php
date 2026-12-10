@@ -16,6 +16,7 @@ use function copy;
 use function file_get_contents;
 use function file_put_contents;
 use function is_dir;
+use function is_file;
 use function mkdir;
 use function rmdir;
 use function sys_get_temp_dir;
@@ -81,7 +82,42 @@ final class CustomerPromptTest extends TestCase
             $description = $prompts->endCallDescription($provider);
             self::assertStringStartsWith('Hang up the phone.', $description);
             self::assertStringNotContainsString('<!--', $description);
+            // 2026-12-10: employee_asked only after one objection, or when the employee says they must end the call.
+            self::assertStringContainsString('only after you have told them once that you still have your order and they still end it', $description);
+            self::assertStringNotContainsString('or when the employee clearly ends the call', $description);
+
+            // What the customer hears when the application refuses an early hang-up, and the typing-pause tool.
+            $refused = $prompts->endCallRefused($provider);
+            self::assertStringStartsWith('Not hung up yet — check first.', $refused);
+            self::assertStringContainsString("I haven't placed my order yet.", $refused);
+            // Never a claim about the Practice Order (it made the customer ask "have you placed my order?").
+            self::assertStringNotContainsString('has not been placed', $refused);
+            self::assertStringNotContainsString('<!--', $refused);
         }
+        // The typing-pause tool is Gemini's only (BLOCKING: it waits for the page's answer); OpenAI has no such file.
+        $typing = $prompts->waitForTypingDescription(CustomerPrompt::GEMINI);
+        self::assertStringContainsString('delivery address', $typing);
+        self::assertStringContainsString('Never use it for food, your name, your phone number or anything else.', $typing);
+        self::assertStringContainsString('say nothing more until it answers', $typing);
+        self::assertStringNotContainsString('<!--', $typing);
+        self::assertFileDoesNotExist(CustomerPrompt::DIRECTORY . '/openai/wait_for_typing.md');
+    }
+
+    /** The refusal and the typing-pause tool are per provider too: editing OpenAI's leaves Gemini's as it was. */
+    public function testTheRefusalAndTypingFilesArePerProvider(): void
+    {
+        $shipped = new CustomerPrompt();
+        $dir = $this->copyOfThePrompts();
+        file_put_contents($dir . '/openai/end_call_refused.md', file_get_contents($dir . '/openai/end_call_refused.md') . "TEST: OpenAI only.\n");
+        $edited = new CustomerPrompt($dir);
+
+        self::assertStringEndsWith('TEST: OpenAI only.', $edited->endCallRefused(CustomerPrompt::OPENAI));
+        self::assertSame($shipped->endCallRefused(CustomerPrompt::GEMINI), $edited->endCallRefused(CustomerPrompt::GEMINI));
+        self::assertSame($shipped->waitForTypingDescription(CustomerPrompt::GEMINI), $edited->waitForTypingDescription(CustomerPrompt::GEMINI));
+
+        unlink($dir . '/gemini/end_call_refused.md');
+        $this->expectException(RuntimeException::class);
+        $edited->endCallRefused(CustomerPrompt::GEMINI);
     }
 
     /** A change to OpenAI's file changes nothing for Gemini — and the other way round. */
@@ -103,6 +139,21 @@ final class CustomerPromptTest extends TestCase
         self::assertStringNotContainsString('TEST: a Gemini-only rule.', $edited->system(CustomerPrompt::OPENAI, self::SCENARIO));
         // The shipped files themselves were not touched.
         self::assertSame($openaiBefore, $shipped->system(CustomerPrompt::OPENAI, self::SCENARIO));
+    }
+
+    /**
+     * Live 2026-12-10: a real order's option "Change Sauce to {0}" (a value Order58 never filled in) made one customer
+     * say "change the sauce to zero" and the other invent "brown sauce". The empty placeholder is not part of the facts.
+     */
+    public function testAnUnfilledMenuPlaceholderIsNeverPartOfTheFacts(): void
+    {
+        $facts = CustomerFacts::block(['version' => 2, 'orderType' => 'pickup', 'items' => [
+            ['qty' => 1, 'name' => 'Plain Broccoli w. Garlic Sauce', 'details' => ['Default / Change Sauce: Change Sauce to {0}', 'Size: {1}', 'Add / Extra: Add egg']],
+        ]]);
+
+        self::assertStringContainsString('choices for THIS item: Default / Change Sauce: Change Sauce (which one is not on your order — never name one); Add / Extra: Add egg', $facts);
+        self::assertStringNotContainsString('{', $facts);
+        self::assertStringNotContainsString('Size:', $facts);
     }
 
     /** A missing or broken file stops the call with a clear error; never the other provider's text instead. */
@@ -138,8 +189,10 @@ final class CustomerPromptTest extends TestCase
 
         foreach (['openai', 'gemini'] as $provider) {
             mkdir($this->copy . '/' . $provider, 0700, true);
-            foreach (['system.md', 'end_call.md'] as $file) {
-                copy(CustomerPrompt::DIRECTORY . '/' . $provider . '/' . $file, $this->copy . '/' . $provider . '/' . $file);
+            foreach (['system.md', 'end_call.md', 'end_call_refused.md', 'wait_for_typing.md'] as $file) {
+                if (is_file(CustomerPrompt::DIRECTORY . '/' . $provider . '/' . $file)) {
+                    copy(CustomerPrompt::DIRECTORY . '/' . $provider . '/' . $file, $this->copy . '/' . $provider . '/' . $file);
+                }
             }
         }
 

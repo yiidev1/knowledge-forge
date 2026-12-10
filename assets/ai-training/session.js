@@ -223,8 +223,10 @@
                 if (call.closing) { break; }
                 call.userSpeaking = true;
                 call.heardEmployee = true;
+                call.employeeSpokeAt = Date.now();
                 activity();
                 setState('Listening…', 'listening');
+                if (call.typingCall && call.answerTyping) { call.answerTyping(); }
                 if (call.ending) {
                     // The trainee is still talking: the customer stays on the line.
                     window.clearTimeout(call.endTimer);
@@ -284,9 +286,34 @@
     function tool(item) {
         var args = {};
         try { args = JSON.parse(item.arguments || '{}'); } catch (err) { args = {}; }
+        // A delivery address given in parts: this page gives the employee time to type (see call-panel.js).
+        if (item.name === 'wait_for_typing') { typingPause(item); return; }
         var fields = { name: item.name, reason: args.reason || '' };
         // Gemini's read-back check: what the employee read back, for the server to compare with the order.
         if (item.name === 'check_read_back') { fields.args = item.arguments || '{}'; }
+        // A hang-up is judged by the conversation (as on the floating panel, see call-panel.js endContext): what the
+        // customer said, the employee's latest words (waited for, at most 3 s, while still being transcribed) and
+        // whether this request answers the one check the customer was given.
+        var c0 = call;
+        var asked = Date.now();
+        (function ready() {
+            if (item.name !== 'end_call') { ask(); return; }
+            if (call !== c0) { return; }
+            var said = [];
+            var heard = '';
+            var pending = false;
+            c0.transcript.forEach(function (l) {
+                if (l.role === 'customer') { if (l.text) { said.push(l.text); } return; }
+                pending = l.text === '';
+                if (l.text) { heard = l.text; }
+            });
+            if (pending && Date.now() - asked < 3000) { window.setTimeout(ready, 150); return; }
+            fields.said = JSON.stringify(said.slice(-80));
+            fields.heard = heard.slice(-500);
+            fields.checked = c0.refusedAt && (c0.employeeSpokeAt || 0) <= c0.refusedAt ? '1' : '';
+            ask();
+        })();
+        function ask() {
         post(urls.tool, fields).then(function (r) {
             if (!call) { return; }
             if (!r.ok && call.metrics) { call.metrics.toolFailed(); }
@@ -299,14 +326,54 @@
                 call.endReason = args.reason === 'employee_asked' ? 'employee_asked' : 'order_complete';
                 call.endDeadline = Date.now() + 15000;
                 // The customer's goodbye is its last word (as on the floating panel): nothing the employee says
-                // reaches the AI any more. Not for Gemini's own order_complete — this page cannot see the order
-                // arrive, and Gemini has ended calls early, so speaking still keeps the line open there.
-                if (provider.id !== 'gemini' || args.reason === 'employee_asked') { closing(); return; }
-                maybeEnd();
+                // reaches the AI any more. The server has judged the hang-up by the conversation (both providers).
+                closing();
+                return;
+            }
+            if (item.name === 'end_call' && output.call_continues === true) {
+                // Refused before the Practice Order is in (the server's rule, 2026-12-10): the call goes on and the
+                // customer says what it still needs — once per employee turn, so nothing loops (see call-panel.js).
+                if (call.refusedAt && (call.employeeSpokeAt || 0) <= call.refusedAt) { return; }
+                call.refusedAt = Date.now();
+                send(provider.id === 'gemini'
+                    ? { type: 'response.create', response: { instructions: String(output.message || '') } }
+                    : { type: 'response.create' });
                 return;
             }
             send({ type: 'response.create' });
         });
+        }
+    }
+
+    /* One part of a delivery address given, more to come: answer once the employee has had time to type (call-panel.js). */
+    function typingPause(item) {
+        if (!call) { return; }
+        var c = call;
+        var started = Date.now();
+        var pause = Math.max(0, Number(limits.typingPauseMs) || 0);
+        window.clearTimeout(c.typingTimer);
+        c.typingCall = item.call_id;
+        function answer(goOn, note) {
+            if (call !== c || c.typingCall !== item.call_id) { return; }
+            c.typingCall = null;
+            window.clearTimeout(c.typingTimer);
+            send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify({ ok: true, go_on: goOn, note: note }) } });
+            if (goOn && provider.id !== 'gemini') { send({ type: 'response.create' }); }
+        }
+        c.answerTyping = function () { answer(false, 'The employee is talking: listen and answer them.'); };
+        (function check() {
+            if (call !== c || c.typingCall !== item.call_id) { return; }
+            if (c.closing || c.ending) {
+                if (provider.id === 'gemini') { c.typingCall = null; } else { answer(false, 'The call is ending.'); }
+                return;
+            }
+            var quietSince = Math.max(c.lastActivity || 0, started);
+            if (!c.aiSpeaking && !c.userSpeaking && !c.responding && Date.now() - quietSince >= pause) {
+                answer(true, 'Go on: say only the next part of the address, nothing else.');
+                return;
+            }
+            c.typingTimer = window.setTimeout(check, 150);
+        })();
     }
 
     /* After the customer's last words (see call-panel.js closing()): the microphone stops reaching the AI. */
@@ -537,6 +604,7 @@
         window.clearInterval(me.beat);
         window.clearTimeout(me.endTimer);
         window.clearTimeout(me.helloTimer);
+        window.clearTimeout(me.typingTimer);
         try { if (me.dc) { me.dc.close(); } } catch (e) { /* closed */ }
         try { if (me.pc) { me.pc.close(); } } catch (e) { /* closed */ }
         var providerStats = me.transport && me.transport.stats ? me.transport.stats() : null;

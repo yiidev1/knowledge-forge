@@ -78,6 +78,8 @@
         var seq = 0;
         var resp = null;
         var lastResp = null;
+        // A customer reply that wait_for_typing ended mid-turn (see onToolCall): its late words still belong to it.
+        var pausedResp = null;
         var user = null;
         var lastUser = null;
         var seenCalls = {};
@@ -146,6 +148,7 @@
                 return user;
             }
             user = { id: id('emp_'), text: '', interim: '', stopped: false, shown: false };
+            pausedResp = null;
             emit({ type: 'input_audio_buffer.speech_started' });
             emit({ type: 'input_audio_buffer.committed', item_id: user.id });
             return user;
@@ -191,6 +194,7 @@
         /* ---- the customer's turns ---- */
         function startResp() {
             if (resp) { return resp; }
+            if (pausedResp) { return pausedResp; }
             stopUser();
             resp = { id: id('cus_'), audio: false, text: '', calls: [], cancelled: false, announced: false };
             emit({ type: 'response.created', response: { id: resp.id } });
@@ -203,6 +207,7 @@
 
         function finishResp() {
             var r = resp;
+            pausedResp = null;
             if (r) {
                 resp = null;
                 lastResp = r;
@@ -223,7 +228,14 @@
                 seenCalls[fc.id] = true;
                 callNames[fc.id] = String(fc.name || '');
                 var item = { type: 'function_call', name: String(fc.name || ''), call_id: String(fc.id), arguments: JSON.stringify(fc.args || {}) };
-                if (resp) { resp.calls.push(item); return; }
+                if (resp) {
+                    resp.calls.push(item);
+                    // wait_for_typing is BLOCKING: the model stops mid-turn until it is answered, so this turn would
+                    // not complete — the address part said so far is the customer's reply now, and the page answers
+                    // the call once it has been heard and the employee has had time to type.
+                    if (item.name === 'wait_for_typing') { var said = resp; finishResp(); pausedResp = said; }
+                    return;
+                }
                 // Arriving just after its turn: it belongs to the words the customer just said (a goodbye).
                 var spoke = lastResp && (lastResp.audio || lastResp.text !== '') && Date.now() - lastResp.endedAt < 3000;
                 emit({ type: 'response.done', response: { id: id('tool_'), status: 'completed', output: spoke ? [{ type: 'message', id: lastResp.id }, item] : [item] } });
@@ -377,15 +389,17 @@
                     var callId = e.item.call_id;
                     if (!callId || answeredCalls[callId]) { return; } // answered once
                     answeredCalls[callId] = true;
+                    // The customer goes on after its typing pause: what it says next is a new reply.
+                    if (callNames[callId] === 'wait_for_typing') { pausedResp = null; }
                     // end_call ends the call: a tool response would only make the model speak again as the line
                     // closes (seen on a live call — "Yes, that's…" restarted). The page hangs up; nothing is sent.
                     if (callNames[callId] === 'end_call') { return; }
                     var result;
                     try { result = JSON.parse(e.item.output); } catch (x) { result = { output: String(e.item.output || '') }; }
                     var response = { result: result };
-                    // check_read_back (BLOCKING) is what the customer answers the employee with; any other tool's result
-                    // never prompts another reply.
-                    if (o.toolScheduling && callNames[callId] !== 'check_read_back') { response.scheduling = 'SILENT'; }
+                    // check_read_back (BLOCKING) is what the customer answers the employee with, and wait_for_typing
+                    // (BLOCKING) tells it to go on with its address; any other tool's result never prompts another reply.
+                    if (o.toolScheduling && callNames[callId] !== 'check_read_back' && callNames[callId] !== 'wait_for_typing') { response.scheduling = 'SILENT'; }
                     sendJson({ toolResponse: { functionResponses: [{ id: callId, name: callNames[callId] || 'end_call', response: response }] } });
                 }
             },

@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace App\Training\Application\Prompt;
 
 use function array_filter;
+use function array_map;
 use function array_values;
 use function implode;
 use function is_array;
 use function is_scalar;
 use function is_string;
+use function preg_replace;
+use function str_ends_with;
 use function trim;
 
 /**
@@ -47,7 +50,7 @@ final class CustomerFacts
             $qty = $item['qty'] ?? 1;
             $line = (++$number) . '. ' . trim(is_scalar($item['name'] ?? null) ? (string) $item['name'] : 'item') . ' — quantity ' . (is_scalar($qty) ? (string) $qty : '1');
             /** @var list<string> $details */
-            $details = array_values(array_filter((array) ($item['details'] ?? []), 'is_string'));
+            $details = array_values(array_filter(array_map(self::withoutPlaceholder(...), array_filter((array) ($item['details'] ?? []), 'is_string')), static fn(string $d): bool => $d !== ''));
             $line .= $details === [] ? ' (no choices)' : "\n   choices for THIS item: " . implode('; ', $details);
             $order[] = $line;
         }
@@ -70,6 +73,22 @@ final class CustomerFacts
         $facts[] = $note !== null ? '- A note for the restaurant: "' . $note . '".' : '- A note for the restaurant: none.';
 
         return "<<<ORDER FACTS\n" . implode("\n", $facts) . "\nItems:\n" . implode("\n", $order) . "\nORDER FACTS>>>";
+    }
+
+    /**
+     * A menu option whose value Order58 never filled in ("Default / Change Sauce: Change Sauce to {0}") is said without
+     * the empty placeholder ("…: Change Sauce"): live 2026-12-10, one customer said "change the sauce to zero" and the
+     * other invented "brown sauce".
+     */
+    private static function withoutPlaceholder(string $detail): string
+    {
+        $clean = trim(preg_replace('/\s*(?:\b(?:to|with|for|as)\s*)?\{\d*\}/i', '', $detail) ?? $detail);
+
+        if (str_ends_with($clean, ':')) {
+            return ''; // nothing left after its label: no choice at all
+        }
+
+        return $clean === trim($detail) ? $clean : $clean . ' (which one is not on your order — never name one)';
     }
 
     /** @param array<string, mixed> $scenario */

@@ -99,11 +99,17 @@ final class VoiceProvidersTest extends TestCase
         self::assertSame((new CustomerPrompt())->endCallDescription(CustomerPrompt::GEMINI), $tool['description']);
         self::assertSame('NON_BLOCKING', $tool['behavior']);
         self::assertSame(['order_complete', 'employee_asked'], $tool['parameters']['properties']['reason']['enum']);
-        self::assertCount(2, $setup['tools'][0]['functionDeclarations'], 'end_call and the Gemini-only read-back check');
+        self::assertCount(3, $setup['tools'][0]['functionDeclarations'], 'end_call, the Gemini-only read-back check and wait_for_typing');
         $check = $setup['tools'][0]['functionDeclarations'][1];
         self::assertSame(ReadBackCheck::TOOL, $check['name']);
         self::assertSame('BLOCKING', $check['behavior'], 'the customer waits for the comparison before answering');
         self::assertSame(['items', 'whole_order'], $check['parameters']['required']);
+        // A delivery address in parts (2026-12-10): BLOCKING, so the customer really stops until the page answers.
+        $typing = $setup['tools'][0]['functionDeclarations'][2];
+        self::assertSame('wait_for_typing', $typing['name']);
+        self::assertSame('BLOCKING', $typing['behavior']);
+        self::assertSame((new CustomerPrompt())->waitForTypingDescription(CustomerPrompt::GEMINI), $typing['description']);
+        self::assertArrayNotHasKey('parameters', $typing);
         self::assertStringContainsString('check_read_back', $text);
         self::assertSame('{}', json_encode($setup['inputAudioTranscription']));
         self::assertSame('{}', json_encode($setup['outputAudioTranscription']));
@@ -233,6 +239,8 @@ final class VoiceProvidersTest extends TestCase
         // OpenAI's OWN instructions file and end_call description; the call carries their version for the record.
         self::assertSame((new CustomerPrompt())->system(CustomerPrompt::OPENAI, self::SCENARIO), $session['instructions']);
         self::assertSame((new CustomerPrompt())->endCallDescription(CustomerPrompt::OPENAI), $session['tools'][0]['description']);
+        // OpenAI has no wait_for_typing tool (live 2026-12-10: it talked ABOUT the address instead of saying it).
+        self::assertCount(1, $session['tools']);
         self::assertSame((new CustomerPrompt())->version(CustomerPrompt::OPENAI), $connection->promptVersion);
         self::assertSame('https://api.openai.com/v1/realtime/calls', (string) $this->history[1]['request']->getUri());
     }

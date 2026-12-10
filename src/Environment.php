@@ -290,6 +290,10 @@ final class Environment
         'AI_TRAINING_GEMINI_START_SENSITIVITY' => ['type' => 'enum', 'default' => '', 'values' => ['LOW', 'HIGH']],
         'AI_TRAINING_GEMINI_END_SENSITIVITY' => ['type' => 'enum', 'default' => '', 'values' => ['LOW', 'HIGH']],
         'AI_TRAINING_GEMINI_SILENCE_MS' => ['type' => 'int', 'default' => 0, 'min' => 0, 'max' => 5000],
+        // The customer gives a delivery address in parts and, after each part, leaves the employee this long to type
+        // before giving the next one by itself (Gemini's `wait_for_typing` tool; OpenAI has none). Any word from the employee
+        // ends the wait at once. 0 = no extra typing time: the customer goes on with the next part straight away.
+        'AI_TRAINING_TYPING_PAUSE_MS' => ['type' => 'int', 'default' => 3000, 'min' => 0, 'max' => 10000],
         // AI Training Reports: the performance bands (lower bounds of Excellent, Good and Needs Improvement, in
         // percent, descending; below the last = Requires Training) and the completed, scored attempts a person needs
         // before any band is shown or they are ranked (fewer = "Insufficient data"). Approved by the owner on
