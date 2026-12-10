@@ -30,18 +30,21 @@
 .aot-table { width: 100%; table-layout: fixed; }
 .aot-table th, .aot-table td { vertical-align: middle; }
 /* Five columns on the staff mount; the agent mount adds Score and Call Time before Results. Each set is 100%. */
-.aot-col-order { width: 16%; }
-.aot-col-store { width: 30%; }
-.aot-col-type { width: 12%; }
-.aot-col-train { width: 22%; }
-.aot-col-results { width: 20%; }
-.aot-table--scored .aot-col-order { width: 14%; }
-.aot-table--scored .aot-col-store { width: 23%; }
-.aot-table--scored .aot-col-type { width: 10%; }
-.aot-table--scored .aot-col-train { width: 19%; }
-.aot-table--scored .aot-col-score { width: 9%; }
+.aot-col-order { width: 15%; }
+.aot-col-store { width: 26%; }
+.aot-col-type { width: 11%; }
+.aot-col-total { width: 12%; }
+.aot-col-train { width: 19%; }
+.aot-col-results { width: 17%; }
+.aot-table--scored .aot-col-order { width: 13%; }
+.aot-table--scored .aot-col-store { width: 19%; }
+.aot-table--scored .aot-col-type { width: 9%; }
+.aot-table--scored .aot-col-total { width: 10%; }
+.aot-table--scored .aot-col-train { width: 17%; }
+.aot-table--scored .aot-col-score { width: 8%; }
 .aot-table--scored .aot-col-time { width: 10%; }
-.aot-table--scored .aot-col-results { width: 15%; }
+.aot-table--scored .aot-col-results { width: 14%; }
+.aot-amount { font-variant-numeric: tabular-nums; }
 .aot-train-cell .aot-stage { margin-left: 0; }
 /*
  * Narrow lists (a small window, a phone, a high browser zoom): each order becomes a compact card — label above

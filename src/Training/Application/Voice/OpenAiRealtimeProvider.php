@@ -56,6 +56,8 @@ final readonly class OpenAiRealtimeProvider implements VoiceProviderInterface
 
     public function connect(array $scenario, string $model, string $voice, string $requestBody): VoiceConnection
     {
-        return new VoiceConnection('application/sdp', $this->connector->answer($requestBody, $scenario, $model, $voice));
+        $version = (int) ($scenario['version'] ?? 1) >= 2 ? $this->connector->promptVersion() : null;
+
+        return new VoiceConnection('application/sdp', $this->connector->answer($requestBody, $scenario, $model, $voice), $version);
     }
 }

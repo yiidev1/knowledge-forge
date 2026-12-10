@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Order58\Web\CaseOrders\CaseOrderSyncAsset;
 use App\Order58\Web\CaseOrders\CaseOrderSyncViews;
+use App\OrderTesting\Web\MoneyDisplay;
 use App\Training\Domain\OrderSource;
 use App\Training\Domain\OrderTypeLabel;
 use App\Training\Domain\Readiness;
@@ -66,6 +67,12 @@ $first = $total === 0 ? 0 : $query->offset() + 1;
 $last = min($total, $query->offset() + $query->perPage);
 // The Score column is the agent mount's only: there the list is the reader's own training.
 $showScore = $surface->agentScope;
+// An amount as the comparison pages print it (two decimals, rounded on the stored digits), in dollars; none: a dash.
+$money = static function (?string $value): string {
+    $shown = MoneyDisplay::amount($value);
+
+    return $shown === null ? '—' : '$' . Html::encode($shown);
+};
 // Setting AI Tool: the reader's own AI voice provider for new trainings.
 $currentProvider = $aiProviders['providers'][0];
 foreach ($aiProviders['providers'] as $candidate) {
@@ -180,7 +187,7 @@ foreach ($aiProviders['providers'] as $candidate) {
     <div class="table-wrap aot-table-wrap">
         <table class="table aot-table<?= $showScore ? ' aot-table--scored' : '' ?>">
             <colgroup>
-                <col class="aot-col-order"><col class="aot-col-store"><col class="aot-col-type"><col class="aot-col-train">
+                <col class="aot-col-order"><col class="aot-col-store"><col class="aot-col-type"><col class="aot-col-total"><col class="aot-col-train">
                 <?php if ($showScore): ?><col class="aot-col-score"><col class="aot-col-time"><?php endif; ?>
                 <col class="aot-col-results">
             </colgroup>
@@ -189,6 +196,7 @@ foreach ($aiProviders['providers'] as $candidate) {
                     <th scope="col">Order</th>
                     <th scope="col">Store</th>
                     <th scope="col">Type</th>
+                    <th scope="col" title="The original order's final total, as Order58 recorded it">Total Amount</th>
                     <th scope="col">Training</th>
                     <?php if ($showScore): ?>
                         <th scope="col">Score</th>
@@ -200,7 +208,7 @@ foreach ($aiProviders['providers'] as $candidate) {
             <tbody>
                 <?php if ($rows === []): ?>
                     <tr>
-                        <td colspan="<?= $showScore ? 7 : 5 ?>" class="aot-empty">
+                        <td colspan="<?= $showScore ? 8 : 6 ?>" class="aot-empty">
                             <?php if ($query->source === OrderSource::Original && $query->store === null && $query->orderNumber === null && $query->dateFrom === null && $query->dateTo === null && $query->type === null): ?>
                                 No Original Orders have been synchronised yet.<?= $surface->canSync ? ' Use “Sync Order58 Original Orders” to fetch a store\'s orders.' : '' ?>
                             <?php else: ?>
@@ -230,6 +238,7 @@ foreach ($aiProviders['providers'] as $candidate) {
                         </td>
                         <td data-label="Store"><?= Html::encode($order->storeName !== '' ? $order->storeName : 'Store #' . $order->accountId) ?></td>
                         <td data-label="Type"><?= Html::encode(OrderTypeLabel::label($order->type)) ?></td>
+                        <td class="aot-nowrap aot-amount" data-label="Total Amount" data-aot-total><?= $money($order->totalAmount) ?></td>
                         <td class="aot-train-cell" data-label="Training">
                             <?php
                             // The reader's own state on this order (wording only — the session is reused either way):

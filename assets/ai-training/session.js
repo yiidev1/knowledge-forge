@@ -24,6 +24,14 @@
     var $ = function (s) { return root.querySelector(s); };
     var call = null;
     var lastCall = null; // this page's previous call number (a new call replaces it)
+    /*
+     * The employee asking the customer to hold on ("one moment", "give me a second", "let me find it", "I'm typing
+     * it in"): data entry takes time, so the silence before "are you still there?" grows to the server's
+     * silenceWaitSeconds (2026-12-10). Read from the employee's own words as they are transcribed; their next words
+     * decide again. Nothing else depends on it — no reply is triggered or held back by it.
+     */
+    var HOLD_ON = /\b(?:one|a|just a|give me a|gimme a) (?:moment|sec|second|minute|min)\b|\b(?:hold|hang) on\b|\bplease hold\b|\bhold please\b|\bbear with me\b|\blet me (?:check|find|see|look|search|get|enter|type|put|pull)\b|\b(?:i'?m|i am) (?:typing|entering|putting|looking|searching|checking)\b/i;
+    function holdOn(text) { return HOLD_ON.test(String(text || '')); }
 
     function token() {
         var f = root.querySelector('input[name="_csrf"]');
@@ -181,11 +189,13 @@
             return;
         }
         var idle = (Date.now() - call.lastActivity) / 1000;
+        // After "one moment" / "let me check", a longer wait before checking in (see HOLD_ON).
+        var askAfter = call.askedToWait ? (limits.silenceWaitSeconds || limits.silenceAskSeconds) : limits.silenceAskSeconds;
         if (!call.userSpeaking && !call.aiSpeaking && !call.responding && !call.ending) {
-            if (!call.askedIfThere && idle >= limits.silenceAskSeconds) {
+            if (!call.askedIfThere && idle >= askAfter) {
                 call.askedIfThere = true;
                 send({ type: 'response.create', response: { instructions: 'The employee has gone quiet. Briefly ask if they are still there. Do not order anything new in this reply.', tool_choice: 'none' } });
-            } else if (call.askedIfThere && idle >= limits.silenceAskSeconds + limits.silenceEndSeconds) {
+            } else if (call.askedIfThere && idle >= askAfter + limits.silenceEndSeconds) {
                 hangUp('Nobody answered, so the customer hung up. You can call again.', 'silence');
             }
         }
@@ -255,6 +265,7 @@
                 break;
             case 'conversation.item.input_audio_transcription.completed':
                 line('agent', e.transcript, e.item_id);
+                call.askedToWait = holdOn(e.transcript);
                 break;
             case 'conversation.item.input_audio_transcription.failed':
                 if (call.slots[e.item_id]) { drop(call.slots[e.item_id]); }

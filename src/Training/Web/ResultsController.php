@@ -26,6 +26,7 @@ use function ceil;
 use function ctype_digit;
 use function in_array;
 use function is_array;
+use function is_numeric;
 use function is_string;
 use function max;
 use function parse_str;
@@ -41,6 +42,13 @@ use function str_starts_with;
  */
 final readonly class ResultsController
 {
+    /**
+     * Whether the result page prints each section's own percentage (the badges beside Customer details, Order details,
+     * Delivery address and Order items). Hidden for now (owner request, 2026-12-10) — presentation only: the sections
+     * are scored as always and the overall match score is the same figure. True shows them again.
+     */
+    public const SHOW_SECTION_SCORES = false;
+
     public function __construct(
         private WebViewRenderer $viewRenderer,
         private CurrentRoute $currentRoute,
@@ -80,7 +88,7 @@ final readonly class ResultsController
         $provider = is_string($queryParams['provider'] ?? null) && in_array($queryParams['provider'], ['openai', 'gemini'], true) ? $queryParams['provider'] : '';
 
         // A call whose browser went away is shown as disconnected (Awaiting order submission), not In progress.
-        return $this->render('results', ['order' => $order, 'attempts' => $attempts, 'now' => new \DateTimeImmutable(), 'staleSeconds' => $this->callStaleSeconds, 'providerFilter' => $provider]);
+        return $this->render('results', ['order' => $order, 'attempts' => $attempts, 'now' => new \DateTimeImmutable(), 'staleSeconds' => $this->callStaleSeconds, 'providerFilter' => $provider, 'demoTotals' => $this->demoTotals($attempts)]);
     }
 
     /**
@@ -156,6 +164,7 @@ final readonly class ResultsController
         $policy = $demo === null ? null : $this->scorer->policyFor($attempt, $demo);
 
         return $this->render('result', [
+            'showSectionScores' => self::SHOW_SECTION_SCORES,
             'attempt' => $attempt,
             'storeName' => $this->storeName($attempt),
             'demo' => $demo,
@@ -210,6 +219,36 @@ final readonly class ResultsController
         $demo = DbDemoOrderRepository::fromRow($row);
 
         return [$demo, $this->scorer->comparison($attempt, $demo, $this->scorer->policyFor($attempt, $demo))];
+    }
+
+    /**
+     * The matched Practice Orders' final totals (`total_amount`, as stored), by id — one query for the whole list.
+     *
+     * @param array<array-key, mixed> $attempts
+     *
+     * @return array<int, ?string>
+     */
+    private function demoTotals(array $attempts): array
+    {
+        $ids = [];
+        foreach ($attempts as $attempt) {
+            if ($attempt instanceof TrainingAttempt && $attempt->demoOrderId !== null) {
+                $ids[] = $attempt->demoOrderId;
+            }
+        }
+
+        if ($ids === []) {
+            return [];
+        }
+
+        $totals = [];
+        foreach ((new Query($this->connection))->select(['id', 'total_amount'])->from('{{%order_testing_demo_orders}}')->where(['id' => $ids])->all() as $row) {
+            if (is_array($row)) {
+                $totals[(int) $row['id']] = is_numeric($row['total_amount'] ?? null) ? (string) $row['total_amount'] : null;
+            }
+        }
+
+        return $totals;
     }
 
     private function storeName(TrainingAttempt $attempt): string

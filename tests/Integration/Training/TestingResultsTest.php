@@ -14,6 +14,9 @@ use DateTimeZone;
 use Yiisoft\Db\Connection\ConnectionInterface;
 
 use function array_column;
+use function bin2hex;
+use function random_bytes;
+use function str_repeat;
 use function array_map;
 use function str_ends_with;
 
@@ -118,6 +121,38 @@ final class TestingResultsTest extends Unit
         self::assertSame(['seconds' => 210, 'attempts' => 6], $this->repo->averageCallTime(['TRAINEE'], self::PERSON, null));
     }
 
+    /**
+     * Total Amount: each attempt shows its OWN Practice Order's total; the group carries the ORIGINAL order's total —
+     * two different figures, never mixed. Nothing recorded: null (shown as a dash).
+     */
+    public function testEachAttemptCarriesItsPracticeOrderTotalAndTheGroupTheOriginalTotal(): void
+    {
+        $now = '2026-12-08 10:00:00';
+        $this->connection->createCommand()->insert('{{%ai_training_original_orders}}', [
+            'account_id' => self::STORE, 'source_order_id' => 81, 'total_amount' => '40.00000', 'payload_json' => '{}',
+            'content_hash' => str_repeat('a', 64), 'first_synced_at' => $now, 'synced_at' => $now, 'created_at' => $now, 'updated_at' => $now,
+        ])->execute();
+        $demo = function (int $demoOrderId, ?string $total) use ($now): int {
+            $this->connection->createCommand()->insert('{{%order_testing_demo_orders}}', [
+                'public_id' => bin2hex(random_bytes(16)), 'store_source_id' => self::STORE, 'source_order_id' => 81, 'demo_order_id' => $demoOrderId,
+                'total_amount' => $total, 'source_filename' => 'kf-test-' . $demoOrderId . '.json', 'content_hash' => str_repeat('b', 64),
+                'raw_payload' => '{}', 'imported_at' => $now, 'created_at' => $now, 'updated_at' => $now,
+            ])->execute();
+
+            return (int) $this->connection->getLastInsertID();
+        };
+        $first = $this->completed(self::STORE, 81, 'TRAINEE', self::PERSON, 70.0, 120);
+        $second = $this->completed(self::STORE, 81, 'TRAINEE', self::PERSON, 90.0, 100);
+        $this->connection->createCommand()->update('{{%ai_training_attempts}}', ['demo_order_id' => $demo(98765601, '38.50000')], ['public_id' => $first])->execute();
+        $this->connection->createCommand()->update('{{%ai_training_attempts}}', ['demo_order_id' => $demo(98765602, null)], ['public_id' => $second])->execute();
+
+        $page = $this->repo->testingResults(['TRAINEE'], self::PERSON, null, 1, 25);
+
+        self::assertSame('40.00000', $page['groups'][0]['orderTotal'], 'the original order\'s own total');
+        self::assertSame([$second, $first], array_column($page['groups'][0]['attempts'], 'attemptId'));
+        self::assertSame([null, '38.50000'], array_column($page['groups'][0]['attempts'], 'totalAmount'), 'each attempt its own Practice Order total');
+    }
+
     private function completed(int $store, int $order, string $type, int $actorId, ?float $score, ?int $callSeconds): string
     {
         $now = $this->tick();
@@ -146,5 +181,7 @@ final class TestingResultsTest extends Unit
     private function cleanup(): void
     {
         $this->connection->createCommand()->delete('{{%ai_training_attempts}}', ['account_id' => [self::STORE, self::OTHER_STORE]])->execute();
+        $this->connection->createCommand()->delete('{{%order_testing_demo_orders}}', ['store_source_id' => [self::STORE, self::OTHER_STORE]])->execute();
+        $this->connection->createCommand()->delete('{{%ai_training_original_orders}}', ['account_id' => [self::STORE, self::OTHER_STORE]])->execute();
     }
 }

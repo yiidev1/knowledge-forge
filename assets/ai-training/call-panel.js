@@ -38,10 +38,15 @@
     var POLL_LIMIT_MS = 15 * 60 * 1000;
     // The employee answers the phone first; if nobody speaks this long after the line opens, the customer says "Hello?".
     var HELLO_MS = 6000;
-    // Google Gemini only: a hang-up asked for before the order was submitted is held (holdEnd) — at most this long
-    // after the customer's own last words, or this long in silence after the employee's.
-    var HOLD_AFTER_CUSTOMER_MS = 10000;
-    var HOLD_QUIET_MS = 20000;
+
+    /*
+     * The employee asking the customer to hold on ("one moment", "give me a second", "let me find it", "I'm typing
+     * it in"): data entry takes time, so the silence before "are you still there?" grows to the server's
+     * silenceWaitSeconds (2026-12-10). Read from the employee's own words as they are transcribed; their next words
+     * decide again. Nothing else depends on it — no reply is triggered or held back by it.
+     */
+    var HOLD_ON = /\b(?:one|a|just a|give me a|gimme a) (?:moment|sec|second|minute|min)\b|\b(?:hold|hang) on\b|\bplease hold\b|\bhold please\b|\bbear with me\b|\blet me (?:check|find|see|look|search|get|enter|type|put|pull)\b|\b(?:i'?m|i am) (?:typing|entering|putting|looking|searching|checking)\b/i;
+    function holdOn(text) { return HOLD_ON.test(String(text || '')); }
     var panel = null;
     /*
      * The Practice Order tab opened for each order, while this listing page lives: Resume Training and the
@@ -793,13 +798,15 @@
             hangUp(me, 'The call reached its time limit.', 'time_limit');
             return;
         }
-        if (holdCheck(me, s)) { return; }
+        holdCheck(me, s);
         var idle = (Date.now() - c.lastActivity) / 1000;
+        // After "one moment" / "let me check", a longer wait before checking in (see HOLD_ON).
+        var askAfter = c.askedToWait ? (limits.silenceWaitSeconds || limits.silenceAskSeconds) : limits.silenceAskSeconds;
         if (!c.userSpeaking && !c.aiSpeaking && !c.responding && !c.ending) {
-            if (!c.askedIfThere && idle >= limits.silenceAskSeconds) {
+            if (!c.askedIfThere && idle >= askAfter) {
                 c.askedIfThere = true;
                 send(me, { type: 'response.create', response: { instructions: 'The employee has gone quiet. Briefly ask if they are still there. Do not order anything new in this reply.', tool_choice: 'none' } });
-            } else if (c.askedIfThere && idle >= limits.silenceAskSeconds + limits.silenceEndSeconds) {
+            } else if (c.askedIfThere && idle >= askAfter + limits.silenceEndSeconds) {
                 hangUp(me, 'Nobody answered, so the customer hung up. You can call again.', 'silence');
             }
         }
@@ -872,6 +879,7 @@
                 break;
             case 'conversation.item.input_audio_transcription.completed':
                 line(me, 'agent', e.transcript, e.item_id);
+                c.askedToWait = holdOn(e.transcript);
                 break;
             case 'conversation.item.input_audio_transcription.failed':
                 if (c.slots[e.item_id]) { drop(me, c.slots[e.item_id]); }
@@ -934,7 +942,9 @@
      * the employee could say the order was in, despite its instructions. So a hang-up it asks for before the order has
      * been submitted is HELD: the line stays open and the customer answers whatever the employee says next (nothing
      * is sent to Gemini — answering end_call makes it speak again). The order is checked for every 2 s meanwhile; once
-     * it arrives the call ends the usual way (goodbye). Otherwise it ends after a quiet spell (holdCheck). A hang-up
+     * it arrives the call ends the usual way (goodbye). Otherwise the ordinary silence rule bounds it ("are you still
+     * there?", then the hang-up — see tick): a person entering the order may type in silence for a while (live test
+     * 2026-12-10: a 10 s quiet release hung up on an employee who was submitting the order). A hang-up
      * the employee asked for is never held; Hang up, Finish, Cancel, the time limit, a dropped line and Call Again
      * are unchanged, and OpenAI calls never come here.
      */
@@ -955,21 +965,11 @@
         return true;
     }
 
-    /* Each second while a hang-up is held: look for the order; end the call after a quiet spell. True while held. */
+    /* Each second while a hang-up is held: look for the order (every 2 s). The silence rule in tick still applies. */
     function holdCheck(me, s) {
         var c = me.call;
-        if (!c || !c.held || c.ending || c.orderSubmitted) { return false; }
+        if (!c || !c.held || c.ending || c.orderSubmitted) { return; }
         if (me.polling && s % 2 === 0) { poll(me); }
-        if (c.userSpeaking || c.aiSpeaking || c.responding) { return true; }
-        var customerLast = (c.customerSpokeAt || 0) >= (c.employeeSpokeAt || 0);
-        if (Date.now() - c.lastActivity >= (customerLast ? HOLD_AFTER_CUSTOMER_MS : HOLD_QUIET_MS)) {
-            c.held = false;
-            c.ending = true;
-            c.endReason = 'order_complete';
-            c.endDeadline = Date.now() + 15000;
-            maybeEnd(me);
-        }
-        return true;
     }
 
     /*
@@ -1321,6 +1321,15 @@
     function goodbye(me) {
         var c = me.call;
         if (!c) { completedView(me); return; }
+        if (c.closing) {
+            // The customer's last words were already said and the line is closing: it closes as an order placed.
+            c.orderSubmitted = true;
+            c.endReason = 'order_submitted';
+            return;
+        }
+        // A hang-up already on its way (a pending end timer) must not outlive the order's arrival: from here the
+        // goodbye flow decides when the line closes (live test 2026-12-10 — it cut off "your order is in…").
+        window.clearTimeout(c.endTimer);
         if (c.held) {
             // A held hang-up (Gemini). The customer had the last word (their goodbye, or their answer to the employee's
             // latest words): no second goodbye is asked. The line still waits for a quiet moment (see maybeEnd), so an

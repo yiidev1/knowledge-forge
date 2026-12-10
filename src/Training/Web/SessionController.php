@@ -103,6 +103,7 @@ final readonly class SessionController
         private int $silenceAskSeconds = 25,
         private int $silenceEndSeconds = 20,
         private int $callStaleSeconds = TrainingAttempt::CALL_STALE_SECONDS,
+        private int $silenceWaitSeconds = 60,
     ) {}
 
     /** POST …/order/{source}/{sourceId}/{orderId}/train — create or resume, then open the session. */
@@ -251,6 +252,8 @@ final readonly class SessionController
             'maxCallSeconds' => $this->maxCallSeconds,
             'silenceAskSeconds' => $this->silenceAskSeconds,
             'silenceEndSeconds' => $this->silenceEndSeconds,
+            // After the employee asks the customer to hold on: a longer silence before "are you still there?".
+            'silenceWaitSeconds' => max($this->silenceAskSeconds, $this->silenceWaitSeconds),
             // A live call's heartbeat interval: a quarter of the stale limit, at most 20 s.
             'heartbeatSeconds' => max(3, min(20, intdiv($this->callStaleSeconds, 4))),
         ];
@@ -390,7 +393,7 @@ final readonly class SessionController
         }
 
         // The first connected call starts (and counts) the attempt; every call gets its own number.
-        $marked = $this->attempts->markCallConnected($attempt->id, $this->clock->now(), $this->callStaleSeconds, $replaces);
+        $marked = $this->attempts->markCallConnected($attempt->id, $this->clock->now(), $this->callStaleSeconds, $replaces, $answer->promptVersion);
 
         if (!$marked['ok']) {
             return $marked['reason'] === 'busy'

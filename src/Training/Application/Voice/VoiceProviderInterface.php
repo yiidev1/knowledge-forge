@@ -9,9 +9,10 @@ use RuntimeException;
 /**
  * One AI voice provider for the AI customer (the human trainee is the restaurant employee).
  *
- * Every provider voices the SAME customer: the scenario taken from the original order and the same business
- * instructions ({@see \App\Training\Application\Session\RealtimeConnector::instructionsV2()}). What differs is
- * only how the browser reaches the provider. The long-lived credential never leaves this server: a provider
+ * Every provider voices the SAME customer: the scenario taken from the original order (one shared facts block,
+ * {@see \App\Training\Application\Prompt\CustomerFacts}) and the same business rules — each written in that
+ * provider's OWN instructions file ({@see \App\Training\Application\Prompt\CustomerPrompt}), so one can be tuned
+ * without changing the other. Otherwise what differs is how the browser reaches the provider. The long-lived credential never leaves this server: a provider
  * either exchanges the browser's call offer itself (OpenAI, WebRTC) or hands the browser a short-lived,
  * locked token (Gemini, WebSocket).
  */

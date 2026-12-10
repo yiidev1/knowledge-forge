@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\OrderTesting\Web\MoneyDisplay;
 use App\Training\Web\TrainingAsset;
 use App\Training\Web\TrainingSurface;
 use Yiisoft\Html\Html;
@@ -16,7 +17,7 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var UrlGeneratorInterface $urlGenerator
  * @var Yiisoft\Assets\AssetManager $assetManager
  * @var TrainingSurface $surface
- * @var list<array{source: string, accountId: int, sourceOrderId: int, storeName: string, attempts: list<array{attemptId: string, score: ?float, callSeconds: ?int, practicedAt: DateTimeImmutable}>}> $groups
+ * @var list<array{source: string, accountId: int, sourceOrderId: int, storeName: string, orderTotal: ?string, attempts: list<array{attemptId: string, score: ?float, callSeconds: ?int, practicedAt: DateTimeImmutable, totalAmount: ?string}>}> $groups
  * @var int $total order groups
  * @var int $page
  * @var int $pageCount
@@ -34,6 +35,12 @@ $clock = static fn(int $s): string => $s >= 3600
     : sprintf('%02d:%02d', intdiv($s, 60), $s % 60);
 $indexUrl = $urlGenerator->generate('agent.ai-training.testing-results');
 $pageUrl = static fn(int $p): string => $indexUrl . ($p > 1 ? '?' . http_build_query(['page' => $p]) : '');
+// An amount as the comparison pages print it (two decimals, rounded on the stored digits), in dollars; none: a dash.
+$money = static function (?string $value): string {
+    $shown = MoneyDisplay::amount($value);
+
+    return $shown === null ? '—' : '$' . Html::encode($shown);
+};
 ?>
 <div class="aot" data-aot>
 <div class="page-header">
@@ -61,7 +68,7 @@ $pageUrl = static fn(int $p): string => $indexUrl . ($p > 1 ? '?' . http_build_q
         <div class="table-wrap">
             <table class="table aot-testing-results" data-aot-testing-results>
                 <thead>
-                    <tr><th>Order No.</th><th>Store</th><th>Score</th><th>Call Time</th><th>Practice Date &amp; Time</th><th><span class="util-visually-hidden">View Details</span></th></tr>
+                    <tr><th>Order No.</th><th>Store</th><th>Score</th><th title="The total of the Practice Order you entered in that attempt (the original order's total is under its number)">Total Amount</th><th>Call Time</th><th>Practice Date &amp; Time</th><th><span class="util-visually-hidden">View Details</span></th></tr>
                 </thead>
                 <?php foreach ($groups as $group): ?>
                     <?php $n = count($group['attempts']); ?>
@@ -72,10 +79,12 @@ $pageUrl = static fn(int $p): string => $indexUrl . ($p > 1 ? '?' . http_build_q
                                 <td class="aot-strong" rowspan="<?= $n ?>" data-label="Order No.">
                                     #<?= Html::encode((string) $group['sourceOrderId']) ?>
                                     <?php if ($n > 1): ?><span class="aot-testing-results__count" data-aot-attempt-count><?= $n ?> attempts</span><?php endif; ?>
+                                    <?php if ($group['orderTotal'] !== null): ?><span class="aot-testing-results__count" data-aot-order-total>Order total <?= $money($group['orderTotal']) ?></span><?php endif; ?>
                                 </td>
                                 <td rowspan="<?= $n ?>" data-label="Store"><?= Html::encode($group['storeName']) ?></td>
                             <?php endif; ?>
                             <td class="aot-strong" data-label="Score" data-aot-result-score><?= $a['score'] === null ? '—' : Html::encode(rtrim(rtrim(number_format($a['score'], 1), '0'), '.')) . '%' ?></td>
+                            <td class="aot-nowrap aot-amount" data-label="Total Amount" data-aot-result-total><?= $money($a['totalAmount']) ?></td>
                             <td class="aot-nowrap" data-label="Call Time" data-aot-result-call><?= $a['callSeconds'] === null ? '—' : Html::encode($clock($a['callSeconds'])) ?></td>
                             <td class="aot-nowrap" data-label="Practice Date &amp; Time" data-aot-result-date><?= Html::encode($a['practicedAt']->format('M j, Y g:i A')) ?> UTC</td>
                             <td class="aot-nowrap">

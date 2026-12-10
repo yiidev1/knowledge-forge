@@ -104,7 +104,7 @@ final class AiTrainingCest
         $I->see('Sync Order58 Original Orders');
         $I->see('Sync Order58 Case Orders');
         $I->see('Sync Demo Orders');
-        foreach (['Order', 'Store', 'Type', 'Training', 'Results'] as $heading) {
+        foreach (['Order', 'Store', 'Type', 'Total Amount', 'Training', 'Results'] as $heading) {
             $I->see($heading, 'th');
         }
         // No Order Date, Practice Status or Practice Order column, and no Score / Call Time on the staff mount.
@@ -113,7 +113,10 @@ final class AiTrainingCest
         $I->dontSee('Practice Order', 'th');
         $I->dontSee('Score', 'th');
         $I->dontSee('Call Time', 'th');
-        $I->seeNumberOfElements('.aot-table thead th', 5);
+        $I->seeNumberOfElements('.aot-table thead th', 6);
+        // Total Amount: the original order's own total as Order58 recorded it, two decimals; none recorded: a dash.
+        $I->see('$1,234.57', '//tr[.//form[@action="/ai-training/order/original/' . self::STORE . '/' . self::READY . '/train"]]//*[@data-aot-total]');
+        $I->see('—', '//tr[.//*[@data-aot-not-ready]]//*[@data-aot-total]');
 
         $I->see('#' . self::READY);
         $I->see('#' . self::NOT_READY);
@@ -503,12 +506,13 @@ final class AiTrainingCest
         ])->execute();
 
         foreach ([
-            [self::READY, 'take-out', self::PHONE, self::CREATED + 20],
-            [self::NOT_READY, 'delivery', null, self::CREATED + 10],
-        ] as [$order, $type, $phone, $created]) {
+            [self::READY, 'take-out', self::PHONE, self::CREATED + 20, '1234.56700'],
+            [self::NOT_READY, 'delivery', null, self::CREATED + 10, null],
+        ] as [$order, $type, $phone, $created, $total]) {
             $this->connection->createCommand()->insert('{{%ai_training_original_orders}}', [
                 'account_id' => self::STORE,
                 'source_order_id' => $order,
+                'total_amount' => $total,
                 'type' => $type,
                 'reservation_phone' => $phone,
                 'timezone' => 'America/New_York',

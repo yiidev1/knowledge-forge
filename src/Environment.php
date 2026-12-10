@@ -261,6 +261,10 @@ final class Environment
         'AI_TRAINING_MAX_CALL_SECONDS' => ['type' => 'int', 'default' => 600, 'min' => 60, 'max' => 3600],
         'AI_TRAINING_SILENCE_ASK_SECONDS' => ['type' => 'int', 'default' => 25, 'min' => 5, 'max' => 300],
         'AI_TRAINING_SILENCE_END_SECONDS' => ['type' => 'int', 'default' => 20, 'min' => 5, 'max' => 300],
+        // When the employee has just asked the customer to hold on ("one moment", "let me check", "I'm typing it
+        // in"), the silence before "are you still there?" grows to this; the hang-up still follows
+        // AI_TRAINING_SILENCE_END_SECONDS later. Both voice providers (the floating panel and the session page).
+        'AI_TRAINING_SILENCE_WAIT_SECONDS' => ['type' => 'int', 'default' => 60, 'min' => 10, 'max' => 600],
         // A live call proves it is alive with a heartbeat from the trainee's browser (every quarter of this, at
         // most 20 s). A call silent for longer than this — a crashed or closed browser, a lost connection —
         // is treated as disconnected: the attempt stays open and resumable, the trainee gets Call Again.
@@ -279,6 +283,13 @@ final class Environment
         // MINIMAL = the model's fast default mode (no thinking configuration is sent); LOW/MEDIUM/HIGH think more,
         // answer later, and only allow non-blocking tools without response scheduling.
         'AI_TRAINING_GEMINI_THINKING_LEVEL' => ['type' => 'enum', 'default' => 'MINIMAL', 'values' => ['MINIMAL', 'LOW', 'MEDIUM', 'HIGH']],
+        // Gemini's own voice activity detection (OpenAI's is AI_TRAINING_TURN_DETECTION). Empty / 0 = Gemini's
+        // default and nothing is sent. START LOW = fewer false starts from background noise (keyboard, kitchen);
+        // END LOW = waits longer before deciding the employee has finished; SILENCE_MS = the silence that ends a
+        // turn. Each trades speed for patience: try them on a live call before relying on them.
+        'AI_TRAINING_GEMINI_START_SENSITIVITY' => ['type' => 'enum', 'default' => '', 'values' => ['LOW', 'HIGH']],
+        'AI_TRAINING_GEMINI_END_SENSITIVITY' => ['type' => 'enum', 'default' => '', 'values' => ['LOW', 'HIGH']],
+        'AI_TRAINING_GEMINI_SILENCE_MS' => ['type' => 'int', 'default' => 0, 'min' => 0, 'max' => 5000],
         // The Gemini API base for this server's REST requests (the short-lived token), and the Live WebSocket
         // the trainee's browser opens. The WebSocket may be given as an origin (the documented ephemeral-token
         // path is added) or as a full URL; empty = derived from the API base. The content-security policy of

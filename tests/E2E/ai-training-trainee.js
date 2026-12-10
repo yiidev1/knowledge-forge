@@ -101,8 +101,8 @@ const listing = async (p, mount) => {
     }, O);
 };
 const DAY = new Date(fx.demoTemplate.created_at * 1000).toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric' });
-const AGENT_HEADS = 'Order|Store|Type|Training|Score|Call Time|Results';
-const STAFF_HEADS = 'Order|Store|Type|Training|Results';
+const AGENT_HEADS = 'Order|Store|Type|Total Amount|Training|Score|Call Time|Results';
+const STAFF_HEADS = 'Order|Store|Type|Total Amount|Training|Results';
 // Extra attempts on the fixture order, written straight to the test database (finishing `minutes` from now)
 // to play several tries without several calls; removed again by dropAdded().
 const MARK = '__kf_e2e_score__';
@@ -238,7 +238,7 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     const stored = sql("SELECT score FROM ai_training_attempts WHERE public_id='" + mine + "'").replace(/\.0$/, '');
     check('the result is the Manage Orders-style comparison: two invoices and the overall match score', !!(await p.$('.ot-books .ot-book--original')) && !!(await p.$('.ot-books .ot-book--demo')), shown);
     check('…whose overall is the unchanged training score', shown === stored + '%', shown + ' vs stored ' + stored);
-    check('…with the training sections scored and a Missing from demo verdict', (await text(p)).includes('Missing from demo') && (await p.$$('.ot-book--demo .ot-sscore')).length >= 2);
+    check('…with a Missing from demo verdict, and no section-wise percentages (only the overall score, 2026-12-10)', (await text(p)).includes('Missing from demo') && (await p.$$('.ot-sscore')).length === 0);
     const receiptHref = await p.$eval('a[href$="/receipt"]', (a) => a.getAttribute('href')).catch(() => '');
     check('View Receipt stays inside AI Order Training', receiptHref.endsWith('/agent/ai-training/attempt/' + mine + '/receipt'), receiptHref);
     await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle0' }), p.click('a[href$="/receipt"]')]);
@@ -264,11 +264,14 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
         await go(p, '/agent/ai-training/testing-results');
         const calls = Number(sql("SELECT IFNULL(call_seconds, 0) FROM ai_training_attempts WHERE public_id='" + mine + "'"));
         const want = String(Math.floor(calls / 60)).padStart(2, '0') + ':' + String(calls % 60).padStart(2, '0');
-        const tr = await p.evaluate(() => ({ head: [...document.querySelectorAll('[data-aot-testing-results] thead th')].map((th) => th.textContent.trim()).join('|'), rows: [...document.querySelectorAll('[data-aot-result-row]')].map((r) => r.getAttribute('data-aot-result-row')), groups: document.querySelectorAll('[data-aot-result-group]').length, order: (document.querySelector('[data-aot-result-group] td[data-label="Order No."]') || {}).textContent || '', score: (document.querySelector('[data-aot-result-score]') || {}).textContent || '', avg: (document.querySelector('[data-aot-average-value]') || {}).textContent || '', date: (document.querySelector('[data-aot-result-date]') || {}).textContent || '' }));
-        check('Testing Results lists their own completed attempt (never the agent\'s): Order No., Store, Score, Call Time, Practice Date & Time, View Details', tr.head === 'Order No.|Store|Score|Call Time|Practice Date & Time|View Details' && tr.rows.length === 1 && tr.rows[0] === mine && !tr.rows.includes(agentAttempt) && tr.groups === 1 && tr.order.includes('#' + O) && tr.score.trim() === stored + '%' && / UTC$/.test(tr.date.trim()), JSON.stringify(tr));
+        const tr = await p.evaluate(() => ({ head: [...document.querySelectorAll('[data-aot-testing-results] thead th')].map((th) => th.textContent.trim()).join('|'), rows: [...document.querySelectorAll('[data-aot-result-row]')].map((r) => r.getAttribute('data-aot-result-row')), groups: document.querySelectorAll('[data-aot-result-group]').length, order: (document.querySelector('[data-aot-result-group] td[data-label="Order No."]') || {}).textContent || '', score: (document.querySelector('[data-aot-result-score]') || {}).textContent || '', avg: (document.querySelector('[data-aot-average-value]') || {}).textContent || '', date: (document.querySelector('[data-aot-result-date]') || {}).textContent || '', total: (document.querySelector('[data-aot-result-total]') || {}).textContent || '' }));
+        const demoTotal = sql("SELECT IFNULL(d.total_amount, '') FROM ai_training_attempts a JOIN order_testing_demo_orders d ON d.id = a.demo_order_id WHERE a.public_id='" + mine + "'");
+        check('Total Amount is that attempt\'s own Practice Order total (two decimals), not the original order\'s', demoTotal === '' ? tr.total.trim() === '—' : tr.total.trim() === '$' + Number(demoTotal).toFixed(2), tr.total + ' vs ' + demoTotal);
+        check('Testing Results lists their own completed attempt (never the agent\'s): Order No., Store, Score, Total Amount, Call Time, Practice Date & Time, View Details', tr.head === 'Order No.|Store|Score|Total Amount|Call Time|Practice Date & Time|View Details' && tr.rows.length === 1 && tr.rows[0] === mine && !tr.rows.includes(agentAttempt) && tr.groups === 1 && tr.order.includes('#' + O) && tr.score.trim() === stored + '%' && / UTC$/.test(tr.date.trim()), JSON.stringify(tr));
         check('the Average Call Time is that attempt\'s recorded call time', calls === 0 ? tr.avg.trim() === '00:00' : tr.avg.trim() === want, tr.avg + ' vs ' + want);
         await p.click('[data-aot-result-row="' + mine + '"] [data-aot-result-open]');
-        const shown = await until(() => p.evaluate(() => { const d = document.querySelector('[data-aot-result-dialog]'); const f = d && d.querySelector('iframe'); const doc = f && f.contentDocument; return d && d.open && doc && doc.querySelector('.ot-books .ot-book--demo') ? { path: location.pathname, score: (doc.querySelector('.ot-score__value') || {}).textContent || '', sidebar: !!doc.querySelector('.sidebar') } : null; }), 8000);
+        const shown = await until(() => p.evaluate(() => { const d = document.querySelector('[data-aot-result-dialog]'); const f = d && d.querySelector('iframe'); const doc = f && f.contentDocument; // Shown, not merely loaded: the page sets the frame visible only once it recognises a result (b7b4615).
+            return d && d.open && doc && !f.hidden && d.querySelector('[data-aot-result-error]').hidden && doc.querySelector('.ot-books .ot-book--demo') ? { path: location.pathname, score: (doc.querySelector('.ot-score__value') || {}).textContent || '', sidebar: !!doc.querySelector('.sidebar') } : null; }), 8000);
         check('View Details opens THAT attempt\'s comparison in a dialog on this page (same score, no panel inside, the listing stays)', !!shown && shown.path === '/agent/ai-training/testing-results' && shown.score.trim() === stored + '%' && !shown.sidebar, JSON.stringify(shown));
         await p.click('[data-aot-result-close]');
         const closed = await p.evaluate(() => { const d = document.querySelector('[data-aot-result-dialog]'); return !d.open && d.querySelector('iframe').getAttribute('src') === 'about:blank' && location.pathname === '/agent/ai-training/testing-results'; });

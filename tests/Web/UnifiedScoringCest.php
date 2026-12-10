@@ -16,6 +16,7 @@ use App\Shared\Domain\Clock\SystemClock;
 use App\Shared\Order58\Items\ItemCanonicalizer;
 use App\Tests\Support\IntegrationDb;
 use App\Tests\Support\WebTester;
+use App\OrderTesting\Web\MoneyDisplay;
 use App\Training\Application\Session\ExpectedOrderReader;
 use App\Training\Application\Session\TrainingScorer;
 use App\Training\Domain\OrderSource;
@@ -174,10 +175,19 @@ final class UnifiedScoringCest
         $I->see('82%', '.ot-score__value');
         $I->see('Unified scoring (v2)');
         $I->see('Not on the original (counted)', '.ot-book--demo');
+        // Section-wise percentages are hidden for now (2026-12-10): only the overall score is shown — the sections
+        // are still scored (the same 82%), and the field-level verdicts stay.
+        $I->dontSeeElement('.ot-sscore');
+        $I->dontSeeElement('.ot-score[title*="% at "]');
 
         $I->amOnPage('/ai-training/order/case/' . self::STORE_ID . '/' . self::ORDER . '/results');
         $I->seeResponseCodeIs(200);
         $I->see('82%');
+        // Total Amount: the attempt's own Practice Order total (the demo order's `total_amount`, two decimals).
+        $I->see('Total Amount', 'th');
+        $demoTotal = (new Query($this->connection))->select(['d.total_amount'])->from(['a' => '{{%ai_training_attempts}}'])
+            ->innerJoin(['d' => '{{%order_testing_demo_orders}}'], 'd.id = a.demo_order_id')->where(['a.public_id' => $publicId])->scalar();
+        $I->see($demoTotal === null || $demoTotal === false ? '—' : '$' . (string) MoneyDisplay::amount((string) $demoTotal), '[data-aot-total]');
     }
 
     /** A training result saved before versions existed is shown with the earlier training method, unchanged. */

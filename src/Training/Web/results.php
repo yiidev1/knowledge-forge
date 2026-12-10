@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\OrderTesting\Web\MoneyDisplay;
 use App\Training\Domain\TrainingAttempt;
 use App\Training\Domain\TrainingOrder;
 use App\Training\Web\TrainingAsset;
@@ -21,6 +22,7 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var DateTimeImmutable $now
  * @var int $staleSeconds seconds without a heartbeat before a live call counts as disconnected
  * @var string $providerFilter '' (all) or an AI provider id: only that provider's attempts are listed
+ * @var array<int, ?string> $demoTotals each matched Practice Order's final total, by its id (as stored)
  */
 
 $assetManager->register(TrainingAsset::class);
@@ -30,12 +32,18 @@ $this->setParameter('breadcrumbs', [
     ['label' => 'Results — order #' . $order->sourceOrderId],
 ]);
 $duration = static fn(?int $s): string => $s === null ? '—' : sprintf('%d:%02d', intdiv($s, 60), $s % 60);
+// An amount as the comparison pages print it (two decimals, rounded on the stored digits), in dollars; none: a dash.
+$money = static function (?string $value): string {
+    $shown = MoneyDisplay::amount($value);
+
+    return $shown === null ? '—' : '$' . Html::encode($shown);
+};
 ?>
 <div class="aot" data-aot>
 <div class="page-header">
     <div>
         <h1 class="page-header__title">Training results</h1>
-        <p class="page-header__subtitle"><?= Html::encode($order->storeName) ?> · Order #<?= Html::encode((string) $order->sourceOrderId) ?></p>
+        <p class="page-header__subtitle"><?= Html::encode($order->storeName) ?> · Order #<?= Html::encode((string) $order->sourceOrderId) ?><?php if ($order->totalAmount !== null): ?> · <span data-aot-order-total>Order total <?= $money($order->totalAmount) ?></span><?php endif; ?></p>
     </div>
     <div class="page-header__actions">
         <a class="btn btn--secondary" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->indexRoute)) ?>">Back to AI Order Training</a>
@@ -59,7 +67,7 @@ $duration = static fn(?int $s): string => $s === null ? '—' : sprintf('%d:%02d
     <?php else: ?>
         <div class="table-wrap">
             <table class="table">
-                <thead><tr><th>Attempt</th><th>Trainee</th><th>Role</th><th>Date</th><th>Call</th><th>AI provider</th><th>Score</th><th>Status</th><th></th></tr></thead>
+                <thead><tr><th>Attempt</th><th>Trainee</th><th>Role</th><th>Date</th><th>Call</th><th>AI provider</th><th>Score</th><th title="The total of the Practice Order entered in that attempt (the order's own total is above)">Total Amount</th><th>Status</th><th></th></tr></thead>
                 <tbody>
                 <?php $seq = []; ?>
                 <?php foreach ($attempts as $a): ?>
@@ -84,6 +92,7 @@ $duration = static fn(?int $s): string => $s === null ? '—' : sprintf('%d:%02d
                         <td><?= Html::encode($duration($a->callSeconds)) ?></td>
                         <td data-aot-provider="<?= Html::encodeAttribute($a->aiProvider) ?>"><?= Html::encode(TrainingAttempt::providerLabel($a->aiProvider)) ?><br><span class="aot-reason"><?= Html::encode($a->aiModel ?? 'model not recorded') ?></span></td>
                         <td class="aot-strong"><?= $a->score === null ? '—' : Html::encode(rtrim(rtrim(number_format($a->score, 1), '0'), '.')) . '%' ?></td>
+                        <td class="aot-nowrap aot-amount" data-aot-total><?= $money($a->demoOrderId === null ? null : ($demoTotals[$a->demoOrderId] ?? null)) ?></td>
                         <td><span class="badge <?= $badge ?>"><?= Html::encode(TrainingAttempt::stageLabel($stage)) ?></span></td>
                         <td><a class="btn btn--secondary btn--sm" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultRoute, ['attemptId' => $a->publicId])) ?>">View details</a></td>
                     </tr>

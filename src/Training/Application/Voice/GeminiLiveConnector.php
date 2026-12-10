@@ -6,6 +6,7 @@ namespace App\Training\Application\Voice;
 
 use App\Shared\Domain\Clock\ClockInterface;
 use App\Training\Application\Session\ReadBackCheck;
+use App\Training\Application\Prompt\CustomerPrompt;
 use App\Training\Application\Session\RealtimeConnector;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\GuzzleException;
@@ -35,10 +36,15 @@ use const JSON_THROW_ON_ERROR;
  * the voice, the customer's instructions with the order facts and the tool are fixed here, and the browser
  * never receives them (the same property the OpenAI path has, where this server configures the session).
  *
- * The customer is the one {@see RealtimeConnector::instructionsV2()} writes for OpenAI, word for word, plus one
- * Gemini-only paragraph: the Live API has no per-reply instructions, so the panel's three prompts ("Hello?",
- * "are you still there?", the goodbye after a placed order) arrive as short text notes marked
- * "[Phone system: …]", and the customer is told that such a note is not the employee speaking.
+ * The customer's instructions are Gemini's OWN files (`src/Training/Prompts/Customer/gemini/`, read by
+ * {@see CustomerPrompt}); OpenAI has its own, so either can be tuned without touching the other, and only the order
+ * facts are shared. Gemini's file adds one section of its own: the Live API has no per-reply instructions, so the
+ * panel's three prompts ("Hello?", "are you still there?", the goodbye after a placed order) arrive as short text
+ * notes marked "[Phone system: …]", and the read-back is compared by this application (`check_read_back`).
+ *
+ * Voice activity detection: Gemini's own by default. Its start/end-of-speech sensitivity and the silence that ends
+ * a turn can be set per server (`AI_TRAINING_GEMINI_START_SENSITIVITY`, `…_END_SENSITIVITY`, `…_SILENCE_MS`) — only
+ * what is set is sent, so an unset value leaves Gemini's default untouched.
  *
  * Tools: `end_call` (NON_BLOCKING; never answered, the page hangs up) and the Gemini-only `check_read_back`
  * (BLOCKING: the customer waits for this application's comparison of the read-back, then answers with it).
@@ -56,19 +62,6 @@ final readonly class GeminiLiveConnector implements VoiceProviderInterface
     public const OUTPUT_RATE = 24000;
     private const WS_PATH = '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 
-    /** The Gemini-only addition to the shared customer instructions (see the class note). */
-    public const SYSTEM_NOTE = "# 8. Notes from the phone system\n"
-        . 'A message that starts with "[Phone system:" is not something the employee said: it is a note from the phone system. '
-        . 'Do exactly what it asks, as the customer, and never read it out or mention it. Speak only English. '
-        // (That a confirmed read-back is not the end of the call is now in the shared instructions, section 7.)
-        // Seen on live calls (2026-12-09): Gemini corrected wrong values in a read-back but named only half of what was
-        // left out, even when told to check item by item — so the comparison is this application's (ReadBackCheck).
-        . 'When the employee reads back your order (all of it or part of it), first call check_read_back with exactly what '
-        . 'they said, and answer only after its result: say every correction it lists in ONE natural reply, in your own '
-        . 'words, or confirm briefly when it finds nothing wrong (if it gives no result, compare it yourself). '
-        . 'When asked about extras for an item that has none, just say so and stop — '
-        . 'never add your next item in the same reply.';
-
     public function __construct(
         private ClientInterface $http,
         private ClockInterface $clock,
@@ -80,6 +73,10 @@ final readonly class GeminiLiveConnector implements VoiceProviderInterface
         private string $baseUrl = 'https://generativelanguage.googleapis.com',
         private int $maxCallSeconds = 600,
         private string $webSocketUrl = '',
+        private string $startSensitivity = '',
+        private string $endSensitivity = '',
+        private int $silenceDurationMs = 0,
+        private CustomerPrompt $prompts = new CustomerPrompt(),
     ) {}
 
     public function id(): string
@@ -133,7 +130,7 @@ final readonly class GeminiLiveConnector implements VoiceProviderInterface
             // Long enough for the longest call; the session itself must start within a minute.
             'expireTime' => $now->modify('+' . ($this->maxCallSeconds + 300) . ' seconds')->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z'),
             'newSessionExpireTime' => $now->modify('+60 seconds')->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z'),
-            'bidiGenerateContentSetup' => self::setup($scenario, $model, $voice, $this->language, $this->thinkingLevel),
+            'bidiGenerateContentSetup' => self::setup($scenario, $model, $voice, $this->language, $this->thinkingLevel, self::activityDetection($this->startSensitivity, $this->endSensitivity, $this->silenceDurationMs), $this->prompts),
         ];
 
         try {
@@ -165,18 +162,20 @@ final readonly class GeminiLiveConnector implements VoiceProviderInterface
             'outputRate' => self::OUTPUT_RATE,
             // Tool response scheduling (SILENT) exists only in the fast default mode.
             'toolScheduling' => strtoupper($this->thinkingLevel) === 'MINIMAL',
-        ], JSON_THROW_ON_ERROR));
+        ], JSON_THROW_ON_ERROR), $this->prompts->version(CustomerPrompt::GEMINI));
     }
 
     /**
-     * The locked session setup (`BidiGenerateContentSetup`): the shared customer, the voice, the tool.
+     * The locked session setup (`BidiGenerateContentSetup`): Gemini's customer, the voice, the tools.
      *
-     * @param array<string, mixed> $scenario a version 2 scenario
+     * @param array<string, mixed> $scenario          a version 2 scenario
+     * @param array<string, int|string> $activityDetection `automaticActivityDetection`, only what is configured
      *
      * @return array<string, mixed>
      */
-    public static function setup(array $scenario, string $model, string $voice, string $language = 'en-US', string $thinkingLevel = 'MINIMAL'): array
+    public static function setup(array $scenario, string $model, string $voice, string $language = 'en-US', string $thinkingLevel = 'MINIMAL', array $activityDetection = [], ?CustomerPrompt $prompts = null): array
     {
+        $prompts ??= new CustomerPrompt();
         $generation = [
             'responseModalities' => ['AUDIO'],
             'speechConfig' => [
@@ -193,11 +192,11 @@ final readonly class GeminiLiveConnector implements VoiceProviderInterface
         return [
             'model' => 'models/' . $model,
             'generationConfig' => $generation,
-            'systemInstruction' => ['parts' => [['text' => RealtimeConnector::instructionsV2($scenario) . "\n\n" . self::SYSTEM_NOTE]]],
+            'systemInstruction' => ['parts' => [['text' => $prompts->system(CustomerPrompt::GEMINI, $scenario)]]],
             'tools' => [[
                 'functionDeclarations' => [[
                     'name' => RealtimeConnector::TOOL_END_CALL,
-                    'description' => RealtimeConnector::END_CALL_DESCRIPTION,
+                    'description' => $prompts->endCallDescription(CustomerPrompt::GEMINI),
                     // Works in every thinking mode; the customer has already said goodbye when it calls this.
                     'behavior' => 'NON_BLOCKING',
                     'parameters' => [
@@ -214,10 +213,38 @@ final readonly class GeminiLiveConnector implements VoiceProviderInterface
                     'parameters' => ReadBackCheck::parameters(),
                 ]],
             ]],
-            'realtimeInputConfig' => ['activityHandling' => 'START_OF_ACTIVITY_INTERRUPTS'],
+            'realtimeInputConfig' => ['activityHandling' => 'START_OF_ACTIVITY_INTERRUPTS']
+                + ($activityDetection === [] ? [] : ['automaticActivityDetection' => $activityDetection]),
             'inputAudioTranscription' => new \stdClass(),
             'outputAudioTranscription' => new \stdClass(),
         ];
+    }
+
+    /**
+     * Gemini's automatic voice activity detection, as configured — and only what is configured: start-of-speech
+     * sensitivity (LOW = fewer false starts from background noise), end-of-speech sensitivity (LOW = waits longer
+     * before deciding the employee has finished) and the silence (ms) that ends a turn. Nothing set: nothing sent,
+     * Gemini's defaults apply.
+     *
+     * @return array<string, int|string>
+     */
+    public static function activityDetection(string $start = '', string $end = '', int $silenceMs = 0): array
+    {
+        $start = strtoupper(trim($start));
+        $end = strtoupper(trim($end));
+        $out = [];
+
+        if ($start === 'LOW' || $start === 'HIGH') {
+            $out['startOfSpeechSensitivity'] = 'START_SENSITIVITY_' . $start;
+        }
+        if ($end === 'LOW' || $end === 'HIGH') {
+            $out['endOfSpeechSensitivity'] = 'END_SENSITIVITY_' . $end;
+        }
+        if ($silenceMs > 0) {
+            $out['silenceDurationMs'] = $silenceMs;
+        }
+
+        return $out;
     }
 
     /**

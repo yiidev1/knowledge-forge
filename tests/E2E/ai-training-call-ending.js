@@ -24,12 +24,13 @@ function extract(name) {
     for (; i < src.length; i++) { if (src[i] === '{') depth++; else if (src[i] === '}') { depth--; if (depth === 0) break; } }
     return src.slice(at, i + 1);
 }
-const names = ['goodbye', 'askGoodbye', 'goodbyeProgress', 'maybeEnd', 'onEvent', 'tool', 'activity', 'isGemini', 'holdEnd', 'holdCheck', 'closing'];
+const names = ['goodbye', 'askGoodbye', 'goodbyeProgress', 'maybeEnd', 'onEvent', 'tool', 'activity', 'isGemini', 'holdEnd', 'holdCheck', 'closing', 'tick', 'holdOn'];
 const optional = [];
 const missing = names.filter((n) => !extract(n));
 if (missing.length) { console.log('FAIL call-panel.js no longer has: ' + missing.join(', ') + ' — update this test'); process.exit(1); }
 const HOLD = (src.match(/var HOLD_AFTER_CUSTOMER_MS = \d+;\s*var HOLD_QUIET_MS = \d+;/) || [''])[0];
-const code = HOLD + '\n' + names.concat(optional).map(extract).join('\n\n');
+const HOLD_ON = (src.match(/var HOLD_ON = .*;/) || [''])[0];
+const code = HOLD + '\n' + HOLD_ON + '\n' + names.concat(optional).map(extract).join('\n\n');
 
 function run(label, script, opts) {
     opts = opts || {};
@@ -42,16 +43,16 @@ function run(label, script, opts) {
             setTimeout: (fn, ms) => { const id = ++seq; timers.push({ id, at: now + ms, fn }); return id; },
             clearTimeout: (id) => { timers = timers.filter((t) => t.id !== id); },
         },
-        send: (me, ev) => { log.push({ t: now, what: 'send', type: ev.type, goodbye: !!(ev.response && /placed your order/.test(ev.response.instructions || '')) }); },
+        send: (me, ev) => { log.push({ t: now, what: 'send', type: ev.type, goodbye: !!(ev.response && /placed your order/.test(ev.response.instructions || '')), quiet: !!(ev.response && /gone quiet/.test(ev.response.instructions || '')) }); },
         hangUp: (me, msg, reason) => { if (!me.call) return; log.push({ t: now, what: 'hangUp', reason }); me.call = null; },
         setState: () => {}, bubble: () => {}, line: () => {}, drop: () => {}, completedView: () => log.push({ t: now, what: 'completedView' }),
         request: (url, method, body) => Promise.resolve({ ok: true, data: { allow: !!opts.allow, output: { ok: true } } }),
         poll: () => { log.push({ t: now, what: 'poll' }); return Promise.resolve(); },
     };
     vm.createContext(ctx);
-    vm.runInContext(code + '\nthis.api = { goodbye, onEvent, holdCheck };', ctx);
+    vm.runInContext(code + '\nthis.api = { goodbye, onEvent, holdCheck, tick };', ctx);
     const track = { enabled: true };
-    const me = { call: { transcript: [], slots: {}, lastActivity: now, aiSpeaking: false, userSpeaking: false, responding: false, mic: { getAudioTracks: () => [track] } }, training: opts.training || 'COMPLETED', session: { urls: { tool: '/tool' }, provider: opts.provider ? { id: opts.provider } : undefined }, polling: opts.polling ? 1 : null, token: 't' };
+    const me = { call: { transcript: [], slots: {}, lastActivity: now, aiSpeaking: false, userSpeaking: false, responding: false, mic: { getAudioTracks: () => [track] } }, training: opts.training || 'COMPLETED', session: { urls: { tool: '/tool' }, provider: opts.provider ? { id: opts.provider } : undefined, limits: { maxCallSeconds: 600, silenceAskSeconds: 25, silenceEndSeconds: 20, silenceWaitSeconds: 60 } }, polling: opts.polling ? 1 : null, token: 't', ui: { timer: {} } };
     const c = me.call;
     const ev = (e) => ctx.api.onEvent(me, e);
     // The panel's one-second tick, as far as a held hang-up is concerned.
@@ -83,7 +84,9 @@ function run(label, script, opts) {
         await advance(900); if (me.call) ev({ type: 'output_audio_buffer.stopped' });
         return true;
     };
-    return script({ me, c, ev, advance, ticks, employeeSays, replies: () => replies, track, goodbye: () => ctx.api.goodbye(me), log, now: () => now }).then(() => {
+    // The panel's whole one-second tick (silence check-ins included), from the call's start.
+    const fullTicks = async (ms) => { for (let k = 0; k < ms / 1000; k++) { await advance(1000); if (me.call) ctx.api.tick(me); } };
+    return script({ me, c, ev, advance, ticks, fullTicks, employeeSays, replies: () => replies, track, goodbye: () => ctx.api.goodbye(me), log, now: () => now }).then(() => {
         const asks = log.filter((x) => x.what === 'send' && x.goodbye);
         const hang = log.find((x) => x.what === 'hangUp');
         return { label, asks: asks.length, hangAt: hang ? hang.t - 1_000_000 : null, reason: hang && hang.reason, log };
@@ -94,7 +97,7 @@ const results = [];
 const check = (name, ok, detail) => { results.push({ name, ok, detail }); console.log((ok ? 'PASS ' : 'FAIL ') + name + (detail ? '  [' + detail + ']' : '')); };
 
 (async () => {
-    let A_cut, A_during, A_beforeStop, U_extra, U_mic, V_extra, W_extra, X_hangs, Y_mic, AA_mic;
+    let A_cut, A_during, A_beforeStop, U_extra, U_mic, V_extra, W_extra, X_hangs, Y_mic, AA_mic, M_ask;
     // A — the real call B race: the goodbye is asked, the employee starts talking 90 ms later (it is cancelled),
     // talks for 3 s, the customer answers them with a goodbye + end_call.
     const A = await run('race', async ({ c, ev, advance, goodbye, log, now }) => {
@@ -306,21 +309,36 @@ const check = (name, ok, detail) => { results.push({ name, ok, detail }); consol
     }, GEM);
     check('gemini: the order found as the employee starts talking: they are not cut off; the line closes after the customer\'s answer, no extra goodbye', !R_during && R.hangAt !== null && R.hangAt > 3000 + 800 + 3500 + 1900 && R.asks === 0 && R.reason === 'order_submitted', 'hangAt=' + R.hangAt + ' asks=' + R.asks + ' reason=' + R.reason);
 
-    // M — held, and the employee never says anything again: the line is released (not left open).
-    const M = await run('gemini-held-quiet', async ({ ev, ticks }) => {
+    // M — held, and the employee never says anything again (typing the order): the ordinary silence rule bounds it —
+    // "are you still there?" after 25 s, the hang-up 20 s later. Never a quick release (live test 2026-12-10: a 10 s
+    // release hung up on an employee who was submitting the order), never open forever.
+    const M = await run('gemini-held-quiet', async ({ c, ev, fullTicks, log }) => {
+        c.connectedAt = 1_000_000;
         earlyBye(ev);
-        await ticks(25000);
+        await fullTicks(50000);
+        M_ask = (log.find((x) => x.what === 'send' && x.quiet) || {}).t;
     }, GEM);
-    check('gemini: held with nobody talking: released ~10 s after the customer\'s last words', M.hangAt !== null && M.hangAt >= 10000 && M.hangAt <= 12500 && M.reason === 'order_complete', 'hangAt=' + M.hangAt + ' reason=' + M.reason);
+    check('gemini: held with nobody talking: "are you still there?" after 25 s, the hang-up 20 s later (silence)', M_ask !== undefined && M_ask - 1_000_000 >= 25000 && M_ask - 1_000_000 <= 27000 && M.hangAt !== null && M.hangAt >= 45000 && M.hangAt <= 47500 && M.reason === 'silence', 'ask=' + (M_ask - 1_000_000) + ' hangAt=' + M.hangAt + ' reason=' + M.reason);
 
-    // N — held; the employee speaks, then goes quiet (typing): a longer wait, still released.
-    const N = await run('gemini-held-employee-quiet', async ({ ev, ticks }) => {
+    // N — held; the employee speaks, then goes quiet: the same rule, counted from the employee's words.
+    const N = await run('gemini-held-employee-quiet', async ({ c, ev, fullTicks }) => {
+        c.connectedAt = 1_000_000;
         earlyBye(ev);
-        await ticks(2000);
-        ev({ type: 'input_audio_buffer.speech_started' }); await ticks(2000); ev({ type: 'input_audio_buffer.speech_stopped' });
-        await ticks(30000);
+        await fullTicks(2000);
+        ev({ type: 'input_audio_buffer.speech_started' }); await fullTicks(2000); ev({ type: 'input_audio_buffer.speech_stopped' });
+        await fullTicks(52000);
     }, GEM);
-    check('gemini: held after the employee\'s words: released ~20 s later (not 10, never open forever)', N.hangAt !== null && N.hangAt >= 4000 + 20000 && N.hangAt <= 4000 + 22500, 'hangAt=' + N.hangAt);
+    check('gemini: held after the employee\'s words: no hang-up for at least 45 s of their silence', N.hangAt !== null && N.hangAt >= 4000 + 45000, 'hangAt=' + N.hangAt);
+
+    // S — the line is already closing (the customer's goodbye) when the order arrives: it closes as an order placed,
+    // with no second goodbye and no delay.
+    const S = await run('closing-then-order', async ({ ev, advance, goodbye, me }) => {
+        ev({ type: 'response.done', response: { id: 'sb', status: 'completed', output: [{ type: 'message' }, { type: 'function_call', name: 'end_call', call_id: 'sb', arguments: '{"reason":"order_complete"}' }] } });
+        await advance(10);
+        me.training = 'COMPLETED'; goodbye();
+        await advance(3000);
+    }, { provider: 'openai', training: 'IN_PROGRESS', allow: true, polling: true });
+    check('closing when the order arrives: closes at once as order_submitted, no goodbye asked', S.hangAt !== null && S.hangAt < 1500 && S.reason === 'order_submitted' && S.asks === 0, 'hangAt=' + S.hangAt + ' reason=' + S.reason + ' asks=' + S.asks);
 
     // O — the employee asked to end the call: never held.
     const O = await run('gemini-employee-asked', async ({ ev, advance }) => {
@@ -418,6 +436,28 @@ const check = (name, ok, detail) => { results.push({ name, ok, detail }); consol
         AA_mic = track.enabled;
     }, OAI);
     check('openai: a silent hang-up after an earlier goodbye ends the call, microphone off', AA.hangAt !== null && AA_mic === false, 'hangAt=' + AA.hangAt + ' mic=' + AA_mic);
+
+    // ---- Silence after "one moment" (2026-12-10): the employee is typing; the customer waits longer ----
+    const quietAt = (log) => { const q = log.find((x) => x.what === 'send' && x.quiet); return q ? q.t - 1_000_000 : null; };
+    const H1 = await run('silence-plain', async ({ c, ev, fullTicks }) => {
+        c.connectedAt = 1_000_000;
+        ev({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', transcript: 'Okay, got it.' });
+        await fullTicks(40000);
+    }, OAI);
+    check('silence without a "hold on": "are you still there?" after the usual 25 s', quietAt(H1.log) !== null && quietAt(H1.log) >= 25000 && quietAt(H1.log) <= 27000, 'asked at ' + quietAt(H1.log));
+    const H2 = await run('silence-after-hold-on', async ({ c, ev, fullTicks }) => {
+        c.connectedAt = 1_000_000;
+        ev({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u2', transcript: 'Okay, one moment please, let me find that.' });
+        await fullTicks(70000);
+    }, OAI);
+    check('after "one moment, let me find that": no check-in at 25 s — it waits the longer 60 s', quietAt(H2.log) !== null && quietAt(H2.log) >= 60000 && quietAt(H2.log) <= 62000 && H2.hangAt === null, 'asked at ' + quietAt(H2.log) + ' hangAt=' + H2.hangAt);
+    const H3 = await run('hold-on-then-question', async ({ c, ev, fullTicks }) => {
+        c.connectedAt = 1_000_000;
+        ev({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u3', transcript: 'Hold on.' });
+        ev({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u4', transcript: 'What size would you like?' });
+        await fullTicks(30000);
+    }, OAI);
+    check('their next words decide again: a question after "hold on" brings back the usual 25 s', quietAt(H3.log) !== null && quietAt(H3.log) <= 27000, 'asked at ' + quietAt(H3.log));
 
     const failed = results.filter((r) => !r.ok).length;
     console.log(failed ? failed + ' FAILED' : 'ALL PASS ' + results.length);

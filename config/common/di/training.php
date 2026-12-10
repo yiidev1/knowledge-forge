@@ -101,6 +101,9 @@ return [
             'baseUrl' => (string) ($training['geminiBaseUrl'] ?? 'https://generativelanguage.googleapis.com'),
             'webSocketUrl' => (string) ($training['geminiWebSocketUrl'] ?? ''),
             'maxCallSeconds' => (int) $training['maxCallSeconds'],
+            'startSensitivity' => (string) ($training['geminiStartSensitivity'] ?? ''),
+            'endSensitivity' => (string) ($training['geminiEndSensitivity'] ?? ''),
+            'silenceDurationMs' => (int) ($training['geminiSilenceMs'] ?? 0),
         ],
     ],
     // The Gemini WebSocket must be allowed by the content-security policy on the AI Order Training pages
@@ -121,6 +124,7 @@ return [
             'maxCallSeconds' => (int) $training['maxCallSeconds'],
             'silenceAskSeconds' => (int) $training['silenceAskSeconds'],
             'silenceEndSeconds' => (int) $training['silenceEndSeconds'],
+            'silenceWaitSeconds' => (int) ($training['silenceWaitSeconds'] ?? 60),
             'callStaleSeconds' => (int) ($training['callStaleSeconds'] ?? 120),
         ],
     ],

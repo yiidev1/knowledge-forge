@@ -54,6 +54,7 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var DemoOrder|null $demo the matched Practice Order; null until the attempt is completed
  * @var OrderComparison|null $comparison
  * @var array{score: ?float, full: ComparisonScore, version: int}|null $score
+ * @var bool $showSectionScores whether each section's own percentage is printed (ResultsController::SHOW_SECTION_SCORES)
  */
 
 $assetManager->register(TrainingAsset::class);
@@ -322,6 +323,18 @@ $sectionScore = static function (?SectionScore $section) use ($v1Shares): string
 };
 
 /*
+ * Section-wise percentages are not shown for now (owner request, 2026-12-10; ResultsController::SHOW_SECTION_SCORES):
+ * the badges beside Customer details, Order details, Delivery address and Order items — including their "N/A",
+ * "Not scored" and "2 of 3 fields" lines — and the per-section figures in the overall score's tooltip. Presentation
+ * only: every section is still scored exactly as before, the overall match score is the same figure, nothing stored
+ * changes, and the Serious mistakes list stays. The helpers above are kept as they were.
+ */
+if (!$showSectionScores) {
+    $sectionScore = static fn(?SectionScore $section): string => '';
+    $notInTraining = '';
+}
+
+/*
  * The overall figure's own explanation, built from what the sections already carry.
  *
  * The weighting is not restated here: each section brought its own weight, so there is exactly one
@@ -362,7 +375,7 @@ $appliedDiffers = $score->isAvailable() && count($appliedNote) < count($score->w
 $overallTitle = $trainingScore === null
     ? ($score->unavailableReason ?? 'Nothing in this comparison could be scored.')
     : ($unified
-        ? 'Unified score (v2) — the same figure Manage Orders and Practice Orders give this order: ' . implode(', ', $overallParts) . '.'
+        ? 'Unified score (v2) — the same figure Manage Orders and Practice Orders give this order' . ($showSectionScores ? ': ' . implode(', ', $overallParts) : '') . '.'
         : 'Earlier training score (v1): Order items and Order details only, weighted 90 : 40 (69.23% : 30.77% when both apply).');
 
 /*

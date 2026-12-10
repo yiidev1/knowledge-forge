@@ -193,6 +193,8 @@ final readonly class DbTrainingOrderReader implements TrainingOrderReaderInterfa
             . ($source === OrderSource::Original ? "'original'" : "'case'") . ' AS `src`, '
             . "`$alias`.`account_id`, `$alias`.`source_order_id`, `$alias`.`type`, "
             . "`$alias`.`source_created_at` AS `created_at`, `$alias`.`timezone`, `$alias`.`reservation_phone` AS `phone`, "
+            // The order's own final total, as Order58 sent it (both tables keep it): what Total Amount shows.
+            . "`$alias`.`total_amount`, "
             . ($source === OrderSource::Original ? "`$alias`.`items_status`" : 'NULL') . ' AS `items_status`, '
             . ($source === OrderSource::Original ? "1 AS `in_original`, $inOther AS `in_case`" : "$inOther AS `in_original`, 1 AS `in_case`")
             . ' FROM `' . $table . '` `' . $alias . '`';
@@ -233,6 +235,7 @@ final readonly class DbTrainingOrderReader implements TrainingOrderReaderInterfa
                 inOriginal: (int) $row['in_original'] === 1,
                 inCase: (int) $row['in_case'] === 1,
                 itemsStatus: isset($row['items_status']) ? (string) $row['items_status'] : null,
+                totalAmount: is_numeric($row['total_amount'] ?? null) ? (string) $row['total_amount'] : null,
                 host: $store['host'] ?? null,
                 phone: isset($row['phone']) ? (string) $row['phone'] : null,
                 storeKnown: $store !== null,

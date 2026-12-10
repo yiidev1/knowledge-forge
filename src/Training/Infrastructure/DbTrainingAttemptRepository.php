@@ -185,10 +185,10 @@ final readonly class DbTrainingAttemptRepository
      *
      * @return array{ok: bool, call: int, reason: string} reason: '' | 'closed' | 'busy'
      */
-    public function markCallConnected(int $id, DateTimeImmutable $now, int $staleSeconds = TrainingAttempt::CALL_STALE_SECONDS, ?int $replaces = null): array
+    public function markCallConnected(int $id, DateTimeImmutable $now, int $staleSeconds = TrainingAttempt::CALL_STALE_SECONDS, ?int $replaces = null, ?string $promptVersion = null): array
     {
         /** @var array{ok: bool, call: int, reason: string} */
-        return $this->connection->transaction(function (ConnectionInterface $db) use ($id, $now, $staleSeconds, $replaces): array {
+        return $this->connection->transaction(function (ConnectionInterface $db) use ($id, $now, $staleSeconds, $replaces, $promptVersion): array {
             $attempt = $this->lockedAttempt($db, $id);
 
             if ($attempt === null || !$attempt->isOpen()) {
@@ -202,6 +202,16 @@ final readonly class DbTrainingAttemptRepository
             [$state, $transcript] = self::foldLive($attempt->state, $attempt->transcript);
             $call = (int) ($state['connects'] ?? 0) + 1;
             $state['connects'] = $call;
+
+            // Which customer instructions this call was given (the provider's prompt file version).
+            if ($promptVersion !== null && $promptVersion !== '') {
+                $prompts = $state['prompts'] ?? null;
+                if (!is_array($prompts)) {
+                    $prompts = [];
+                }
+                $prompts[(string) $call] = mb_substr($promptVersion, 0, 64);
+                $state['prompts'] = $prompts;
+            }
             $columns = [
                 'call_status' => 'IN_CALL',
                 'state_json' => self::json($state),
@@ -739,7 +749,10 @@ final readonly class DbTrainingAttemptRepository
      * @param string|null $scopeSql an extra condition on the store row `s` (`order58_stores`), e.g. the agent
      *                              practice scope; null for none
      *
-     * @return array{total: int, groups: list<array{source: string, accountId: int, sourceOrderId: int, storeName: string, attempts: list<array{attemptId: string, score: ?float, callSeconds: ?int, practicedAt: DateTimeImmutable}>}>}
+     * Amounts, as stored: each group's ORIGINAL order total (`orderTotal`, from the source it was trained on) and each
+     * attempt's own Practice Order total (`totalAmount`) — two different figures, never mixed.
+     *
+     * @return array{total: int, groups: list<array{source: string, accountId: int, sourceOrderId: int, storeName: string, orderTotal: ?string, attempts: list<array{attemptId: string, score: ?float, callSeconds: ?int, practicedAt: DateTimeImmutable, totalAmount: ?string}>}>}
      */
     public function testingResults(string|array $actorType, int $actorId, ?string $scopeSql, int $page, int $perPage): array
     {
@@ -752,8 +765,12 @@ final readonly class DbTrainingAttemptRepository
 
         $groups = $this->connection->createCommand(
             'SELECT a.source, a.account_id, a.source_order_id, MAX(s.name) AS store_name,'
+                . ' MAX(COALESCE(oo.total_amount, co.total_amount)) AS order_total,'
                 . ' MAX(COALESCE(a.call_started_at, a.created_at)) AS last_at, MAX(a.id) AS last_id'
-                . $from
+                . ' FROM ' . self::TABLE . ' a LEFT JOIN {{%order58_stores}} s ON s.source_id = a.account_id'
+                . " LEFT JOIN {{%ai_training_original_orders}} oo ON a.source = 'original' AND oo.account_id = a.account_id AND oo.source_order_id = a.source_order_id"
+                . " LEFT JOIN {{%order58_orders}} co ON a.source = 'case' AND co.account_id = a.account_id AND co.source_order_id = a.source_order_id"
+                . ' WHERE ' . $where
                 . ' GROUP BY a.source, a.account_id, a.source_order_id'
                 . ' ORDER BY last_at DESC, last_id DESC'
                 . ' LIMIT ' . max(1, $perPage) . ' OFFSET ' . (max(1, $page) - 1) * max(1, $perPage),
@@ -775,6 +792,7 @@ final readonly class DbTrainingAttemptRepository
                 'accountId' => (int) $row['account_id'],
                 'sourceOrderId' => (int) $row['source_order_id'],
                 'storeName' => is_string($row['store_name']) && $row['store_name'] !== '' ? $row['store_name'] : 'Store #' . (int) $row['account_id'],
+                'orderTotal' => is_numeric($row['order_total']) ? (string) $row['order_total'] : null,
                 'attempts' => [],
             ];
             $or[] = '(a.source = :gs' . $g . ' AND a.account_id = :ga' . $g . ' AND a.source_order_id = :go' . $g . ')';
@@ -785,8 +803,10 @@ final readonly class DbTrainingAttemptRepository
 
         $rows = $this->connection->createCommand(
             'SELECT a.public_id, a.source, a.account_id, a.source_order_id, a.score, a.call_seconds,'
-                . ' COALESCE(a.call_started_at, a.created_at) AS practiced_at'
-                . $from . ' AND (' . implode(' OR ', $or) . ')'
+                . ' COALESCE(a.call_started_at, a.created_at) AS practiced_at, d.total_amount AS demo_total'
+                . ' FROM ' . self::TABLE . ' a LEFT JOIN {{%order58_stores}} s ON s.source_id = a.account_id'
+                . ' LEFT JOIN {{%order_testing_demo_orders}} d ON d.id = a.demo_order_id'
+                . ' WHERE ' . $where . ' AND (' . implode(' OR ', $or) . ')'
                 . ' ORDER BY practiced_at DESC, a.id DESC',
             $params,
         )->queryAll();
@@ -801,6 +821,7 @@ final readonly class DbTrainingAttemptRepository
                 'score' => is_numeric($row['score']) ? (float) $row['score'] : null,
                 'callSeconds' => is_numeric($row['call_seconds']) ? (int) $row['call_seconds'] : null,
                 'practicedAt' => DbDateTime::parse((string) $row['practiced_at']),
+                'totalAmount' => is_numeric($row['demo_total']) ? (string) $row['demo_total'] : null,
             ];
         }
 

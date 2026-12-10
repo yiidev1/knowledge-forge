@@ -154,6 +154,22 @@ final class TrainingProviderTest extends Unit
         self::assertSame([['role' => 'agent', 'text' => 'Hi']], $saved->transcript, 'the conversation is stored as before');
     }
 
+    /** Each call records which version of its provider's customer instructions it was given (none: nothing). */
+    public function testEachCallRecordsThePromptVersionItWasGiven(): void
+    {
+        $a = $this->start(self::ME, 'gemini', 'gemini-4-live', 'Kore');
+        $this->repo->markCallConnected($a->id, $this->at('10:01:00'), 120, null, 'gemini-customer-2026-12-10.1');
+        $this->repo->recordCallEnd($a->id, 1, 30, [], 'manual', $this->at('10:02:00'));
+        $this->repo->markCallConnected($a->id, $this->at('10:03:00'), 120, null, 'gemini-customer-2026-12-11.1');
+        $this->repo->recordCallEnd($a->id, 2, 20, [], 'manual', $this->at('10:04:00'));
+        $this->repo->markCallConnected($a->id, $this->at('10:05:00'));
+
+        $saved = $this->repo->find($a->publicId);
+        self::assertNotNull($saved);
+        self::assertSame(['1' => 'gemini-customer-2026-12-10.1', '2' => 'gemini-customer-2026-12-11.1'], $saved->state['prompts'] ?? null);
+        self::assertSame(3, $saved->state['connects'] ?? null);
+    }
+
     private function start(int $actorId, string $provider, ?string $model, ?string $voice): TrainingAttempt
     {
         return $this->repo->openOrCreate('original', self::STORE, self::ORDER, 'ADMIN', $actorId, 'Person ' . $actorId, ['items' => []], ['version' => 2, 'items' => []], $this->at('10:00:00'), ['ADMIN'], $provider, $model, $voice);

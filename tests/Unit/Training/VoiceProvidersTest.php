@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Tests\Unit\Training;
 
 use App\Tests\Support\MutableClock;
+use App\Training\Application\Prompt\CustomerPrompt;
 use App\Training\Application\Session\ReadBackCheck;
 use App\Training\Application\Session\RealtimeConnector;
 use App\Training\Application\Voice\CallMetrics;
@@ -86,14 +87,16 @@ final class VoiceProvidersTest extends TestCase
         self::assertArrayNotHasKey('thinkingConfig', $setup['generationConfig'], 'MINIMAL = the fast default mode: no thinking configuration');
 
         $text = $setup['systemInstruction']['parts'][0]['text'];
-        self::assertSame(RealtimeConnector::instructionsV2(self::SCENARIO) . "\n\n" . GeminiLiveConnector::SYSTEM_NOTE, $text);
+        // Gemini's OWN instructions file (not OpenAI's), with the order facts in place.
+        self::assertSame((new CustomerPrompt())->system(CustomerPrompt::GEMINI, self::SCENARIO), $text);
+        self::assertNotSame((new CustomerPrompt())->system(CustomerPrompt::OPENAI, self::SCENARIO), $text);
         self::assertStringContainsString('Sesame Chicken — quantity 1', $text);
         self::assertStringContainsString('Roast Pork Fried Rice — quantity 1', $text);
         self::assertStringContainsString('Egg Roll — quantity 2', $text);
 
         $tool = $setup['tools'][0]['functionDeclarations'][0];
         self::assertSame('end_call', $tool['name']);
-        self::assertSame(RealtimeConnector::END_CALL_DESCRIPTION, $tool['description']);
+        self::assertSame((new CustomerPrompt())->endCallDescription(CustomerPrompt::GEMINI), $tool['description']);
         self::assertSame('NON_BLOCKING', $tool['behavior']);
         self::assertSame(['order_complete', 'employee_asked'], $tool['parameters']['properties']['reason']['enum']);
         self::assertCount(2, $setup['tools'][0]['functionDeclarations'], 'end_call and the Gemini-only read-back check');
@@ -101,12 +104,19 @@ final class VoiceProvidersTest extends TestCase
         self::assertSame(ReadBackCheck::TOOL, $check['name']);
         self::assertSame('BLOCKING', $check['behavior'], 'the customer waits for the comparison before answering');
         self::assertSame(['items', 'whole_order'], $check['parameters']['required']);
-        self::assertStringContainsString('check_read_back', GeminiLiveConnector::SYSTEM_NOTE);
+        self::assertStringContainsString('check_read_back', $text);
         self::assertSame('{}', json_encode($setup['inputAudioTranscription']));
         self::assertSame('{}', json_encode($setup['outputAudioTranscription']));
 
         $thinking = GeminiLiveConnector::setup(self::SCENARIO, 'gemini-4-live', 'Kore', 'en-US', 'low');
         self::assertSame(['thinkingLevel' => 'LOW'], $thinking['generationConfig']['thinkingConfig']);
+
+        // Voice activity detection: Gemini's default (nothing sent) unless configured — and then only what is set.
+        self::assertSame(['activityHandling' => 'START_OF_ACTIVITY_INTERRUPTS'], $setup['realtimeInputConfig']);
+        self::assertSame([], GeminiLiveConnector::activityDetection('', '', 0));
+        $tuned = GeminiLiveConnector::setup(self::SCENARIO, 'gemini-4-live', 'Kore', 'en-US', 'MINIMAL', GeminiLiveConnector::activityDetection('low', '', 900));
+        self::assertSame(['startOfSpeechSensitivity' => 'START_SENSITIVITY_LOW', 'silenceDurationMs' => 900], $tuned['realtimeInputConfig']['automaticActivityDetection']);
+        self::assertSame(['endOfSpeechSensitivity' => 'END_SENSITIVITY_HIGH'], GeminiLiveConnector::activityDetection('loud', 'HIGH'), 'unknown values are not sent');
     }
 
     /**
@@ -117,6 +127,8 @@ final class VoiceProvidersTest extends TestCase
     {
         $mock = new MockHandler([new Response(200, [], json_encode(['name' => 'auth_tokens/abc 123']))]);
         $connection = $this->gemini($mock, 'secret-key-XYZ')->connect(self::SCENARIO, 'gemini-4-live', 'Kore', '');
+        self::assertSame((new CustomerPrompt())->version(CustomerPrompt::GEMINI), $connection->promptVersion, 'saved with the call — never sent to the browser');
+        self::assertStringNotContainsString('gemini-customer-', $connection->body);
 
         self::assertCount(1, $this->history);
         $request = $this->history[0]['request'];
@@ -218,7 +230,10 @@ final class VoiceProvidersTest extends TestCase
         $session = json_decode((string) $this->history[0]['request']->getBody(), true)['session'];
         self::assertSame('gpt-realtime-older', $session['model']);
         self::assertSame('cedar', $session['audio']['output']['voice']);
-        self::assertSame(RealtimeConnector::instructionsV2(self::SCENARIO), $session['instructions']);
+        // OpenAI's OWN instructions file and end_call description; the call carries their version for the record.
+        self::assertSame((new CustomerPrompt())->system(CustomerPrompt::OPENAI, self::SCENARIO), $session['instructions']);
+        self::assertSame((new CustomerPrompt())->endCallDescription(CustomerPrompt::OPENAI), $session['tools'][0]['description']);
+        self::assertSame((new CustomerPrompt())->version(CustomerPrompt::OPENAI), $connection->promptVersion);
         self::assertSame('https://api.openai.com/v1/realtime/calls', (string) $this->history[1]['request']->getUri());
     }
 

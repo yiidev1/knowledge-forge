@@ -28,5 +28,7 @@ final readonly class TrainingOrder
         public ?string $phone,
         /** False when the store is missing from the mirror — the order cannot be practised. */
         public bool $storeKnown = true,
+        /** The order's final total as Order58 sent it (`total_amount`), as stored; null when it has none. */
+        public ?string $totalAmount = null,
     ) {}
 }
