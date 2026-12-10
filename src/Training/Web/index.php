@@ -24,6 +24,7 @@ use Yiisoft\Router\UrlGeneratorInterface;
  *
  * @var Yiisoft\View\WebView $this
  * @var Yiisoft\Assets\AssetManager $assetManager
+ * @var bool $canViewReports administrators only: the button to AI Training Reports
  * @var UrlGeneratorInterface $urlGenerator
  * @var Yiisoft\Yii\View\Renderer\Csrf $csrf
  * @var TrainingSurface $surface
@@ -115,6 +116,9 @@ foreach ($aiProviders['providers'] as $candidate) {
         <button class="btn btn--secondary" type="button" data-practice-dialog-open="aot-provider-dialog" data-aot-provider-open>
             Setting AI Tool
         </button>
+        <?php if ($canViewReports): ?>
+            <a class="btn btn--secondary" href="<?= Html::encodeAttribute($urlGenerator->generate('training-reports.overview')) ?>" data-aot-reports>View Training Reports</a>
+        <?php endif; ?>
     </div>
 </div>
 

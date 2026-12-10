@@ -290,6 +290,12 @@ final class Environment
         'AI_TRAINING_GEMINI_START_SENSITIVITY' => ['type' => 'enum', 'default' => '', 'values' => ['LOW', 'HIGH']],
         'AI_TRAINING_GEMINI_END_SENSITIVITY' => ['type' => 'enum', 'default' => '', 'values' => ['LOW', 'HIGH']],
         'AI_TRAINING_GEMINI_SILENCE_MS' => ['type' => 'int', 'default' => 0, 'min' => 0, 'max' => 5000],
+        // AI Training Reports: the performance bands (lower bounds of Excellent, Good and Needs Improvement, in
+        // percent, descending; below the last = Requires Training) and the completed, scored attempts a person needs
+        // before any band is shown or they are ranked (fewer = "Insufficient data"). Approved by the owner on
+        // 2026-12-10 (95/85/70, at least 5). Presentation only — no score, pass/fail or approval depends on them.
+        'AI_TRAINING_REPORT_BANDS' => ['type' => 'string', 'default' => '95,85,70'],
+        'AI_TRAINING_REPORT_MIN_COMPLETED' => ['type' => 'int', 'default' => 5, 'min' => 1, 'max' => 100],
         // The Gemini API base for this server's REST requests (the short-lived token), and the Live WebSocket
         // the trainee's browser opens. The WebSocket may be given as an origin (the documented ephemeral-token
         // path is added) or as a full URL; empty = derived from the API base. The content-security policy of

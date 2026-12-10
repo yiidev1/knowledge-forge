@@ -1789,6 +1789,109 @@ hold-on phrase), `tests/Web/AiTrainingCest` (Total Amount column) and `UnifiedSc
 results list's total), `tests/E2E/ai-training-trainee.js` (Testing Results columns and total, no badges). How the real
 models follow the new wording can only be judged on live calls, which were not made.
 
+<a id="sec-ai-training-reports"></a>
+### 4.19 AI Training Reports — management reporting over the training attempts (added 2026-12-10)
+
+**What and where.** A read-only reporting module for non-technical managers, `src/TrainingReports/` (Domain /
+Infrastructure / Web), under the sidebar entry **AI Training Reports** (directly below AI Order Training) and the **View
+Training Reports** button on the administrators' AI Order Training page. Four tabs share one set of filters: **Overview**
+(default), **Trainee Performance** (one person's report from each row), **Store Performance** (one store's report) and
+**Training Attempts**. Every list exports the complete filtered data set as CSV (`?export=csv`). The pages use the whole
+width beside the sidebar (`.content:has(> .trp)`, page-scoped like AI Order Training — no other page changes) and were
+checked in Chrome at 1920, 1366, 1024, 768 and 390 px wide: no page-level horizontal scrolling; on tablets and phones a
+wide table scrolls inside its card.
+
+| Route name | Path (GET) | Page |
+|---|---|---|
+| `training-reports.overview` | `/admin/ai-training-reports` | 8 headline figures (vs the previous period), activity / average score / call time trends, Top performers, Could benefit from more practice |
+| `training-reports.trainees` | `/admin/ai-training-reports/trainees` | one row per person: attempts, completed, unique orders, average score, average and total call time, performance, last training; performance chips; "Show trainees with no training"; "More columns" (role, account, incomplete, highest, lowest, latest, change) |
+| `training-reports.trainee` | `/admin/ai-training-reports/trainee/{person\|admin\|operation}/{id}` | one person: attempts, average / highest / latest score, improvement, call times, performance; score progress chart; information (all time); store by store; training history |
+| `training-reports.stores` / `.store` | `/admin/ai-training-reports/stores`, `/store/{id}` | one row per store (trainees, attempts, completed, average score, average call time, last training) / one store: its figures, its trainees, its training history |
+| `training-reports.attempts` | `/admin/ai-training-reports/attempts` | every training: date, trainee, store, original order, Practice Order, attempt, Practice Order total, score, call time, status, View result / Receipt |
+| `training-reports.mistakes` | `/admin/ai-training-reports/mistakes` | **hidden** (404) — Mistake Analysis, kept for later |
+| `training-reports.providers` | `/admin/ai-training-reports/providers` | **hidden** (404) — AI Provider Performance, kept for later |
+
+**Owner's decisions (2026-12-10), applied to every figure, chart, list, filter, page and export:**
+- Performance bands 95 / 85 / 70 % (Excellent / Good / Needs Improvement / Requires Training), shown — and a person
+  ranked on the Overview lists — only with **at least 5** completed, scored attempts ("Not enough attempts yet"
+  otherwise; "No completed training" with none). Presentation only; no pass/fail, exam, assignment or certification.
+- **Administrators only** (operation users, agents and trainees refused by the gate).
+- Administrators' own test attempts **left out by default** ("Who is included" under More filters brings them in).
+- **Login as User** attempts (an administrator signed in as the trainee, `impersonation_session_id` set) **left out by
+  default** from every figure, so they never count as the trainee's own work ("Login as User attempts: Include / Only
+  these" under More filters).
+- Serious mistakes are not shown anywhere in these reports (no card, column, chart or warning) and play no part in any
+  ranking. Their detection, storage, the scoring and the Order Comparison / result page are unchanged.
+- **Mistake Analysis** and **AI Provider Performance** are hidden but kept — queries, templates, exports and tests:
+  `ReportVisibility` (both `false` in `config/common/di/training-reports.php`) removes their tabs and links, drops the
+  order-difference filter, and makes their addresses (and CSV exports) answer 404. Set either to `true` to offer it again.
+
+**Access.** The routes are in the ADMINISTRATOR route group (`RequireAdminMiddleware`), exports included; the sidebar
+entry is absent from the operation allow-list (presentation only). Route names start with `training-reports.`, not
+`ai-training`, so the two sidebar entries never light up together. Drill-downs open the EXISTING pages: the attempt's
+result (order comparison and the call's conversation) and its receipt.
+
+**Filters.** Always visible: period (Today, Yesterday, Last 7 days, Last 30 days, This month, Last month, or From–To),
+trainee or agent (name / username), store, order type, status. Under **More filters**: who is included (role), Login as
+User attempts, AI customer (OpenAI / Gemini), order number, order source, first or repeat attempt, score range. AI model
+and prompt version are no longer offered on the form (the reader still accepts them for the hidden provider report).
+
+**Data and definitions** (`DbTrainingReportReader`; everything aggregated in MySQL, nothing written, no AI call):
+- *Attempt* = one `ai_training_attempts` row that is completed or whose call started — the existing results list's rule
+  (`DbTrainingAttemptRepository::forOrder()`); a draft never called is not an attempt. Counted once by id; an order
+  practised five times = five attempts, one unique order (`source`, `account_id`, `source_order_id`). *Incomplete* =
+  started and not completed (still open, awaiting the Practice Order, or cancelled).
+- *Person* = `PersonKey`: agents and trainees by Order58 `admin_id` together (`AttemptOwnership`), administrators and
+  operation users separately. *Role* = the realm of the attempt (`actor_type`). *Registered trainees* = active
+  `agent`/`trainee` rows of `order58_agents` (as of the last user sync, not filtered by period).
+- *Period* = the attempt's start, `created_at` (UTC), against the selected local dates of `APP_TIMEZONE`
+  (`ReportDateRange`, half-open; at most 366 days). *vs the previous period* = the same number of days just before.
+- *Score* = the stored `score` (never recalculated); averages use completed attempts with a score only — a missing score
+  is never 0, a 0 % score counts. *Highest / lowest / latest / first* within the period. *Improvement / change* = latest −
+  first completed score of the period (needs 2; different orders can differ in difficulty).
+- *First attempt* = no earlier counted attempt by the same person at the same order, whatever the period (the sequence is
+  never reset by a filter); *Attempt* = position in that sequence. The per-order results page numbers per role, so the
+  two differ only for someone who practised one order as both trainee and agent.
+- *Call time* = `call_seconds`: the attempt's connected time over ALL its calls (each call added once, Call Again
+  included); averages leave out attempts with no call time. Not working hours; elapsed session time is not reported.
+- *Practice Order total* (Training Attempts) = the total of the order the trainee entered; the original order's total is
+  on the result page (and both are in the CSV).
+- Kept for the hidden reports: *order differences* (`MistakeCategory`, from the stored result only, each difference in
+  exactly one category, labelled as order mismatches, never as proven trainee mistakes — the AI customer can omit a
+  detail, see the [Gemini limitation](#aot-gemini-instruction-accuracy)); *provider figures* (trainee results and the
+  order mix apart from each call's stored measurements: browser-measured response times with nearest-rank median and
+  P95, connect time, errors, reconnects, interruptions, reported tokens, endings). Cost is never estimated.
+
+**Not available from stored data (never invented).** Pass rate (no rule), assigned / pending / overdue training (no
+assignments), formal exams, call recordings (AI training stores transcripts, not audio), API cost (no prices or invoices
+stored), which product detail differed (the stored result keeps counts per section; the result page shows the detail),
+elapsed session time.
+
+**Performance.** One aggregate query per figure, grouped and paged in SQL; window functions for first/latest scores; the
+attempt number only for the rows on the page; exports streamed in keyset chunks of 500 to a temporary stream; nothing
+loaded row by row. Index `ix_ai_training_attempts_created (created_at)` (migration
+`M261210120000AddCreatedIndexToTrainingAttempts`, additive, online; applied on the dev and test databases; production
+needs `./yii migrate:up` at deploy; rollback `./yii migrate:down` — reports stay correct, only slower). MySQL 8.0
+evaluates `EXISTS (SELECT … FROM JSON_TABLE(a.col …))` as false for every row; the reader uses `(SELECT COUNT(*) …) > 0`.
+
+**Exports** (business columns only — no ids, models, prompt versions, measurements or serious-mistake counts). Trainee
+Performance: trainee, username, role, account, attempts, completed, incomplete, unique orders, average / highest / lowest
+/ latest score, change, average and total call time, performance, last training. Store Performance: store, id, trainees,
+attempts, completed, average score, average and total call time, last training. Training Attempts and a person's
+history: training date, trainee, store, original order, Practice Order, attempt, order type, original and Practice
+Order totals, score, call time, status, completed. UTF-8 CSV with BOM, `no-store`, `nosniff`; formula-like text cells
+prefixed with `'`; times in the business time zone; no customer name, phone or address.
+
+**Tests.** `tests/Integration/TrainingReports/TrainingReportReaderTest` (49 cases against a known history in Nov 2031 —
+`tests/Support/TrainingReportsFixture`, now with a Login as User attempt on a real impersonation session — every figure
+worked out by hand: drafts, staff, other periods, zero vs missing scores, missing call times, two calls, both roles of one
+person, first attempt before the period, every filter and combination, the approved minimum of 5, Login as User left out
+/ included / only, people with no training, stores, attempt numbers, export chunks, differences, provider latency
+percentiles, local-day buckets, nothing written), `tests/Unit/TrainingReports/*` (bands and the minimum of 5, filters and
+defaults, hidden tabs, neutral period changes, presets, people, categories, formatting, CSV safety and headers, chart
+escaping; every route in the administrator group), `tests/Web/TrainingReportsCest` (guest refused, sidebar + button, only
+the four tabs, hidden reports 404, the management columns and cards, defaults, every export).
+
 ## 5. Module reference
 
 Every module section follows the same layout so you always know where to look:
@@ -13033,6 +13136,7 @@ to boot. Defaults are the `SPEC` defaults in code.
 | `AI_TRAINING_REALTIME_MODEL`, `AI_TRAINING_REALTIME_VOICE`, `AI_TRAINING_TURN_DETECTION` | the AI customer's voice session (`gpt-realtime-2.1` / `marin` / `semantic_high`; also `semantic_medium`, `server_vad`); uses `OPENAI_API_KEY` | no | [AI Order Training](#sec-ai-training-panel) |
 | `AI_TRAINING_MAX_CALL_SECONDS`, `AI_TRAINING_SILENCE_ASK_SECONDS`, `AI_TRAINING_SILENCE_END_SECONDS`, `AI_TRAINING_CALL_STALE_SECONDS` | call limits (600 / 25 / 20 / 120 s) | no | [AI Order Training](#sec-ai-training-panel) |
 | `AI_TRAINING_SILENCE_WAIT_SECONDS` | 60 — the silence before "are you still there?" after the employee asked the customer to hold on | no | [AI Order Training](#sec-ai-training-prompts) |
+| `AI_TRAINING_REPORT_BANDS`, `AI_TRAINING_REPORT_MIN_COMPLETED` | AI Training Reports' performance bands (`95,85,70`) and the completed, scored attempts a band or a ranking needs (5) — approved 2026-12-10; presentation only | no | [AI Training Reports](#sec-ai-training-reports) |
 | `AI_TRAINING_SYNC_MAX_DATES`, `AI_TRAINING_SYNC_CONCURRENCY` | Original Order sync: widest date range (6 — Order58 refuses 7 since 2026-12-08) and parallel item requests (8) | no | [AI Order Training](#sec-trainee) |
 | `AI_TRAINING_REALTIME_BASE_URL` | voice provider API base (default `https://api.openai.com/v1`); **test-only** — browser tests point it at a local stand-in so no paid call is made | never set in production | [AI Order Training](#sec-ai-training-panel) |
 | `GEMINI_API_KEY` (secret) | Google Gemini Live for the AI customer; empty = Gemini offered as "not configured", nothing sent to Google | only to offer Gemini | [AI Order Training](#sec-ai-training-providers) |
@@ -13711,6 +13815,10 @@ records intent in long docblocks instead, so stale docblocks are the main form o
 12. **AI Order Training — Gemini special-instruction accuracy** (2026-12-10): the optional Gemini customer can skip
    an item's special instruction until the read-back; symptom, evidence, current mitigation and options in
    [§4.18](#aot-gemini-instruction-accuracy).
+13. **AI Training Reports — hidden reports** (2026-12-10, [§4.19](#sec-ai-training-reports)): Mistake Analysis and AI
+   Provider Performance are built and tested but hidden (`ReportVisibility`); offering them again is a one-line change.
+   The owner's decisions (bands 95/85/70, a minimum of 5 attempts, administrators only, administrator and Login as User
+   attempts left out by default) are applied.
 
 <a id="sec-status-docs"></a>
 ### 13.7 Statements in older documents that the code contradicts
@@ -14006,6 +14114,7 @@ The same five steps work for every screen: **URL → `routes.php` → `Web/*/Act
 | 2026-12-08 | working tree on `4e4285b` (uncommitted) | Generated by Claude Code for the project owner | Unified scoring (version 2) for Manage Orders, Practice Orders and AI Order Training: new [§5.14.5 C2](#mod-order-testing) (sections Customer 15 / Order 20 / Delivery address 15 / Items 50, normalisation, item facets 20/40/15/15/10, identical lines combined, extra lines and extra options charged, tolerant equivalence rules, serious-mistake indicators without pass/fail, worked examples); version 1 kept for orders submitted before `ORDER_SCORING_V2_SINCE` (new setting, empty = not live) and for saved training results; training saves `result_json.version` + breakdown; AI Training scoring table updated; an unexpected unit or order note counts as wrong; unit / suite / floor formats ("2nd Fl"); an order without a submission time keeps version 1; every page prints the same whole percentage; local `.env` go-live `2026-12-08 00:00:00`, pinned for the Web suite in `tests/Web.suite.yml`; new `tests/Web/UnifiedScoringCest.php`; the panel browser test answers the listing's "Leave site?" prompt when refreshing during a call; real-voice test (4 synthetic orders, 2026-12-08) found the AI customer saying goodbye two or three times when the order was matched during the call (its `end_call` was answered 404 because the attempt had just completed, and the panel re-prompted it) — the panel (and session page) now hang up after a goodbye once the order is placed or the tool request fails, never ask for a second goodbye, and the instructions forbid announcing it. No migration. |
 | 2026-12-08 | commits `4e4285b`–`8cb01f8` + working tree (uncommitted) | Generated by Claude Code for the project owner | AI Order Training, [§4.16](#sec-ai-training-realistic): the call starts by itself on Start Training; the employee speaks first (one "Hello?" after 6 s of silence); realistic customer — progressive disclosure, five private details (pickup/delivery, payment, name, phone, address) never volunteered and answered alone, one dish per turn, size/extras/add-ons only when asked, a combination said with its dish, read-back corrections, one goodbye; instructions in seven parts with delimited order facts; the result opens by itself; new Last Order Result page and sidebar entry (agent and trainee); Score and Call Time columns; listing wording Order · Store · Type · Training · Results, buttons Start Training / Continue Training / Train Again, results View Results (n) / View Attempts (n); Practice Status and Practice Order columns removed; responsive cards; display-only short status labels; an employee talking over the customer's goodbye after the order was found no longer ends the call mid-sentence, and a silent hang-up is replaced by one spoken goodbye. Real-voice checks: six owner-approved calls on synthetic orders. Final review: the AI customer's example opening line carries no customer name (`[your name]`); the new settings are in the §11.3 table; the microphone exception is noted in §4.8; new browser-free test `tests/E2E/ai-training-call-ending.js`. Scoring, lifecycle, permissions and database unchanged. No migration. |
 | 2026-12-10 | working tree on `b7b4615` (uncommitted) | Generated by Claude Code for the project owner | AI Order Training [§4.18](#sec-ai-training-prompts): the AI customer's instructions are one file per voice provider (`src/Training/Prompts/Customer/{openai,gemini}/system.md` + `end_call.md`, read by `CustomerPrompt`; order facts shared via `CustomerFacts`; version saved per call in `state_json.prompts`); a human pace in both files (address in parts, phone in groups, patience on "one moment", no restarted answers); the silence before "are you still there?" grows to `AI_TRAINING_SILENCE_WAIT_SECONDS` after a hold-on phrase; Gemini VAD settings `AI_TRAINING_GEMINI_START_SENSITIVITY/_END_SENSITIVITY/_SILENCE_MS` (unset = unchanged); Total Amount on the listing (original total), the per-order results and Testing Results (each attempt's Practice Order total, original total shown separately); section-wise score badges hidden on the training result page (scoring unchanged). No migration. |
+| 2026-12-10 | working tree on `5970461` (uncommitted) | Generated by Claude Code for the project owner | AI Training Reports [§4.19](#sec-ai-training-reports): new read-only module `src/TrainingReports/` (administrators only, `training-reports.*` routes in the administrator group; sidebar entry below AI Order Training and a View Training Reports button) — Overview, Trainee Performance + one person's report, Store Performance + one store's report, Training Attempts, each list exportable as CSV; simplified for managers (8 cards, 3 trends, two short lists; management columns; everyday filters visible, the rest under More filters; full width beside the sidebar); Mistake Analysis and AI Provider Performance kept but hidden (`ReportVisibility`, 404); owner's decisions applied (bands 95/85/70, at least 5 completed attempts, administrator and Login as User attempts left out by default, no serious mistakes shown); metrics from stored data only; migration `M261210120000AddCreatedIndexToTrainingAttempts` (index on `created_at`). |
 | 2026-12-09 | working tree on `4bcb2fa` (uncommitted) | Generated by Claude Code for the project owner | AI Order Training [§4.17](#sec-ai-training-providers): Google Gemini Live (`gemini-4-live`) as a second AI customer voice beside OpenAI (default, unchanged); Setting AI Tool button and AI Tool Settings dialog (per-person choice, `ai_training_preferences`); `ai_training_attempts.ai_provider/ai_model/ai_voice` recorded per attempt (Continue Training and Call Again keep it); provider registry (`App\\Training\\Application\\Voice`), Gemini ephemeral locked tokens (no key or order in the browser), 16/24 kHz PCM over the Live WebSocket (`voice.js`, `voice-pcm-worklet.js`), identical customer instructions; per-call measurements in `state_json.metrics`; provider + model + response time on the result page, provider column and filter on the attempts list; CSP connect-src for the Gemini origin on training pages only; new settings `GEMINI_API_KEY`, `AI_TRAINING_GEMINI_*`. Migration `M261209100000AddAiProviderToTrainingAttempts` (additive, reversible; existing rows = openai, model not recorded). Scoring, lifecycle and permissions unchanged. |
 
 ### 16.1 How to keep this document current

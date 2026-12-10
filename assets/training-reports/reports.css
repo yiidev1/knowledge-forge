@@ -1,0 +1,139 @@
+/*
+ * AI Training Reports — layout on top of the admin design system (cards, stats, tables, badges, tab bar, filter
+ * chips), and the colours of the server-rendered SVG charts. Theme variables only, so the dark theme carries over.
+ *
+ * Width: these pages only use the whole area beside the sidebar, with the same page-scoped `:has()` mechanism as
+ * AI Order Training and the other wide pages — this file is loaded on the report pages alone, so no other page's
+ * width can change.
+ */
+
+.content:has(> .trp) {
+    max-width: 100%;
+    padding-left: clamp(1rem, 2.2vw, 2.25rem);
+    padding-right: clamp(1rem, 2.2vw, 2.25rem);
+}
+.main:has(.trp) .topbar__inner { max-width: 100%; }
+
+.trp { --trp-gap: 1rem; font-size: .95rem; }
+.trp .page-header { margin-bottom: .9rem; align-items: flex-start; }
+.trp .page-header__title { font-size: 1.6rem; }
+.trp .tabbar { margin-bottom: .9rem; flex-wrap: wrap; }
+.trp .tab { font-size: .92rem; padding: .48rem 1rem; }
+.trp .alert { margin-bottom: var(--trp-gap); }
+
+/* Filters: one compact block — period chips, then the everyday filters and the buttons on one row. */
+.trp-filters { padding: .85rem 1rem .7rem; margin-bottom: var(--trp-gap); }
+.trp-filters__presets { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .65rem; }
+.trp-filters__row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: .6rem .75rem;
+    align-items: end;
+}
+/* The everyday filters and the buttons on ONE row wherever it fits (from, to, trainee, store, type, status, buttons). */
+@media (min-width: 1480px) {
+    .trp-filters__row--main {
+        grid-template-columns: minmax(130px, .8fr) minmax(130px, .8fr) minmax(150px, 1fr) minmax(180px, 1.5fr) minmax(140px, 1fr) minmax(140px, 1fr) auto;
+    }
+    .trp-filters__row--main.trp-filters__row--no-store {
+        grid-template-columns: minmax(130px, .8fr) minmax(130px, .8fr) minmax(150px, 1.2fr) minmax(140px, 1fr) minmax(140px, 1fr) auto;
+    }
+}
+.trp-filters__row .field { margin: 0; min-width: 0; }
+.trp-filters__row .field__label { font-size: .76rem; margin-bottom: .25rem; white-space: nowrap; }
+.trp-filters__row .field__control { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.trp-filters__date { min-width: 130px; }
+.trp-filters__actions { display: flex; gap: .5rem; align-items: center; }
+.trp-filters__actions .btn { white-space: nowrap; }
+.trp-filters__pair { display: grid; grid-template-columns: 1fr 1fr; gap: .4rem; }
+.trp-filters__more { margin-top: .6rem; }
+.trp-filters__more > summary { cursor: pointer; font-size: .82rem; color: var(--text-muted); font-weight: 600; width: max-content; }
+.trp-filters__more[open] > summary { margin-bottom: .55rem; }
+.trp-filters__note { font-size: .74rem; color: var(--text-faint); margin: .55rem 0 0; }
+.trp-chips { display: flex; flex-wrap: wrap; gap: .35rem; margin: -.35rem 0 var(--trp-gap); }
+.trp-chip { font-size: .78rem; padding: .22rem .6rem; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-muted); }
+.trp-chip a { margin-left: .4rem; color: var(--text-muted); text-decoration: none; }
+
+/* Headline figures: the admin `.stat` card, four to a row on a desktop. */
+.trp-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; margin-bottom: var(--trp-gap); }
+.trp-kpis--compact { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.trp-kpis .stat { padding: .85rem 1rem; margin-bottom: 0; }
+.trp-grid > .card, .trp-kpis > .card { margin-bottom: 0; }
+.trp-kpis .stat__label { font-size: .74rem; letter-spacing: .03em; line-height: 1.3; }
+.trp-kpis .stat__value { font-size: 1.6rem; margin-top: .2rem; line-height: 1.2; }
+.trp-kpis .stat__value .badge { font-size: .9rem; vertical-align: middle; white-space: normal; line-height: 1.3; }
+.trp-kpis .stat__hint { font-size: .78rem; margin-top: .25rem; line-height: 1.35; color: var(--text-muted); }
+.trp-delta { color: var(--text); font-weight: 600; }
+
+/* Panels and chart grids. */
+.trp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--trp-gap); margin-bottom: var(--trp-gap); }
+.trp-grid--3 { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); }
+.trp-grid--wide-left { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.trp-panel { padding: 1rem 1.1rem; margin-bottom: var(--trp-gap); min-width: 0; }
+.trp-grid .trp-panel { margin-bottom: 0; }
+.trp-panel__head { display: flex; justify-content: space-between; align-items: baseline; gap: .75rem; margin-bottom: .6rem; flex-wrap: wrap; }
+.trp-panel__title { font-size: 1rem; font-weight: 700; margin: 0; }
+.trp-panel__note { font-size: .78rem; color: var(--text-muted); margin: 0; }
+.trp-empty { font-size: .9rem; color: var(--text-muted); padding: 1rem 0; }
+.trp-explain { font-size: .8rem; color: var(--text-muted); line-height: 1.5; margin: .5rem 0 0; }
+
+/* Toolbars above a table. */
+.trp-toolbar { display: flex; justify-content: space-between; align-items: center; gap: .75rem; flex-wrap: wrap; margin-bottom: .75rem; }
+.trp-toolbar__chips { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.trp-toolbar__label { font-size: .8rem; color: var(--text-muted); margin-right: .15rem; }
+
+/* Tables: readable, and only as wide as their columns. */
+.trp .table-wrap { overflow-x: auto; }
+.trp-table th, .trp-table td { white-space: nowrap; font-size: .88rem; padding: .6rem .8rem; }
+/* Headings may wrap onto two lines, so a table fits a laptop screen instead of scrolling sideways. */
+.trp-table th { font-size: .72rem; white-space: normal; line-height: 1.25; vertical-align: bottom; min-width: 4.5rem; }
+.trp-table td .badge { white-space: normal; line-height: 1.25; text-align: center; }
+.trp-table th a { color: inherit; text-decoration: none; }
+.trp-table th a:hover { text-decoration: underline; }
+.trp-table th.is-sorted a::after { content: " ▾"; font-size: .75em; }
+.trp-table th.is-sorted.is-asc a::after { content: " ▴"; }
+.trp-table td.num, .trp-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.trp-table .trp-sub { display: block; font-size: .74rem; color: var(--text-muted); }
+.trp-table .trp-name { white-space: normal; min-width: 11rem; }
+.trp-table .trp-strong { font-weight: 600; }
+.trp-table .trp-action { text-align: right; }
+.trp-link { font-size: .8rem; margin-left: .45rem; color: var(--text-muted); }
+.trp-actions { display: flex; gap: .4rem; flex-wrap: wrap; }
+.trp-na { color: var(--text-faint); }
+.trp-list { list-style: none; margin: 0; padding: 0; }
+.trp-list li { display: flex; justify-content: space-between; align-items: baseline; gap: .75rem; padding: .5rem 0; border-bottom: 1px solid var(--border); font-size: .9rem; }
+.trp-list li:last-child { border-bottom: 0; }
+.trp-list .trp-sub { display: block; font-size: .76rem; color: var(--text-muted); }
+.trp-pager { display: flex; justify-content: space-between; align-items: center; gap: .75rem; margin-top: .75rem; flex-wrap: wrap; font-size: .82rem; color: var(--text-muted); }
+
+/* Charts (server-rendered SVG). */
+.trc-chart { width: 100%; height: auto; display: block; max-height: 300px; }
+.trc-grid { stroke: var(--border); stroke-width: 1; }
+.trc-axis { fill: var(--text-faint); font-size: 12px; }
+.trc-bar { fill: var(--primary); }
+.trc-bar:hover { fill: var(--primary-hover); }
+.trc-track { fill: var(--surface-2); }
+.trc-line { fill: none; stroke: var(--primary); stroke-width: 2.5; }
+.trc-dot { fill: var(--surface); stroke: var(--primary); stroke-width: 2; }
+.trc-label { fill: var(--text); font-size: 14px; }
+.trc-value { fill: var(--text-muted); font-size: 13px; }
+.trc-chart a:hover .trc-label { text-decoration: underline; }
+
+/* Smaller screens: fewer cards per row, charts and panels stacked, filters two by two. */
+@media (max-width: 1280px) {
+    .trp-kpis--compact { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .trp-grid--3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .trp-grid--3 > :first-child { grid-column: 1 / -1; }
+}
+@media (max-width: 1024px) {
+    .trp-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .trp-grid, .trp-grid--wide-left { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+    .trp-kpis, .trp-kpis--compact { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+    .trp-grid--3 { grid-template-columns: minmax(0, 1fr); }
+    .trp-filters__row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .trp-filters__actions { grid-column: 1 / -1; }
+    .trp .page-header { flex-direction: column; }
+    .trp-kpis .stat__value { font-size: 1.3rem; }
+}

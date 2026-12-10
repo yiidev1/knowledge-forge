@@ -94,6 +94,15 @@ $items = [
         'route' => 'ai-training',
         'match' => ['ai-training'],
     ],
+    // AI Training Reports: management reports over the training attempts. Administrators only (its routes are in
+    // the administrator group), so it is absent from the operation allow-list below. Its route names start with
+    // `training-reports.`, never `ai-training`, so the two entries never light up together.
+    [
+        'label' => 'AI Training Reports',
+        'icon' => '📈',
+        'route' => 'training-reports.overview',
+        'match' => ['training-reports.'],
+    ],
     // Curating the topic list is administration, not training, so it sits on its own and is absent
     // from the operation allow-list below.
     [

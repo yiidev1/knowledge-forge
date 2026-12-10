@@ -291,6 +291,12 @@ return [
         'geminiWebSocketUrl' => Environment::string('GEMINI_WEBSOCKET_URL'),
     ],
 
+    // AI Training Reports (read-only): the performance bands and the sample size they need.
+    'app/ai-training-reports' => [
+        'bands' => Environment::string('AI_TRAINING_REPORT_BANDS'),
+        'minCompleted' => Environment::int('AI_TRAINING_REPORT_MIN_COMPLETED'),
+    ],
+
     'app/order58' => [
         'baseUrl' => Environment::string('ORDER58_API_BASE_URL'),
         'token' => Environment::string('ORDER58_API_TOKEN'),

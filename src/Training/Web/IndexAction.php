@@ -17,6 +17,7 @@ use App\Training\Domain\TrainingOrderReaderInterface;
 use App\Training\Domain\TrainingStoreReaderInterface;
 use App\Training\Infrastructure\DbTrainingAttemptRepository;
 use App\Training\Infrastructure\DbTrainingPreferenceRepository;
+use App\OrderTesting\Domain\InitiatorType;
 use App\OrderTesting\Domain\TestActorInterface;
 use DateTimeImmutable;
 use DateTimeZone;
@@ -115,6 +116,9 @@ readonly class IndexAction
             'trainingStates' => $trainingStates,
             'latestResults' => $latestResults,
             'aiProviders' => $this->providerChoice(),
+            // AI Training Reports are administrators-only (their routes are in the administrator group), so the button
+            // is offered to administrators and to nobody else.
+            'canViewReports' => $surface->canSync && $this->testActor->initiatorType() === InitiatorType::Admin,
         ];
 
         if ($surface->canSync) {

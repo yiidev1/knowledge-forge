@@ -49,6 +49,7 @@ use App\Order58\Web\Stores as Order58Stores;
 use App\Order58\Web\TestRecordingApis as Order58TestRecordingApis;
 use App\Order58\Web\TestRecordingChannels as Order58TestRecordingChannels;
 use App\Reports\Web as Reports;
+use App\TrainingReports\Web as TrainingReports;
 use App\Rules\Web\Detail as RulesDetail;
 use App\Rules\Web\GlobalBase as RulesGlobalBase;
 use App\Rules\Web\Readiness as RulesReadiness;
@@ -253,6 +254,37 @@ return [
             Route::get('/admin/reports/chat/detail')
                 ->action(Reports\Chat\DetailAction::class)
                 ->name('admin.reports.chat.detail'),
+
+            // AI Training Reports: read-only management reports over AI Order Training's stored attempts (Overview,
+            // Trainee Performance, Store Performance, Training Attempts, Mistake Analysis, AI Provider Performance),
+            // each exportable with `?export=csv`. In THIS group, so administrators only: every attempt of every
+            // trainee is visible here, and operation users, agents and trainees are refused by the gate itself,
+            // not by a hidden link. Route names deliberately do not start with `ai-training`, so the sidebar's
+            // AI Order Training entry does not light up for them.
+            Route::get('/admin/ai-training-reports')
+                ->action([TrainingReports\ReportsController::class, 'overview'])
+                ->name('training-reports.overview'),
+            Route::get('/admin/ai-training-reports/trainees')
+                ->action([TrainingReports\ReportsController::class, 'trainees'])
+                ->name('training-reports.trainees'),
+            Route::get('/admin/ai-training-reports/trainee/{group:person|admin|operation}/{id:\d+}')
+                ->action([TrainingReports\ReportsController::class, 'trainee'])
+                ->name('training-reports.trainee'),
+            Route::get('/admin/ai-training-reports/stores')
+                ->action([TrainingReports\ReportsController::class, 'stores'])
+                ->name('training-reports.stores'),
+            Route::get('/admin/ai-training-reports/store/{store:\d+}')
+                ->action([TrainingReports\ReportsController::class, 'store'])
+                ->name('training-reports.store'),
+            Route::get('/admin/ai-training-reports/attempts')
+                ->action([TrainingReports\ReportsController::class, 'attempts'])
+                ->name('training-reports.attempts'),
+            Route::get('/admin/ai-training-reports/mistakes')
+                ->action([TrainingReports\ReportsController::class, 'mistakes'])
+                ->name('training-reports.mistakes'),
+            Route::get('/admin/ai-training-reports/providers')
+                ->action([TrainingReports\ReportsController::class, 'providers'])
+                ->name('training-reports.providers'),
 
             // OpenAI usage and vector-store inventory. Read-only, and deliberately absent from the
             // sidebar and every other page — it is an operator diagnostic reached by direct URL, not a
