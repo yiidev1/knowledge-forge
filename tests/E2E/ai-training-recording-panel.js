@@ -206,6 +206,36 @@ const FAKE_MIC = () => {
     const playable = await ap.evaluate(() => new Promise((res) => { const a = document.querySelector('#aot-recording audio'); if (a.readyState >= 1) { res(a.duration); return; } a.addEventListener('loadedmetadata', () => res(a.duration)); setTimeout(() => res(null), 5000); }));
     check('the browser\'s player reads its length (seekable)', typeof playable === 'number' && isFinite(playable) && playable > 5, String(playable));
 
+    console.log('5. The order\'s results list: a play button that opens the recordings in a popup (administrators only):');
+    await ap.goto(BASE + '/ai-training/order/original/' + S + '/' + O + '/results', { waitUntil: 'networkidle0' });
+    const list = await ap.evaluate((a1, a2) => ({
+        column: [...document.querySelectorAll('table thead th')].some((th) => th.textContent.trim() === 'Recording'),
+        notRecorded: (document.querySelector('[data-aot-rec-open="aot-rec-' + a1 + '"]') === null),
+        button: !!document.querySelector('[data-aot-rec-open="aot-rec-' + a2 + '"]'),
+        loadedBeforeOpening: [...document.querySelectorAll('dialog[data-aot-rec-dialog] audio')].some((a) => a.readyState > 0),
+    }), a1, a2);
+    check('a Recording column; ▶ only on the recorded attempt (a dash on attempt 1); nothing loads before it is opened', list.column && list.notRecorded && list.button && !list.loadedBeforeOpening, JSON.stringify(list));
+    await ap.click('[data-aot-rec-open="aot-rec-' + a2 + '"]');
+    await wait(1500);
+    const popup = await ap.evaluate(async (a2id) => {
+        const d = document.getElementById('aot-rec-' + a2id);
+        const audios = [...d.querySelectorAll('audio')];
+        const first = audios[0];
+        first.muted = true;
+        await first.play();
+        const t0 = first.currentTime;
+        await new Promise((r) => setTimeout(r, 1500));
+        return { open: d.open, url: location.pathname, calls: [...d.querySelectorAll('.aot-recording__call')].map((c) => c.querySelector('.aot-recording__label').textContent.split(' · ')[0]), lengths: audios.map((a) => Math.round(a.duration)), played: +(first.currentTime - t0).toFixed(2) };
+    }, a2);
+    check('the popup opens on the same page with BOTH calls, each with its player, and plays', popup.open && /\/results$/.test(popup.url) && popup.calls.join(',') === 'Call 1,Call 2' && popup.lengths.every((n) => n > 0) && popup.played > 0.8, JSON.stringify(popup));
+    await ap.evaluate((a2id) => document.querySelector('#aot-rec-' + a2id + ' [data-aot-rec-close]').click(), a2);
+    await wait(300);
+    const shut = await ap.evaluate((a2id) => { const d = document.getElementById('aot-rec-' + a2id); return { open: d.open, paused: [...d.querySelectorAll('audio')].every((a) => a.paused) }; }, a2);
+    check('closing the popup stops playback', !shut.open && shut.paused, JSON.stringify(shut));
+    await p.goto(BASE + '/agent/ai-training/order/original/' + S + '/' + O + '/results', { waitUntil: 'networkidle0' });
+    const own = await p.evaluate(() => ({ column: [...document.querySelectorAll('table thead th')].some((th) => th.textContent.trim() === 'Recording'), buttons: document.querySelectorAll('[data-aot-rec-open]').length, dialogs: document.querySelectorAll('dialog[data-aot-rec-dialog]').length, rows: document.querySelectorAll('table tbody tr').length }));
+    check('the trainee\'s own results list has no Recording column, button or popup', own.rows >= 2 && !own.column && own.buttons === 0 && own.dialogs === 0, JSON.stringify(own));
+
     check('no script errors on the trainee\'s page', errors.length === 0, errors.join(' | '));
     check('the call itself was not disturbed: 3 calls connected through the stand-in', connects === 3, String(connects));
     await browser.close();

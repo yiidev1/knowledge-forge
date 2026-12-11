@@ -15,6 +15,7 @@ use DateTimeImmutable;
 use DateTimeZone;
 use Yiisoft\Db\Connection\ConnectionInterface;
 
+use function array_keys;
 use function array_map;
 use function bin2hex;
 use function exec;
@@ -177,6 +178,24 @@ final class CallRecordingTest extends Unit
         self::assertSame('failed', $recordings->finish($attempt, 2, true, 3, $now));
         self::assertSame([1, 2], array_map(static fn($r): int => $r->call, $recordings->forAttempt($attempt->id)));
         self::assertNull($store->pathFor('../../etc/passwd'), 'only names the store builds are ever paths');
+    }
+
+    public function testSeveralAttemptsRecordingsAreReadInOneGoInCallOrder(): void
+    {
+        $recordings = new DbCallRecordingRepository($this->connection, new CallRecordingStore($this->dir));
+        $a = $this->attempt('AGENT', self::PERSON);
+        $b = $this->attempt('AGENT', self::PERSON);
+        $c = $this->attempt('AGENT', self::PERSON);
+        $now = $this->at('10:00:00');
+        $recordings->appendPart($a, 2, 0, 'second call', 1048576, $now);
+        $recordings->appendPart($a, 1, 0, 'first call', 1048576, $now);
+        $recordings->appendPart($c, 1, 0, 'other attempt', 1048576, $now);
+
+        $all = $recordings->forAttempts([$a->id, $b->id, $c->id]);
+        self::assertSame([$a->id, $c->id], array_keys($all), 'an attempt without recordings is absent');
+        self::assertSame([1, 2], array_map(static fn($r): int => $r->call, $all[$a->id]), 'first call first');
+        self::assertSame([1], array_map(static fn($r): int => $r->call, $all[$c->id]));
+        self::assertSame([], $recordings->forAttempts([]), 'nothing asked: no query');
     }
 
     public function testARecordingItsPageNeverClosedIsClosedAsPartialAndMadeSeekableOnceStale(): void

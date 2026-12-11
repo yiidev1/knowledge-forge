@@ -27,6 +27,7 @@ use Yiisoft\Router\CurrentRoute;
 use Yiisoft\Router\UrlGeneratorInterface;
 use Yiisoft\Yii\View\Renderer\WebViewRenderer;
 
+use function array_keys;
 use function ceil;
 use function ctype_digit;
 use function in_array;
@@ -96,7 +97,49 @@ final readonly class ResultsController
         $provider = is_string($queryParams['provider'] ?? null) && in_array($queryParams['provider'], ['openai', 'gemini'], true) ? $queryParams['provider'] : '';
 
         // A call whose browser went away is shown as disconnected (Awaiting order submission), not In progress.
-        return $this->render('results', ['order' => $order, 'attempts' => $attempts, 'now' => new \DateTimeImmutable(), 'staleSeconds' => $this->callStaleSeconds, 'providerFilter' => $provider, 'demoTotals' => $this->demoTotals($attempts)]);
+        return $this->render('results', ['order' => $order, 'attempts' => $attempts, 'now' => new \DateTimeImmutable(), 'staleSeconds' => $this->callStaleSeconds, 'providerFilter' => $provider, 'demoTotals' => $this->demoTotals($attempts), 'recordingPlayers' => $this->recordingPlayers($attempts, $surface)]);
+    }
+
+    /**
+     * The results list's Recording column — for a real administrator on the staff pages only (never an agent, a
+     * trainee, an operation user, or an administrator acting as a user, who is on the agent pages): per attempt its
+     * playable recorded calls (partial ones too), for the play button's popup, with the same protected address the
+     * result page's player uses. One query, and only when an attempt on the list was recorded. Null: no column.
+     *
+     * @param array<array-key, mixed> $attempts the listed attempts
+     * @return array<string, list<array{call: int, status: string, seconds: ?int, startedAt: \DateTimeImmutable, url: string}>>|null
+     */
+    private function recordingPlayers(array $attempts, TrainingSurface $surface): ?array
+    {
+        if ($surface->agentScope || $this->testActor->initiatorType() !== InitiatorType::Admin) {
+            return null;
+        }
+
+        $recorded = [];
+        foreach ($attempts as $attempt) {
+            if ($attempt instanceof TrainingAttempt && $attempt->recordingSelected) {
+                $recorded[$attempt->id] = $attempt->publicId;
+            }
+        }
+
+        $now = $this->clock->now();
+        $out = [];
+
+        foreach ($this->recordings->forAttempts(array_keys($recorded)) as $attemptId => $calls) {
+            foreach ($calls as $recording) {
+                if (isset($recorded[$attemptId]) && $recording->playable($now, CallRecording::STALE_SECONDS)) {
+                    $out[$recorded[$attemptId]][] = [
+                        'call' => $recording->call,
+                        'status' => $recording->effectiveStatus($now, CallRecording::STALE_SECONDS),
+                        'seconds' => $recording->durationSeconds,
+                        'startedAt' => $recording->startedAt,
+                        'url' => $this->urlGenerator->generate('training-reports.recording', ['recordingId' => $recording->publicId]),
+                    ];
+                }
+            }
+        }
+
+        return $out;
     }
 
     /**

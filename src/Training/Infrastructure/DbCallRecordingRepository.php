@@ -12,6 +12,7 @@ use Yiisoft\Db\Connection\ConnectionInterface;
 
 use function array_map;
 use function bin2hex;
+use function implode;
 use function is_array;
 use function max;
 use function random_bytes;
@@ -168,6 +169,31 @@ final readonly class DbCallRecordingRepository
         $rows = $this->connection->createCommand('SELECT * FROM ' . self::TABLE . ' WHERE attempt_id = :a ORDER BY call_no', [':a' => $attemptId])->queryAll();
 
         return array_map(static fn(array $r): CallRecording => CallRecording::fromRow($r), $rows);
+    }
+
+    /**
+     * The recorded calls of several attempts in ONE query (an order's results list): attempt id => its calls, first
+     * call first. Attempts without recordings are simply absent.
+     *
+     * @param list<int> $attemptIds
+     * @return array<int, list<CallRecording>>
+     */
+    public function forAttempts(array $attemptIds): array
+    {
+        if ($attemptIds === []) {
+            return [];
+        }
+
+        $ids = implode(',', array_map('intval', $attemptIds));
+        $rows = $this->connection->createCommand('SELECT * FROM ' . self::TABLE . ' WHERE attempt_id IN (' . $ids . ') ORDER BY attempt_id, call_no')->queryAll();
+        $out = [];
+
+        foreach ($rows as $row) {
+            $recording = CallRecording::fromRow($row);
+            $out[$recording->attemptId][] = $recording;
+        }
+
+        return $out;
     }
 
     public function findByPublicId(string $publicId): ?CallRecording

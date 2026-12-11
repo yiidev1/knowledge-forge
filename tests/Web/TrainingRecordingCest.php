@@ -22,6 +22,7 @@ use function mkdir;
 use function random_bytes;
 use function strlen;
 use function substr;
+use function substr_count;
 
 /**
  * Training call recordings for administrators: the Recording column and filter of AI Training Reports, the player on
@@ -137,6 +138,37 @@ final class TrainingRecordingCest
         $this->connection->createCommand()->update('{{%ai_training_call_recordings}}', ['status' => 'failed'], ['public_id' => $this->recordingId])->execute();
         $I->amOnPage($url);
         $I->seeResponseCodeIs(404);
+    }
+
+    public function anOrdersResultsListHasAPlayButtonAndPopupForAdministratorsOnly(WebTester $I): void
+    {
+        $results = '/ai-training/order/original/' . F::S1 . '/101/results';
+
+        // A guest never reaches the list (nor any recording).
+        $I->amOnPage($results);
+        $I->dontSeeElement('[data-aot-rec-open]');
+
+        $this->signIn($I);
+        $I->amOnPage($results);
+        $I->see('Recording', 'table thead th');
+        // A1 has a playable recording: a play button that opens ITS popup with the result page's player and Download.
+        $dialog = 'aot-rec-' . $this->fixture->publicIds['A1'];
+        $I->seeElement('button[data-aot-rec-open="' . $dialog . '"]');
+        $I->seeElement('dialog#' . $dialog . ' audio[data-aot-recording-player][preload="none"][src="/admin/ai-training-reports/recording/' . $this->recordingId . '"]');
+        $I->seeElement('dialog#' . $dialog . ' select[data-aot-recording-speed]');
+        $I->seeElement('dialog#' . $dialog . ' a[href="/admin/ai-training-reports/recording/' . $this->recordingId . '?download=1"]');
+        // A2 was selected but saved nothing usable, A10 was never recorded: a dash, no button, no popup.
+        $I->dontSeeElement('[data-aot-rec-open="aot-rec-' . $this->fixture->publicIds['A2'] . '"]');
+        $I->dontSeeElement('dialog#aot-rec-' . $this->fixture->publicIds['A2']);
+        $I->dontSeeElement('[data-aot-rec-open="aot-rec-' . $this->fixture->publicIds['A10'] . '"]');
+        Assert::assertSame(1, substr_count($I->grabPageSource(), 'data-aot-rec-open='), 'one play button: the one recorded attempt');
+
+        // A failed recording is no longer playable: the button goes, the column stays.
+        $this->connection->createCommand()->update('{{%ai_training_call_recordings}}', ['status' => 'failed'], ['public_id' => $this->recordingId])->execute();
+        $I->amOnPage($results);
+        $I->see('Recording', 'table thead th');
+        $I->dontSeeElement('[data-aot-rec-open]');
+        $I->dontSeeElement('dialog[data-aot-rec-dialog]');
     }
 
     public function aRecordingItsPageNeverClosedIsClosedAsPartialWhenAnAdministratorOpensIt(WebTester $I): void

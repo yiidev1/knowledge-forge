@@ -385,3 +385,9 @@ body.aot-pip {
 /* The "this call is recorded" notice in the call panel and on the training page. */
 .aot-rec-notice { display: inline-flex; align-items: center; gap: .35rem; font-size: .75rem; color: var(--text-muted); }
 .aot-rec-notice::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: #e5484d; }
+
+/* An order's training results (administrators): the Recording column's play button and its popup of players. */
+.aot-rec-play { min-width: 2.25rem; justify-content: center; }
+.aot-dialog.source-modal.aot-rec-dialog { width: min(42rem, calc(100vw - 2rem)); }
+.aot-rec-dialog .source-modal__body.aot-dialog__body { display: block; }
+.aot-rec-dialog__who { font-weight: 600; color: inherit; }

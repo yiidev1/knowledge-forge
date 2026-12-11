@@ -591,3 +591,31 @@
         });
     });
 }());
+
+/*
+ * An order's training results (administrators only — the column and popups exist for nobody else): the Recording
+ * column's play button opens that attempt's recorded calls in a popup on this page, with the result page's players
+ * (wired above: speed, one plays at a time). They load only when opened; closing the popup stops playback.
+ */
+(function () {
+    'use strict';
+    var dialogs = document.querySelectorAll('[data-aot-rec-dialog]');
+    if (!dialogs.length) { return; }
+    Array.prototype.forEach.call(dialogs, function (dialog) {
+        var close = dialog.querySelector('[data-aot-rec-close]');
+        if (close) { close.addEventListener('click', function () { dialog.close(); }); }
+        dialog.addEventListener('close', function () {
+            Array.prototype.forEach.call(dialog.querySelectorAll('audio'), function (audio) { audio.pause(); });
+        });
+    });
+    document.addEventListener('click', function (event) {
+        var button = event.target instanceof Element ? event.target.closest('[data-aot-rec-open]') : null;
+        if (!button) { return; }
+        var dialog = document.getElementById(button.getAttribute('data-aot-rec-open') || '');
+        if (!dialog || typeof dialog.showModal !== 'function' || dialog.open) { return; }
+        Array.prototype.forEach.call(dialog.querySelectorAll('audio'), function (audio) {
+            if (audio.getAttribute('preload') === 'none') { audio.setAttribute('preload', 'metadata'); audio.load(); }
+        });
+        dialog.showModal();
+    });
+}());
