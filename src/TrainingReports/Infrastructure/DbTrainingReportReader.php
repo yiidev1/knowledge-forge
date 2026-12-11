@@ -62,6 +62,14 @@ final readonly class DbTrainingReportReader
     private const NAME = "COALESCE(NULLIF(TRIM(CONCAT_WS(' ', g.first_name, g.last_name)), ''), g.username, u.username, NULLIF(a.actor_name, ''))";
     private const ELIGIBLE_TYPES = ['agent', 'trainee'];
 
+    /**
+     * The training's recorded calls that can be played: finished (available or partial) with audio, or still marked
+     * as arriving long after any call could have ended (the page went away) but with audio.
+     */
+    private const RECORDING_PLAYABLE = "SELECT COUNT(*) FROM {{%ai_training_call_recordings}} rp WHERE rp.attempt_id = a.id AND rp.bytes > 0"
+        . " AND (rp.status IN ('available', 'partial') OR (rp.status = 'recording' AND rp.updated_at < UTC_TIMESTAMP() - INTERVAL 900 SECOND))";
+    private const RECORDING_STALE_SECONDS = 900;
+
     public function __construct(private ConnectionInterface $db) {}
 
     // ------------------------------------------------------------------ filter options
@@ -797,6 +805,10 @@ final readonly class DbTrainingReportReader
             $params[':type'] = $f->orderType;
         }
 
+        if ($f->recording !== null) {
+            $sql[] = '(' . self::RECORDING_PLAYABLE . ') ' . ($f->recording === 'available' ? '> 0' : '= 0');
+        }
+
         if ($f->source !== null) {
             $sql[] = 'a.source = :source';
             $params[':source'] = $f->source;
@@ -1053,7 +1065,9 @@ final readonly class DbTrainingReportReader
             . ' ' . self::SERIOUS . ' AS serious, ' . self::ORDER_TYPE . ' AS order_type, ' . self::PROMPT . ' AS prompt,'
             . ' ' . self::CALLS . ' AS calls, s.name AS store_name, COALESCE(oo.total_amount, co.total_amount) AS order_total,'
             . ' d.demo_order_id AS practice_order, d.total_amount AS practice_total, ' . self::NAME . ' AS person_name,'
-            . ' (SELECT COUNT(*) FROM ' . self::T . ' e WHERE ' . self::SAME_ORDER . ' AND e.id <= a.id) AS attempt_no'
+            . ' (SELECT COUNT(*) FROM ' . self::T . ' e WHERE ' . self::SAME_ORDER . ' AND e.id <= a.id) AS attempt_no,'
+            . ' a.recording_selected, (' . self::RECORDING_PLAYABLE . ') AS recording_playable,'
+            . " (SELECT COUNT(*) FROM {{%ai_training_call_recordings}} rc WHERE rc.attempt_id = a.id AND rc.status = 'recording' AND rc.updated_at >= UTC_TIMESTAMP() - INTERVAL " . self::RECORDING_STALE_SECONDS . ' SECOND) AS recording_open'
             . ' FROM ' . self::T . ' a'
             . ' LEFT JOIN {{%order58_stores}} s ON s.source_id = a.account_id'
             . " LEFT JOIN {{%ai_training_original_orders}} oo ON a.source = 'original' AND oo.account_id = a.account_id AND oo.source_order_id = a.source_order_id"
@@ -1100,7 +1114,29 @@ final readonly class DbTrainingReportReader
             'practiceTotal' => Row::stringOrNull($r, 'practice_total'),
             'endReason' => Row::stringOrNull($r, 'call_end_reason'),
             'asUser' => Row::intOrNull($r, 'impersonation_session_id') !== null,
+            'recording' => self::recordingState($r),
         ];
+    }
+
+    /**
+     * A training's call recording as the tables show it: `none` (not selected — every Nth attempt of a person is),
+     * `available` (at least one recorded call can be played; one whose last part never arrived plays as far as it
+     * got), `processing` (its call is running or its file is still arriving) or `unavailable` (selected, but nothing
+     * usable was saved).
+     *
+     * @param array<array-key, mixed> $r
+     */
+    private static function recordingState(array $r): string
+    {
+        if (Row::int($r, 'recording_selected') !== 1) {
+            return 'none';
+        }
+
+        if (Row::int($r, 'recording_playable') > 0) {
+            return 'available';
+        }
+
+        return Row::int($r, 'recording_open') > 0 || Row::string($r, 'call_status') === 'IN_CALL' ? 'processing' : 'unavailable';
     }
 
     /**

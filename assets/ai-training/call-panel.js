@@ -418,6 +418,10 @@
         me.ui.timer = el(doc, 'p', 'aot-pip__timer', '00:00');
         me.ui.timer.hidden = true;
         stage.appendChild(me.ui.timer);
+        // Training call recording: the trainee is told, for the whole call, that this call is being recorded.
+        me.ui.recNotice = el(doc, 'p', 'aot-rec-notice', 'This call is recorded for training review');
+        me.ui.recNotice.hidden = true;
+        stage.appendChild(me.ui.recNotice);
         // One compact line for what the trainee must know (an error, or why the training is not done yet).
         me.ui.info = el(doc, 'p', 'aot-pip__note');
         me.ui.info.hidden = true;
@@ -1165,6 +1169,8 @@
             document.body.appendChild(c.audio);
             pc.ontrack = function (ev) {
                 c.audio.srcObject = ev.streams[0];
+                c.remoteStream = ev.streams[0];
+                if (c.connectedAt && !c.recorder) { startRecording(me, c); }
                 c.aiMeter = analyser(me, ev.streams[0]);
                 var p = c.audio.play();
                 if (p && p.catch) {
@@ -1194,6 +1200,7 @@
                 // The server's number for this call: heartbeats and call-done name it, so a late event from an
                 // older call can never end this one.
                 c.callNo = Number(r.headers.get('X-Call')) || null;
+                c.recording = r.headers.get('X-Recording') === '1';
                 me.lastCall = c.callNo;
                 return r.text();
             }).then(function (sdp) {
@@ -1216,6 +1223,7 @@
         callStatus(me, 'In progress');
         rowState(me, 'IN_PROGRESS');
         startHeartbeat(me, c);
+        startRecording(me, c);
         activity(me);
         // Connected. Like a real call, the employee speaks first ("Thank you for calling…"): the customer
         // answers that. If nobody says anything for a few seconds, the customer says only "Hello?".
@@ -1242,6 +1250,7 @@
             return r.json().catch(function () { return {}; }).then(function (d) {
                 if (!r.ok) { throw new Error(d.error || 'The call could not start.'); }
                 c.callNo = Number(r.headers.get('X-Call')) || null;
+                c.recording = r.headers.get('X-Recording') === '1';
                 me.lastCall = c.callNo;
                 return d;
             });
@@ -1263,6 +1272,26 @@
             me.audio = c.transport.volumeControl;
             c.aiMeter = analyser(me, c.transport.outputStream);
         });
+    }
+
+    /*
+     * Training call recording (owner request 2026-12-10): every Nth training of a person is recorded — the server
+     * decided when the attempt's first call connected and says so with X-Recording. Both sides are recorded from the
+     * call's own streams (the microphone and the AI customer's audio — OpenAI's remote track or Gemini's received audio,
+     * both before the trainee's volume, which only sets what they hear), from the moment the line opens, so the
+     * employee's greeting and the customer's first words are in it. voice.js sends it in parts as the call goes on. Nothing about the call depends on it: a browser that cannot record, or a
+     * failed upload, only means no (or a partial) recording.
+     */
+    function startRecording(me, c) {
+        if (c.recorder || !c.recording || !me.session.urls.recording || !window.AotVoice || !window.AotVoice.recorder) { return; }
+        var ai = c.transport ? (c.transport.recordStream || c.transport.outputStream) : c.remoteStream;
+        if (!ai || !c.mic) { return; }
+        try {
+            c.recorder = window.AotVoice.recorder({ mic: c.mic, ai: ai, url: me.session.urls.recording, finishUrl: me.session.urls.recordingFinish, call: c.callNo, token: me.token });
+        } catch (e) {
+            c.recorder = null;
+        }
+        if (c.recorder && me.ui && me.ui.recNotice) { me.ui.recNotice.hidden = false; }
     }
 
     /*
@@ -1302,6 +1331,13 @@
         var c = me.call;
         if (!c) { return; }
         me.call = null;
+        if (c.recorder) {
+            // A call that ended normally (goodbye, Hang up, Finish, the time or silence limit) closes a complete
+            // recording; a dropped line or a closed panel may have lost the last moments (partial).
+            try { c.recorder.stop(['lost', 'failed', 'superseded', 'panel_closed'].indexOf(reason) < 0, c.connectedAt ? (Date.now() - c.connectedAt) / 1000 : 0); } catch (e) { /* never the call's problem */ }
+            c.recorder = null;
+        }
+        if (me.ui && me.ui.recNotice) { me.ui.recNotice.hidden = true; }
         window.clearTimeout(c.endTimer);
         window.clearTimeout(c.helloTimer);
         window.clearTimeout(c.typingTimer);

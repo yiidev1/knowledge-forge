@@ -20,6 +20,7 @@ use App\OrderTesting\Web\MoneyDisplay;
 use App\OrderTesting\Web\PaymentDisplay;
 use App\OrderTesting\Web\VerdictWords;
 use App\Training\Application\Voice\CallMetrics;
+use App\Training\Domain\CallRecording;
 use App\Training\Domain\TrainingAttempt;
 use App\Training\Web\TrainingAsset;
 use App\Training\Web\TrainingSurface;
@@ -55,6 +56,7 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var OrderComparison|null $comparison
  * @var array{score: ?float, full: ComparisonScore, version: int}|null $score
  * @var bool $showSectionScores whether each section's own percentage is printed (ResultsController::SHOW_SECTION_SCORES)
+ * @var list<array{call: int, status: string, seconds: ?int, startedAt: DateTimeImmutable, url: ?string}> $recordings the training's call recordings — administrators only (empty for everybody else)
  */
 
 $assetManager->register(TrainingAsset::class);
@@ -117,6 +119,43 @@ $transcript = function () use ($attempt): string {
     return $out . '</ol></details>';
 };
 
+/**
+ * The training's call recordings (every Nth training of a person is recorded; administrators only — the controller
+ * passes none to anybody else): each call in order, with the browser's own player (play/pause, time, length, seek,
+ * volume), a playback-speed choice and a download link. The audio comes from an administrator-only report route.
+ */
+$recordingSection = function () use ($recordings): string {
+    if ($recordings === []) {
+        return '';
+    }
+
+    $many = count($recordings) > 1;
+    $out = '<section class="card aot-recording" id="aot-recording" data-aot-recording><h2 class="aot-recording__title">Training call recording</h2>';
+
+    foreach ($recordings as $r) {
+        $label = ($many ? 'Call ' . $r['call'] . ' · ' : '') . $r['startedAt']->format('M j, Y g:i A') . ' UTC'
+            . ($r['seconds'] !== null ? ' · ' . sprintf('%02d:%02d', intdiv($r['seconds'], 60), $r['seconds'] % 60) : '')
+            . ($r['status'] === CallRecording::PARTIAL ? ' · partial (the end of the call was not saved)' : '');
+        $out .= '<div class="aot-recording__call" data-aot-recording-call="' . $r['call'] . '"><p class="aot-recording__label">' . Html::encode($label) . '</p>';
+
+        if ($r['url'] !== null) {
+            $out .= '<audio class="aot-recording__player" controls preload="metadata" src="' . Html::encodeAttribute($r['url']) . '" data-aot-recording-player></audio>'
+                . '<div class="aot-recording__tools"><label class="aot-recording__speed">Speed '
+                . '<select data-aot-recording-speed aria-label="Playback speed">'
+                . '<option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>'
+                . '</select></label> <a class="btn btn--secondary btn--sm" href="' . Html::encodeAttribute($r['url'] . '?download=1') . '">Download</a></div>';
+        } else {
+            $out .= '<p class="aot-recording__status">' . ($r['status'] === CallRecording::RECORDING
+                ? 'The recording of this call is still being saved.'
+                : 'No usable recording was saved for this call.') . '</p>';
+        }
+
+        $out .= '</div>';
+    }
+
+    return $out . '</section>';
+};
+
 if ($comparison === null || $score === null || $demo === null) {
     // Not completed yet (or its Practice Order can no longer be read): the earlier page's own words.
 ?>
@@ -140,6 +179,7 @@ if ($comparison === null || $score === null || $demo === null) {
                         : 'This training has not been completed yet, so there is no result to show.') ?>
             </p>
         </div>
+        <?= $recordingSection() ?>
         <?= $transcript() ?>
     </div>
 <?php
@@ -967,5 +1007,6 @@ $panel = static function (
         <?php endif; ?>
     </details>
 
+    <?= $recordingSection() ?>
     <?= $transcript() ?>
 </div>

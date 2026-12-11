@@ -279,6 +279,11 @@ return [
             Route::get('/admin/ai-training-reports/attempts')
                 ->action([TrainingReports\ReportsController::class, 'attempts'])
                 ->name('training-reports.attempts'),
+            // A training call recording (private file), streamed with range requests for seeking; `?download=1` as an
+            // attachment. Administrators only, like every report.
+            Route::get('/admin/ai-training-reports/recording/{recordingId:[0-9a-f]{32}}')
+                ->action(TrainingReports\RecordingAction::class)
+                ->name('training-reports.recording'),
             Route::get('/admin/ai-training-reports/mistakes')
                 ->action([TrainingReports\ReportsController::class, 'mistakes'])
                 ->name('training-reports.mistakes'),
@@ -1167,6 +1172,14 @@ return [
             Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/heartbeat')
                 ->action([Training\SessionController::class, 'heartbeat'])
                 ->name('agent.ai-training.session.heartbeat'),
+            // Training call recordings (every Nth attempt of a person; see CallRecordingPolicy): the page sends the
+            // recorded call in parts and closes it. Agents and trainees only — staff attempts are never recorded.
+            Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/recording')
+                ->action([Training\SessionController::class, 'recording'])
+                ->name('agent.ai-training.session.recording'),
+            Route::post('/agent/ai-training/session/{attemptId:[0-9a-f]{32}}/recording/finish')
+                ->action([Training\SessionController::class, 'recordingFinish'])
+                ->name('agent.ai-training.session.recording.finish'),
         ),
 
     // Order58 agents: a separate authenticated realm behind RequireAgentMiddleware. Agents can select any

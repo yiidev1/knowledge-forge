@@ -1956,6 +1956,85 @@ defaults, hidden tabs, neutral period changes, presets, people, categories, form
 escaping; every route in the administrator group), `tests/Web/TrainingReportsCest` (guest refused, sidebar + button, only
 the four tabs, hidden reports 404, the management columns and cards, defaults, every export).
 
+<a id="sec-ai-training-recordings"></a>
+### 4.20 AI Order Training — training call recordings, every Nth attempt of a person (added 2026-12-10)
+
+**Why.** Client request: "save one call recording for every five training attempts", so administrators can review
+real trainee conversations next to the Practice Order and the result. Off by default (`AI_TRAINING_RECORDING_ENABLED`).
+
+**Which attempts (`App\Training\Domain\CallRecordingPolicy`).** Every Nth (`AI_TRAINING_RECORDING_INTERVAL`, default
+5) training attempt of each PERSON — agents and trainees are one person (the same Order58 `admin_id`, as everywhere in
+AI Order Training) — whatever the order, store, order type or AI provider. An attempt is counted when its FIRST call
+connects (the provider accepted the call — the same moment the reports count an attempt as started): drafts and
+failed first connections are not counted, Call Again never counts again, a repeat training of the same order (a new
+attempt) counts. Not counted: administrators' and operation users' own trainings, and any attempt made under Login as
+User. The sequence starts from the moment the feature is switched on (existing attempts are never numbered — nothing
+is invented for history). While it is off nothing is counted or captured; a decision already made is kept, and a
+changed interval applies to the numbers handed out after the change (number % interval).
+
+**The number (`DbTrainingAttemptRepository::markCallConnected`).** In the same transaction that marks the first call,
+with the attempt row locked: `ai_training_recording_counters` is advanced with `INSERT … ON DUPLICATE KEY UPDATE
+last_seq = LAST_INSERT_ID(last_seq + 1)` (the counter row stays locked until commit, so concurrent attempts of one
+person — tabs, workers, browsers — serialise), and `recording_seq` / `recording_selected` are written on the attempt.
+Never a COUNT + 1. Verified with 12 simultaneous processes (each also sending a duplicate): numbers 1–12 exactly once.
+The connect response carries `X-Recording: 1` for a recorded call (agent mount only).
+
+**Capture (browser, `AotVoice.recorder` in `assets/ai-training/voice.js`).** From the moment the line opens, the call's
+own two streams — the microphone and the AI customer's audio (OpenAI's remote WebRTC track; for Gemini the received
+audio before the page's volume control, `transport.recordStream`) — are mixed in a Web Audio graph and recorded with
+MediaRecorder (Opus/WebM, 32 kbit/s), never via the speakers (no echo, no desktop sound, no added delay). The trainee's
+speaker volume only sets what they hear: at 0 the AI customer is still recorded (both providers; browser-tested). Parts of 5 s are sent as the call goes on (`POST …/session/{attempt}/recording?call=N
+&part=M`) one at a time, in order, retried on server errors; the server applies each once (a retry is acknowledged, a
+gap refused). Every way a call ends (goodbye, Hang up, Finish Training, Cancel, silence and time limits, a dropped line,
+a closed panel) stops the recorder first; the last part and the close (`…/recording/finish`) are sent with
+`keepalive`. Normal ends close the recording as complete; a dropped line or closed panel as partial. The panel and the
+full-page view show "This call is recorded for training review" during a recorded call. Nothing about the call depends
+on it: an unsupported browser or failed upload only means a missing or partial recording.
+
+**Storage (`CallRecordingStore`, `DbCallRecordingRepository`).** One private file per recorded call under
+`AI_TRAINING_RECORDING_DIR` (default `@runtime/ai-training-recordings`, never under `public/`), named
+`<yyyy-mm>/<attempt>-<call>.webm` — only names the store builds are ever paths. The audio is never in the database:
+`ai_training_call_recordings` keeps the attempt, call number, status (`recording` → `available` / `partial` / `failed`),
+bytes, parts, duration and provider. On the close the file is checked (WebM header), remuxed with ffmpeg without
+re-encoding (MediaRecorder writes no duration; the remux adds the duration and seek index) and measured with ffprobe
+(the `FFMPEG_BINARY` / `FFPROBE_BINARY` the Audio to Text module already uses; without them the file is kept as is).
+A recording still "arriving" 15 minutes after its last part (the page went away before closing it) is shown as
+partial, or failed if nothing arrived; the first time an administrator opens or plays it, it is closed for real
+(`DbCallRecordingRepository::closeIfStale` — remuxed to be seekable, measured, status saved). Size limit per call `AI_TRAINING_RECORDING_MAX_MB` (50). Retention: `AI_TRAINING_RECORDING_RETENTION_DAYS`
+(0 = keep everything); `./yii kf:ai-training:recordings:prune [--dry-run]` deletes older files and rows — nothing runs
+it on its own.
+
+**Administrators only.** Training Attempts (AI Training Reports) and the trainee's and store's training history get a
+**Recording** column (▶ Listen / Processing / Unavailable / —) and More filters → **Recording** (All attempts /
+Recording available / Recording not available). The result page shows a **Training call recording** section (only
+to administrators — not to agents, trainees or an administrator acting as a user) with the browser's player per call
+in order (play/pause, time, length, seek, volume), a speed choice and Download. The audio is streamed by
+`GET /admin/ai-training-reports/recording/{id}` (administrator route group, range requests, `?download=1`, the same
+404 for anything not playable). The upload routes are on the agent mount only (`agent.ai-training.session.recording`,
+`….recording.finish`), for the person's own attempt that was selected.
+
+**Privacy.** Only AI Order Training calls with the synthetic AI customer are recorded, never real customer calls. The
+AI customer never says card numbers (its order facts forbid it); a trainee who asks is told no. The trainee is told on
+screen that the call is recorded; the organisation's own recording-consent policy for its employees should cover it.
+
+**Database.** Migration `M261210200000CreateTrainingCallRecordings`: `ai_training_attempts.recording_seq` (INT NULL) and
+`recording_selected` (TINYINT, default 0), tables `ai_training_recording_counters` (person key → last number) and
+`ai_training_call_recordings` (FK to the attempt, cascade on delete; unique per attempt and call). Additive; rollback
+drops them (files stay on disk).
+
+**Tests.** `tests/Unit/Training/CallRecordingPolicyTest`, `tests/Integration/Training/CallRecordingTest` (15 attempts →
+5/10/15, Call Again and drafts, roles and Login as User, off and interval change, parts once and in order, a real
+WebM closed and measured, failed files, path tampering, a stale recording closed as partial and remuxed),
+`tests/Web/TrainingRecordingCest` (column, filter, history, player, protected stream with range and download, 404s,
+guest refused, a stale recording closed on opening), `tests/E2E/ai-training-recording.js` (the
+recorder in Chrome: both voices present — 350 Hz microphone and 1250 Hz AI at about −13/−14 dB, nothing else above
+−51 dB — parts during the call, a retried part, a failing upload, a partial close, the server's remux to a seekable file)
+and `tests/E2E/ai-training-recording-panel.js` (a trainee through the real sign-in and panel with a local voice stand-in:
+attempt 1 not recorded, attempt 2 recorded from the line opening with both voices, Call Again as its own call with the
+speaker volume at 0, the administrator's Listen, players and stream, the trainee refused) and
+`tests/E2E/ai-training-recording-gemini.js` (the same with a local Gemini Live stand-in: the AI customer's 24 kHz PCM
+still recorded with the trainee's volume at 0). Live-provider recording was not exercised (paid).
+
 ## 5. Module reference
 
 Every module section follows the same layout so you always know where to look:
@@ -13201,6 +13280,8 @@ to boot. Defaults are the `SPEC` defaults in code.
 | `AI_TRAINING_MAX_CALL_SECONDS`, `AI_TRAINING_SILENCE_ASK_SECONDS`, `AI_TRAINING_SILENCE_END_SECONDS`, `AI_TRAINING_CALL_STALE_SECONDS` | call limits (600 / 25 / 20 / 120 s) | no | [AI Order Training](#sec-ai-training-panel) |
 | `AI_TRAINING_SILENCE_WAIT_SECONDS` | 60 — the silence before "are you still there?" after the employee asked the customer to hold on | no | [AI Order Training](#sec-ai-training-prompts) |
 | `AI_TRAINING_TYPING_PAUSE_MS` | 3000 — the typing time the customer leaves after each part of a delivery address (`wait_for_typing`); any word from the employee ends it; 0 = none | no | [AI Order Training](#aot-no-early-hangup) |
+| `AI_TRAINING_RECORDING_ENABLED`, `AI_TRAINING_RECORDING_INTERVAL` | training call recordings: off (default) / every Nth attempt of a person (5) | to switch it on | [AI Order Training](#sec-ai-training-recordings) |
+| `AI_TRAINING_RECORDING_DIR`, `AI_TRAINING_RECORDING_MAX_MB`, `AI_TRAINING_RECORDING_RETENTION_DAYS` | private directory (`@runtime/ai-training-recordings`), size limit per call (50), retention for the prune command (0 = keep all) | the directory in production (outside `public/`, writable by PHP) | [AI Order Training](#sec-ai-training-recordings) |
 | `AI_TRAINING_REPORT_BANDS`, `AI_TRAINING_REPORT_MIN_COMPLETED` | AI Training Reports' performance bands (`95,85,70`) and the completed, scored attempts a band or a ranking needs (5) — approved 2026-12-10; presentation only | no | [AI Training Reports](#sec-ai-training-reports) |
 | `AI_TRAINING_SYNC_MAX_DATES`, `AI_TRAINING_SYNC_CONCURRENCY` | Original Order sync: widest date range (6 — Order58 refuses 7 since 2026-12-08) and parallel item requests (8) | no | [AI Order Training](#sec-trainee) |
 | `AI_TRAINING_REALTIME_BASE_URL` | voice provider API base (default `https://api.openai.com/v1`); **test-only** — browser tests point it at a local stand-in so no paid call is made | never set in production | [AI Order Training](#sec-ai-training-panel) |
@@ -14186,6 +14267,7 @@ The same five steps work for every screen: **URL → `routes.php` → `Web/*/Act
 | 2026-12-09 | working tree on `4bcb2fa` (uncommitted) | Generated by Claude Code for the project owner | AI Order Training [§4.17](#sec-ai-training-providers): Google Gemini Live (`gemini-4-live`) as a second AI customer voice beside OpenAI (default, unchanged); Setting AI Tool button and AI Tool Settings dialog (per-person choice, `ai_training_preferences`); `ai_training_attempts.ai_provider/ai_model/ai_voice` recorded per attempt (Continue Training and Call Again keep it); provider registry (`App\\Training\\Application\\Voice`), Gemini ephemeral locked tokens (no key or order in the browser), 16/24 kHz PCM over the Live WebSocket (`voice.js`, `voice-pcm-worklet.js`), identical customer instructions; per-call measurements in `state_json.metrics`; provider + model + response time on the result page, provider column and filter on the attempts list; CSP connect-src for the Gemini origin on training pages only; new settings `GEMINI_API_KEY`, `AI_TRAINING_GEMINI_*`. Migration `M261209100000AddAiProviderToTrainingAttempts` (additive, reversible; existing rows = openai, model not recorded). Scoring, lifecycle and permissions unchanged. |
 | 2026-12-10 | working tree on `8ffbdc7` (uncommitted) | Generated by Claude Code for the project owner | AI Order Training [§4.18](#aot-no-early-hangup): call ending like a real call (`EndCallContext`: Practice Order in, the employee ending the call, or a wrap-up with the whole order said / the customer's one objection; otherwise one check, the next request final; the Gemini-only hold removed; the page waits up to 3 s for the employee's transcript); Finish Training always ends a live call; prompts `…-2026-12-10.6`; `wait_for_typing` Gemini-only (`AI_TRAINING_TYPING_PAUSE_MS`, new, 3000), removed for OpenAI after live tests; unfilled `{0}` option placeholders kept out of the order facts. Live rounds 4–6 (31 paid calls). No migration. |
 | 2026-12-10 | working tree on `8ffbdc7` (uncommitted) | Generated by Claude Code for the project owner | Testing Results (agent and trainee panels, `src/Training/Web/testing-results.php`): the original order's "Order total" line under the order number is no longer shown (owner request; the Total Amount column, the order number and the attempt count are unchanged; the Total Amount tooltip no longer points to it). Presentation only — no query, calculation or data change. |
+| 2026-12-10 | working tree on `fec38a3` (uncommitted) | Generated by Claude Code for the project owner | AI Order Training [§4.20](#sec-ai-training-recordings): training call recordings — every Nth attempt of each person (agents and trainees as one), counted atomically when the first call connects, both sides recorded in the browser from the call's own streams and uploaded in parts, private files with metadata rows, an administrator-only Recording column, filter, result-page player and protected stream; settings `AI_TRAINING_RECORDING_*`; migration `M261210200000CreateTrainingCallRecordings`; prune command `kf:ai-training:recordings:prune`. Gemini's audio is recorded before the trainee's volume (`transport.recordStream`); a recording its page never closed is closed as partial (remuxed) when an administrator opens it. |
 
 ### 16.1 How to keep this document current
 

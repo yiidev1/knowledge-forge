@@ -53,6 +53,98 @@
     }
 
     /*
+     * AotVoice.recorder(options): records one training call for later review — the employee's microphone AND the AI
+     * customer's voice, taken from the call's own streams (never the speakers, so no echo, no desktop sound and no
+     * added delay), mixed into one Opus/WebM recording — and sends it to the server in parts as the call goes on
+     * (every few seconds; a long call is never held in memory, a closed page loses at most the last part). Parts are
+     * sent one at a time, in order, and retried; the server applies each once. Nothing here can disturb the call:
+     * every failure is swallowed and only means a missing or partial recording.
+     *
+     * options: { mic: MediaStream, ai: MediaStream, url, finishUrl, call, token }
+     * returns { stop(complete: boolean, seconds: number) } or null when this browser cannot record.
+     */
+    function recorder(o) {
+        var Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!window.MediaRecorder || !Ctx || !o || !o.mic || !o.ai || !o.url || !o.call) { return null; }
+        var mime = ['audio/webm;codecs=opus', 'audio/webm'].filter(function (m) { return window.MediaRecorder.isTypeSupported(m); })[0];
+        if (!mime) { return null; }
+        var ctx = new Ctx();
+        var dest = ctx.createMediaStreamDestination();
+        [o.mic, o.ai].forEach(function (s) { try { ctx.createMediaStreamSource(s).connect(dest); } catch (e) { /* that side stays silent */ } });
+        var rec;
+        try { rec = new window.MediaRecorder(dest.stream, { mimeType: mime, audioBitsPerSecond: 32000 }); } catch (e) { try { ctx.close(); } catch (x) { /* closed */ } return null; }
+        if (ctx.state === 'suspended') { ctx.resume().catch(function () { /* resumed by the call's own audio */ }); }
+        var queue = [];
+        var part = 0;
+        var sending = false;
+        var gaveUp = false;
+        var ending = null;
+        var closed = false;
+        var tries = 0;
+        var sep = o.url.indexOf('?') < 0 ? '?' : '&';
+
+        function post(url, body, type, keepalive) {
+            var headers = { Accept: 'application/json', 'X-Requested-With': 'fetch', 'X-CSRF-Token': o.token || '' };
+            if (type) { headers['Content-Type'] = type; }
+            return window.fetch(url, { method: 'POST', body: body, credentials: 'same-origin', keepalive: !!keepalive, headers: headers })
+                .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { status: r.status, data: d || {} }; }); });
+        }
+
+        function finish() {
+            if (closed || !ending) { return; }
+            closed = true;
+            var body = new window.FormData();
+            body.append('call', String(o.call));
+            body.append('complete', ending.complete && !gaveUp ? '1' : '0');
+            body.append('seconds', String(Math.max(0, Math.round(ending.seconds || 0))));
+            post(o.finishUrl, body, '', true).catch(function () { /* the server marks it partial later */ });
+        }
+
+        function pump() {
+            if (sending) { return; }
+            if (!queue.length || gaveUp) { if (ending && rec.state === 'inactive') { finish(); } return; }
+            sending = true;
+            var blob = queue[0];
+            post(o.url + sep + 'call=' + o.call + '&part=' + part, blob, 'audio/webm', !!ending && blob.size < 60000).then(function (r) {
+                sending = false;
+                if (r.status === 200) {
+                    tries = 0;
+                    queue.shift();
+                    part = Math.max(part + 1, Number(r.data.next) || 0);
+                    pump();
+                } else if (r.status >= 500) {
+                    retry();
+                } else {
+                    // Not recorded, too large, already closed, or parts missing on the server: stop sending (what was
+                    // saved stays; nothing is ever added out of order).
+                    gaveUp = true;
+                    pump();
+                }
+            }, retry);
+        }
+
+        // Offline or busy for a moment: the same part again (a few times, waiting longer each time), then keep what was sent.
+        function retry() {
+            sending = false;
+            tries += 1;
+            if (tries > 6) { gaveUp = true; pump(); return; }
+            window.setTimeout(pump, Math.min(8000, 500 * Math.pow(2, tries)));
+        }
+
+        rec.ondataavailable = function (e) { if (e.data && e.data.size > 0) { queue.push(e.data); pump(); } };
+        rec.onstop = function () { try { ctx.close(); } catch (e) { /* closed */ } pump(); };
+        try { rec.start(5000); } catch (e) { try { ctx.close(); } catch (x) { /* closed */ } return null; }
+
+        return {
+            stop: function (complete, seconds) {
+                if (ending) { return; }
+                ending = { complete: !!complete, seconds: seconds };
+                try { if (rec.state !== 'inactive') { rec.stop(); } else { pump(); } } catch (e) { pump(); }
+            },
+        };
+    }
+
+    /*
      * options: { url, model, mic (MediaStream), volume, outputRate, toolScheduling,
      *            onOpen(), onEvent(event), onClose(reason 'failed'|'lost', message) }
      */
@@ -69,6 +161,9 @@
         gain.connect(play.destination);
         var tap = play.createMediaStreamDestination();
         gain.connect(tap);
+        // A training recording takes the customer's voice as the call carries it — before the volume, which only sets
+        // what the trainee hears (see recordStream). Made on first use, so a call that is not recorded is unchanged.
+        var raw = null;
         if (play.state === 'suspended') { play.resume().catch(function () { /* resumed on the next press */ }); }
 
         var sources = [];
@@ -104,6 +199,7 @@
             var src = play.createBufferSource();
             src.buffer = buffer;
             src.connect(gain);
+            if (raw) { src.connect(raw); }
             var now = play.currentTime;
             var at = Math.max(now + 0.03, nextAt);
             src.start(at);
@@ -410,6 +506,14 @@
                 try { ws.close(1000, 'call ended'); } catch (e) { /* closed */ }
             },
             outputStream: tap.stream,
+            // The customer's voice for a training recording: unaffected by volumeControl (at 0 it is still recorded).
+            get recordStream() {
+                if (!raw) {
+                    raw = play.createMediaStreamDestination();
+                    sources.forEach(function (s) { try { s.connect(raw); } catch (e) { /* already ended */ } });
+                }
+                return raw.stream;
+            },
             volumeControl: {
                 set volume(v) { gain.gain.value = Number(v); },
                 get volume() { return gain.gain.value; },
@@ -512,5 +616,5 @@
         };
     }
 
-    window.AotVoice = { gemini: gemini, metrics: metrics, rms: rms };
+    window.AotVoice = { gemini: gemini, metrics: metrics, rms: rms, recorder: recorder };
 }());

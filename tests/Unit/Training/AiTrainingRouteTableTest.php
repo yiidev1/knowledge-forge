@@ -67,6 +67,9 @@ final class AiTrainingRouteTableTest extends TestCase
         'agent.ai-training.session.finish',
         'agent.ai-training.session.heartbeat',
         'agent.ai-training.session.practice',
+        // Training call recordings: the recorded call's parts and its close (agents and trainees only).
+        'agent.ai-training.session.recording',
+        'agent.ai-training.session.recording.finish',
         'agent.ai-training.session.status',
         'agent.ai-training.session.tool',
         'agent.ai-training.settings',

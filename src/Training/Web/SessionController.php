@@ -21,6 +21,8 @@ use App\Shared\Web\Support\Redirect;
 use App\Training\Application\PracticeReadiness;
 use App\Training\Application\Prompt\CustomerPrompt;
 use App\Training\Application\Session\EndCallContext;
+use App\Training\Domain\CallRecordingPolicy;
+use App\Training\Infrastructure\DbCallRecordingRepository;
 use App\Training\Application\Session\ExpectedOrderReader;
 use App\Training\Application\Session\RealtimeConnector;
 use App\Training\Application\Session\PracticeOrderMatcher;
@@ -58,6 +60,7 @@ use function glob;
 use function intdiv;
 use function str_contains;
 use function is_array;
+use function is_string;
 use function json_decode;
 use function strlen;
 use function max;
@@ -76,6 +79,9 @@ use function trim;
  */
 final readonly class SessionController
 {
+    /** One part of a recorded call (a few seconds of Opus audio is a few tens of kB; generous for slow devices). */
+    private const RECORDING_PART_MAX_BYTES = 4194304;
+
     private const MAX_CONNECTS = 12;
 
     public function __construct(
@@ -103,6 +109,7 @@ final readonly class SessionController
         private LoggerInterface $logger,
         private DemoOrderDirectory $demoDirectory,
         private TestAttemptRepositoryInterface $practiceAttemptRows,
+        private DbCallRecordingRepository $recordings,
         private int $maxCallSeconds = 600,
         private int $silenceAskSeconds = 25,
         private int $silenceEndSeconds = 20,
@@ -110,6 +117,8 @@ final readonly class SessionController
         private int $silenceWaitSeconds = 60,
         private int $typingPauseMs = 3000,
         private CustomerPrompt $prompts = new CustomerPrompt(),
+        private CallRecordingPolicy $recordingPolicy = new CallRecordingPolicy(),
+        private int $recordingMaxBytes = 52428800,
     ) {}
 
     /** POST …/order/{source}/{sourceId}/{orderId}/train — create or resume, then open the session. */
@@ -246,6 +255,9 @@ final readonly class SessionController
             'cancel' => $url('.cancel'),
             'status' => $url('.status'),
             'heartbeat' => $url('.heartbeat'),
+            // Recorded calls are sent here (agents and trainees only; see CallRecordingPolicy).
+            'recording' => $surface->agentScope ? $url('.recording') : '',
+            'recordingFinish' => $surface->agentScope ? $url('.recording.finish') : '',
             'result' => $this->urlGenerator->generate($surface->resultRoute, ['attemptId' => $attempt->publicId]),
             'back' => $this->urlGenerator->generate($surface->indexRoute),
         ];
@@ -414,7 +426,7 @@ final readonly class SessionController
         }
 
         // The first connected call starts (and counts) the attempt; every call gets its own number.
-        $marked = $this->attempts->markCallConnected($attempt->id, $this->clock->now(), $this->callStaleSeconds, $replaces, $answer->promptVersion);
+        $marked = $this->attempts->markCallConnected($attempt->id, $this->clock->now(), $this->callStaleSeconds, $replaces, $answer->promptVersion, $this->recordingPolicy);
 
         if (!$marked['ok']) {
             return $marked['reason'] === 'busy'
@@ -426,7 +438,73 @@ final readonly class SessionController
             ->withHeader('Content-Type', $answer->contentType)
             ->withHeader('Cache-Control', 'no-store')
             ->withHeader('X-Call', (string) $marked['call'])
+            // This call is recorded (its attempt was selected — see CallRecordingPolicy): the page records both sides.
+            ->withHeader('X-Recording', $marked['recording'] && $this->surface()->agentScope ? '1' : '0')
             ->withBody(\GuzzleHttp\Psr7\Utils::streamFor($answer->body));
+    }
+
+    /**
+     * POST /agent/ai-training/session/{attemptId}/recording?call=N&part=M — the next part of a recorded call, as the
+     * page's recorder produced it (audio/webm, a few seconds each). Only for the person's own attempt that was selected
+     * for recording, for a call it really had; parts are applied once and in order ({@see DbCallRecordingRepository}).
+     * Accepted after Finish too: the last part of a call may arrive after the order was found.
+     */
+    public function recording(ServerRequestInterface $request): ResponseInterface
+    {
+        $attempt = $this->owned();
+        $query = $request->getQueryParams();
+        $rawCall = $query['call'] ?? null;
+        $rawPart = $query['part'] ?? null;
+        $call = is_string($rawCall) && ctype_digit($rawCall) ? (int) $rawCall : 0;
+        $part = is_string($rawPart) && ctype_digit($rawPart) ? (int) $rawPart : -1;
+
+        if ($attempt === null || !$this->surface()->agentScope || !$attempt->recordingSelected || !$this->recordingPolicy->enabled) {
+            return $this->json->json(404, ['error' => 'This call is not recorded.']);
+        }
+
+        if ($call < 1 || $call > (int) ($attempt->state['connects'] ?? 0) || $part < 0 || $part > 100000) {
+            return $this->json->json(422, ['error' => 'Unknown call or part.']);
+        }
+
+        $bytes = (string) $request->getBody();
+
+        if ($bytes === '' || strlen($bytes) > self::RECORDING_PART_MAX_BYTES) {
+            return $this->json->json(413, ['error' => 'This part is empty or too large.']);
+        }
+
+        $this->session->close();
+        $result = $this->recordings->appendPart($attempt, $call, $part, $bytes, $this->recordingMaxBytes, $this->clock->now());
+        $code = $result['ok'] ? 200 : match ($result['reason']) {
+            'gap' => 409,
+            'too_large' => 413,
+            'finished' => 410,
+            default => 503,
+        };
+
+        return $this->json->json($code, $result);
+    }
+
+    /**
+     * POST /agent/ai-training/session/{attemptId}/recording/finish (call, complete, seconds) — the recorded call is
+     * over: the file is checked and made available (or partial / failed). Safe to repeat.
+     */
+    public function recordingFinish(ServerRequestInterface $request): ResponseInterface
+    {
+        $attempt = $this->owned();
+        $form = FormData::fromRequest($request);
+        $call = (int) $form->string('call');
+
+        if ($attempt === null || !$this->surface()->agentScope || !$attempt->recordingSelected || $call < 1) {
+            return $this->json->json(404, ['error' => 'This call is not recorded.']);
+        }
+
+        $this->session->close();
+        $seconds = (int) $form->string('seconds');
+        $status = $this->recordings->finish($attempt, $call, $form->string('complete') === '1', $seconds > 0 ? min($seconds, $this->maxCallSeconds + 60) : null, $this->clock->now());
+
+        return $status === null
+            ? $this->json->json(404, ['error' => 'This call has no recording.'])
+            : $this->json->json(200, ['status' => $status]);
     }
 
     /**

@@ -504,6 +504,8 @@
             me.audio.autoplay = true;
             pc.ontrack = function (ev) {
                 me.audio.srcObject = ev.streams[0];
+                me.remoteStream = ev.streams[0];
+                if (me.connectedAt && !me.recorder) { startRecording(me); }
                 me.aiMeter = analyser(ev.streams[0]);
                 var p = me.audio.play();
                 if (p && p.catch) { p.catch(function () { show($('[data-call-info]'), 'Click anywhere on the page to hear the customer.'); }); }
@@ -529,6 +531,7 @@
                     return r.json().catch(function () { return {}; }).then(function (d) { throw new Error(d.error || 'The call could not start.'); });
                 }
                 me.callNo = Number(r.headers.get('X-Call')) || null;
+                me.recording = r.headers.get('X-Recording') === '1';
                 lastCall = me.callNo;
                 return r.text();
             }).then(function (sdp) {
@@ -553,6 +556,7 @@
                 .then(function (r) { if (r.status === 409 && call === me) { hangUp('This call continued in another window.', 'superseded'); } }, function () { /* next beat */ });
         }, Math.max(3, Number(limits.heartbeatSeconds) || 20) * 1000);
         root.setAttribute('data-called', '1');
+        startRecording(me);
         buttons('live');
         // Like a real call, the employee speaks first; after a few silent seconds the customer says only "Hello?".
         setState('Ready for conversation', 'listening');
@@ -575,6 +579,7 @@
             return r.json().catch(function () { return {}; }).then(function (d) {
                 if (!r.ok) { throw new Error(d.error || 'The call could not start.'); }
                 me.callNo = Number(r.headers.get('X-Call')) || null;
+                me.recording = r.headers.get('X-Recording') === '1';
                 lastCall = me.callNo;
                 return d;
             });
@@ -596,10 +601,30 @@
         });
     }
 
+    /* Training call recording, as on the floating panel (see call-panel.js startRecording): both sides, from the line opening. */
+    function startRecording(me) {
+        if (me.recorder || !me.recording || !urls.recording || !window.AotVoice || !window.AotVoice.recorder) { return; }
+        var ai = me.transport ? (me.transport.recordStream || me.transport.outputStream) : me.remoteStream;
+        if (!ai || !me.mic) { return; }
+        try {
+            me.recorder = window.AotVoice.recorder({ mic: me.mic, ai: ai, url: urls.recording, finishUrl: urls.recordingFinish, call: me.callNo, token: token() });
+        } catch (e) {
+            me.recorder = null;
+        }
+        var notice = $('[data-call-recording]');
+        if (me.recorder && notice) { notice.hidden = false; }
+    }
+
     function hangUp(message, reason) {
         var me = call;
         if (!me) { return; }
         call = null;
+        if (me.recorder) {
+            try { me.recorder.stop(['lost', 'failed', 'superseded'].indexOf(reason) < 0, me.connectedAt ? (Date.now() - me.connectedAt) / 1000 : 0); } catch (e) { /* never the call's problem */ }
+            me.recorder = null;
+        }
+        var notice = $('[data-call-recording]');
+        if (notice) { notice.hidden = true; }
         window.clearInterval(me.timer);
         window.clearInterval(me.beat);
         window.clearTimeout(me.endTimer);

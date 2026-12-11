@@ -51,6 +51,11 @@ final readonly class TrainingAttempt
         /** The model it was created with; null on attempts made before this was recorded ("not recorded"). */
         public ?string $aiModel = null,
         public ?string $aiVoice = null,
+        /** Its number in its person's recording sequence (null = not counted), and whether it is recorded. */
+        public ?int $recordingSeq = null,
+        public bool $recordingSelected = false,
+        /** Set when the attempt was made under Login as User (an administrator acting as the person). */
+        public ?int $impersonationSessionId = null,
     ) {}
 
     /** Seconds without a heartbeat after which a live call is taken as disconnected (the default setting). */
@@ -87,6 +92,9 @@ final readonly class TrainingAttempt
             aiProvider: isset($row['ai_provider']) && $row['ai_provider'] !== '' ? (string) $row['ai_provider'] : 'openai',
             aiModel: isset($row['ai_model']) && $row['ai_model'] !== '' ? (string) $row['ai_model'] : null,
             aiVoice: isset($row['ai_voice']) && $row['ai_voice'] !== '' ? (string) $row['ai_voice'] : null,
+            recordingSeq: isset($row['recording_seq']) ? (int) $row['recording_seq'] : null,
+            recordingSelected: (int) ($row['recording_selected'] ?? 0) === 1,
+            impersonationSessionId: isset($row['impersonation_session_id']) ? (int) $row['impersonation_session_id'] : null,
         );
     }
 

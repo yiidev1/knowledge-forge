@@ -38,6 +38,7 @@ $opt = static fn(mixed $x): ?string => is_string($x) && $x !== '' ? $x : null;
                 <?= $v->th('score', 'Score', 'Overall Match Score', true, 'started') ?>
                 <?= $v->th('call', 'Call time', 'Time on the call with the AI customer (all calls of this training)', true, 'started') ?>
                 <?= ReportViews::plainTh('Status') ?>
+                <?= ReportViews::plainTh('Recording', 'Every few trainings of each trainee are recorded — both sides of the call — for review') ?>
                 <?= ReportViews::plainTh('') ?>
             </tr>
         </thead>
@@ -69,6 +70,18 @@ $opt = static fn(mixed $x): ?string => is_string($x) && $x !== '' ? $x : null;
                     <td class="num trp-strong" data-trp-score><?= $status === 'COMPLETED' ? ReportViews::maybe(ReportFormat::score($score)) : '<span class="trp-na">—</span>' ?></td>
                     <td class="num"><?= ReportViews::maybe(ReportFormat::duration($seconds === null ? null : (float) $seconds)) ?></td>
                     <td><span class="badge badge--<?= ReportFormat::statusBadge($status) ?>"><?= Html::encode(ReportFormat::status($status, $str($row['callStatus'] ?? null))) ?></span></td>
+                    <td data-trp-recording="<?= Html::encodeAttribute($str($row['recording'] ?? null)) ?>">
+                        <?php $recording = $str($row['recording'] ?? null); ?>
+                        <?php if ($recording === 'available'): ?>
+                            <a class="trp-link" href="<?= Html::encodeAttribute($v->result($publicId)) ?>#aot-recording" title="Listen to the recorded call on the result page">&#9654; Listen</a>
+                        <?php elseif ($recording === 'processing'): ?>
+                            <span class="trp-sub" title="The call is running or its recording is still being saved">Processing</span>
+                        <?php elseif ($recording === 'unavailable'): ?>
+                            <span class="trp-sub" title="This training was selected for recording, but no usable recording was saved">Unavailable</span>
+                        <?php else: ?>
+                            <span class="trp-na">—</span>
+                        <?php endif; ?>
+                    </td>
                     <td class="trp-action">
                         <a class="btn btn--ghost btn--sm" href="<?= Html::encodeAttribute($v->result($publicId)) ?>" title="The order comparison and the call's conversation">View result</a>
                         <?php if ($status === 'COMPLETED'): ?>

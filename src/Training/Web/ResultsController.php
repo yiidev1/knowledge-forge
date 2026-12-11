@@ -7,19 +7,24 @@ namespace App\Training\Web;
 use App\OrderTesting\Application\Comparison\ReceiptComparison;
 use App\OrderTesting\Domain\Comparison\OrderComparison;
 use App\OrderTesting\Domain\DemoOrder;
+use App\OrderTesting\Domain\InitiatorType;
 use App\OrderTesting\Domain\TestActorInterface;
 use App\OrderTesting\Infrastructure\DbDemoOrderRepository;
 use App\Shared\Web\Actor\PracticeStoreScope;
 use App\Training\Application\AttemptOwnership;
 use App\Training\Application\Session\TrainingScorer;
+use App\Training\Domain\CallRecording;
 use App\Training\Domain\OrderSource;
 use App\Training\Domain\TrainingAttempt;
 use App\Training\Domain\TrainingOrderReaderInterface;
+use App\Training\Infrastructure\DbCallRecordingRepository;
 use App\Training\Infrastructure\DbTrainingAttemptRepository;
+use App\Shared\Domain\Clock\ClockInterface;
 use Psr\Http\Message\ResponseInterface;
 use Yiisoft\Db\Connection\ConnectionInterface;
 use Yiisoft\Db\Query\Query;
 use Yiisoft\Router\CurrentRoute;
+use Yiisoft\Router\UrlGeneratorInterface;
 use Yiisoft\Yii\View\Renderer\WebViewRenderer;
 
 use function ceil;
@@ -58,6 +63,9 @@ final readonly class ResultsController
         private DbTrainingAttemptRepository $attempts,
         private TrainingScorer $scorer,
         private ConnectionInterface $connection,
+        private DbCallRecordingRepository $recordings,
+        private UrlGeneratorInterface $urlGenerator,
+        private ClockInterface $clock,
         private int $callStaleSeconds = 120,
     ) {}
 
@@ -170,7 +178,41 @@ final readonly class ResultsController
             'demo' => $demo,
             'comparison' => $comparison,
             'score' => $comparison === null ? null : $this->scorer->score($comparison, $policy),
+            'recordings' => $this->recordingsFor($attempt),
         ]);
+    }
+
+    /**
+     * The attempt's recorded calls, for an administrator only (agents and trainees never see or hear recordings, and
+     * neither does an administrator acting as a user): each call's status and, when it can be played, the protected
+     * address of its audio (an administrator-only report route).
+     *
+     * @return list<array{call: int, status: string, seconds: ?int, startedAt: \DateTimeImmutable, url: ?string}>
+     */
+    private function recordingsFor(TrainingAttempt $attempt): array
+    {
+        if (!$attempt->recordingSelected || $this->testActor->initiatorType() !== InitiatorType::Admin) {
+            return [];
+        }
+
+        $now = $this->clock->now();
+        $out = [];
+
+        foreach ($this->recordings->forAttempt($attempt->id) as $recording) {
+            // One its page never closed is closed now (made seekable; partial or failed) — see closeIfStale().
+            $recording = $this->recordings->closeIfStale($recording, $now);
+            $out[] = [
+                'call' => $recording->call,
+                'status' => $recording->effectiveStatus($now, CallRecording::STALE_SECONDS),
+                'seconds' => $recording->durationSeconds,
+                'startedAt' => $recording->startedAt,
+                'url' => $recording->playable($now, CallRecording::STALE_SECONDS)
+                    ? $this->urlGenerator->generate('training-reports.recording', ['recordingId' => $recording->publicId])
+                    : null,
+            ];
+        }
+
+        return $out;
     }
 
     /**

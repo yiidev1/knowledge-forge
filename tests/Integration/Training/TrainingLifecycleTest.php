@@ -75,7 +75,7 @@ final class TrainingLifecycleTest extends Unit
     public function testTheFirstConnectedCallStartsTheAttemptOnceAndCallAgainAddsNothing(): void
     {
         $a = $this->start(self::ME);
-        self::assertSame(['ok' => true, 'call' => 1, 'reason' => ''], $this->repo->markCallConnected($a->id, $this->at('10:05:00')));
+        self::assertSame(['ok' => true, 'call' => 1, 'reason' => '', 'recording' => false], $this->repo->markCallConnected($a->id, $this->at('10:05:00')));
         $started = $this->repo->find($a->publicId);
         self::assertNotNull($started);
         self::assertSame('IN_PROGRESS', $started->stage($this->at('10:05:30')));
@@ -205,7 +205,7 @@ final class TrainingLifecycleTest extends Unit
         self::assertSame(1, $this->rows(self::ME), 'no new attempt');
 
         // Call Again: the next number, the same attempt.
-        self::assertSame(['ok' => true, 'call' => 2, 'reason' => ''], $this->repo->markCallConnected($a->id, $this->at('10:04:00'), 60));
+        self::assertSame(['ok' => true, 'call' => 2, 'reason' => '', 'recording' => false], $this->repo->markCallConnected($a->id, $this->at('10:04:00'), 60));
         self::assertSame('2026-12-08 10:00:00', $this->found($a)->callStartedAt?->format('Y-m-d H:i:s'));
     }
 

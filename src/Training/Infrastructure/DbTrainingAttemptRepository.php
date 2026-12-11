@@ -6,6 +6,7 @@ namespace App\Training\Infrastructure;
 
 use App\Shared\Application\Impersonation\ImpersonationMarker;
 use App\Shared\Infrastructure\Db\DbDateTime;
+use App\Training\Domain\CallRecordingPolicy;
 use App\Training\Domain\TrainingAttempt;
 use DateTimeImmutable;
 use Yiisoft\Db\Connection\ConnectionInterface;
@@ -183,20 +184,20 @@ final readonly class DbTrainingAttemptRepository
      * older call never ends a newer one); the attempt's START is recorded the first time only, so the attempt
      * is counted and numbered once. A disconnected earlier call is closed first, its transcript kept.
      *
-     * @return array{ok: bool, call: int, reason: string} reason: '' | 'closed' | 'busy'
+     * @return array{ok: bool, call: int, reason: string, recording: bool} reason: '' | 'closed' | 'busy'
      */
-    public function markCallConnected(int $id, DateTimeImmutable $now, int $staleSeconds = TrainingAttempt::CALL_STALE_SECONDS, ?int $replaces = null, ?string $promptVersion = null): array
+    public function markCallConnected(int $id, DateTimeImmutable $now, int $staleSeconds = TrainingAttempt::CALL_STALE_SECONDS, ?int $replaces = null, ?string $promptVersion = null, ?CallRecordingPolicy $recording = null): array
     {
-        /** @var array{ok: bool, call: int, reason: string} */
-        return $this->connection->transaction(function (ConnectionInterface $db) use ($id, $now, $staleSeconds, $replaces, $promptVersion): array {
+        /** @var array{ok: bool, call: int, reason: string, recording: bool} */
+        return $this->connection->transaction(function (ConnectionInterface $db) use ($id, $now, $staleSeconds, $replaces, $promptVersion, $recording): array {
             $attempt = $this->lockedAttempt($db, $id);
 
             if ($attempt === null || !$attempt->isOpen()) {
-                return ['ok' => false, 'call' => 0, 'reason' => 'closed'];
+                return ['ok' => false, 'call' => 0, 'reason' => 'closed', 'recording' => false];
             }
 
             if ($this->callBlocked($attempt, $now, $staleSeconds, $replaces)) {
-                return ['ok' => false, 'call' => (int) ($attempt->state['connects'] ?? 0), 'reason' => 'busy'];
+                return ['ok' => false, 'call' => (int) ($attempt->state['connects'] ?? 0), 'reason' => 'busy', 'recording' => false];
             }
 
             [$state, $transcript] = self::foldLive($attempt->state, $attempt->transcript);
@@ -219,8 +220,19 @@ final readonly class DbTrainingAttemptRepository
                 'updated_at' => DbDateTime::format($now),
             ];
 
+            $record = $attempt->recordingSelected;
+
             if ($attempt->callStartedAt === null) {
                 $columns['call_started_at'] = DbDateTime::format($now);
+
+                // The attempt is counted in its person's recording sequence when its FIRST call connects, once
+                // (this row is locked; Call Again and retries find the number already set).
+                if ($recording !== null && $attempt->recordingSeq === null && $recording->counts($attempt->actorType, $attempt->impersonationSessionId)) {
+                    $number = $this->nextRecordingNumber($db, CallRecordingPolicy::personKey($attempt->actorId), $now);
+                    $record = $recording->selects($number);
+                    $columns['recording_seq'] = $number;
+                    $columns['recording_selected'] = $record ? 1 : 0;
+                }
             }
 
             if ($attempt->callStatus === 'IN_CALL') {
@@ -231,8 +243,25 @@ final readonly class DbTrainingAttemptRepository
 
             $db->createCommand()->update(self::TABLE, $columns, ['id' => $id])->execute();
 
-            return ['ok' => true, 'call' => $call, 'reason' => ''];
+            // Recorded while the feature is on; a decision made earlier is kept, but nothing new is captured when off.
+            return ['ok' => true, 'call' => $call, 'reason' => '', 'recording' => $record && $recording !== null && $recording->enabled];
         });
+    }
+
+    /**
+     * The person's next recording number, atomically: the counter row is created or advanced in this transaction
+     * and stays locked until it commits, so two attempts of one person started at the same moment (other tabs,
+     * workers or browsers) can never get the same number. Never a COUNT + 1.
+     */
+    private function nextRecordingNumber(ConnectionInterface $db, string $personKey, DateTimeImmutable $now): int
+    {
+        $db->createCommand(
+            'INSERT INTO {{%ai_training_recording_counters}} (person_key, last_seq, updated_at) VALUES (:k, LAST_INSERT_ID(1), :n) '
+            . 'ON DUPLICATE KEY UPDATE last_seq = LAST_INSERT_ID(last_seq + 1), updated_at = VALUES(updated_at)',
+            [':k' => $personKey, ':n' => DbDateTime::format($now)],
+        )->execute();
+
+        return (int) $db->createCommand('SELECT LAST_INSERT_ID()')->queryScalar();
     }
 
     /**

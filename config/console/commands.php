@@ -66,4 +66,5 @@ return [
     'chat:thread-merge-report' => App\Chat\Console\ThreadMergeReportCommand::class,
     'chat:participant-backfill-report' => App\Chat\Console\ParticipantBackfillReportCommand::class,
     'kf:ai-training:diagnose-practice' => App\Training\Console\DiagnosePracticeOrderCommand::class,
+    'kf:ai-training:recordings:prune' => App\Training\Console\PruneCallRecordingsCommand::class,
 ];

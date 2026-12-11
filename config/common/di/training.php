@@ -22,6 +22,7 @@ use GuzzleHttp\ClientInterface as GuzzleClientInterface;
 use GuzzleHttp\Psr7\HttpFactory;
 use Psr\Http\Message\RequestFactoryInterface;
 use Psr\Http\Message\StreamFactoryInterface;
+use Yiisoft\Aliases\Aliases;
 use Yiisoft\Definitions\DynamicReference;
 use Yiisoft\Definitions\Reference;
 
@@ -119,8 +120,30 @@ return [
         ],
     ],
     VoiceProviders::class => static fn(OpenAiRealtimeProvider $openai, GeminiLiveConnector $gemini): VoiceProviders => new VoiceProviders([$openai, $gemini]),
+    // Training call recordings: which attempts (every Nth of a person) and where the private files go. The directory
+    // may be an alias (`@runtime/...`); ffmpeg/ffprobe are the binaries the Audio to Text module already uses.
+    App\Training\Domain\CallRecordingPolicy::class => [
+        '__construct()' => [
+            'enabled' => (bool) ($training['recordingEnabled'] ?? false),
+            'interval' => (int) ($training['recordingInterval'] ?? 5),
+        ],
+    ],
+    App\Training\Infrastructure\CallRecordingStore::class => [
+        '__construct()' => [
+            'directory' => DynamicReference::to(
+                static fn(Aliases $aliases): string => $aliases->get((string) ($training['recordingDir'] ?? '@runtime/ai-training-recordings')),
+            ),
+            'ffmpegBinary' => (string) ($params['app/audio-to-text']['ffmpegBinary'] ?? '/usr/bin/ffmpeg'),
+            'ffprobeBinary' => (string) ($params['app/audio-to-text']['ffprobeBinary'] ?? '/usr/bin/ffprobe'),
+        ],
+    ],
+    App\Training\Console\PruneCallRecordingsCommand::class => [
+        '__construct()' => ['retentionDays' => (int) ($training['recordingRetentionDays'] ?? 0)],
+    ],
     App\Training\Web\SessionController::class => [
         '__construct()' => [
+            'recordingPolicy' => Reference::to(App\Training\Domain\CallRecordingPolicy::class),
+            'recordingMaxBytes' => max(1, (int) ($training['recordingMaxMb'] ?? 50)) * 1048576,
             'maxCallSeconds' => (int) $training['maxCallSeconds'],
             'silenceAskSeconds' => (int) $training['silenceAskSeconds'],
             'silenceEndSeconds' => (int) $training['silenceEndSeconds'],

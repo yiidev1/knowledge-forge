@@ -294,6 +294,18 @@ final class Environment
         // before giving the next one by itself (Gemini's `wait_for_typing` tool; OpenAI has none). Any word from the employee
         // ends the wait at once. 0 = no extra typing time: the customer goes on with the next part straight away.
         'AI_TRAINING_TYPING_PAUSE_MS' => ['type' => 'int', 'default' => 3000, 'min' => 0, 'max' => 10000],
+        // Training call recordings (owner request 2026-12-10, "one call recording for every five training attempts"):
+        // each agent's or trainee's every Nth training attempt — counted per person, from the first call that connects
+        // while this is on — is recorded (their microphone and the AI customer, both sides) for administrators to
+        // review. Off: no new attempt is counted or recorded; what was recorded stays. Changing the interval never
+        // re-decides an attempt already counted. Files live in a private directory, never under public/.
+        'AI_TRAINING_RECORDING_ENABLED' => ['type' => 'bool', 'default' => false],
+        'AI_TRAINING_RECORDING_INTERVAL' => ['type' => 'int', 'default' => 5, 'min' => 1, 'max' => 1000],
+        'AI_TRAINING_RECORDING_DIR' => ['type' => 'string', 'default' => '@runtime/ai-training-recordings'],
+        'AI_TRAINING_RECORDING_MAX_MB' => ['type' => 'int', 'default' => 50, 'min' => 1, 'max' => 500],
+        // 0 = keep every recording (no automatic deletion). N = `kf:ai-training:recordings:prune` deletes recordings
+        // older than N days when it is run (nothing runs it on its own).
+        'AI_TRAINING_RECORDING_RETENTION_DAYS' => ['type' => 'int', 'default' => 0, 'min' => 0, 'max' => 3650],
         // AI Training Reports: the performance bands (lower bounds of Excellent, Good and Needs Improvement, in
         // percent, descending; below the last = Requires Training) and the completed, scored attempts a person needs
         // before any band is shown or they are ranked (fewer = "Insufficient data"). Approved by the owner on

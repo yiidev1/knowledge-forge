@@ -75,6 +75,7 @@ $this->setParameter('breadcrumbs', [
                     <button class="aot-call__icon" type="button" data-call-mute disabled aria-label="Mute microphone" title="Mute">🎤</button>
                     <button class="aot-call__icon aot-call__icon--end" type="button" data-call-end disabled aria-label="End call" title="End call">✕</button>
                 </div>
+                <p class="aot-rec-notice" data-call-recording hidden>This call is recorded for training review</p>
                 <p class="aot-call__info" data-call-info hidden></p>
                 <p class="alert alert--error aot-call__error" data-call-error hidden></p>
                 <button class="aot-call__toggle" type="button" data-call-transcript-toggle aria-expanded="false">Show conversation</button>

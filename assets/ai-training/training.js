@@ -570,3 +570,24 @@
     dialog.querySelector('[data-aot-result-close]').addEventListener('click', function () { empty(); dialog.close(); });
     dialog.addEventListener('close', empty);
 }());
+
+/*
+ * Training call recordings on the result page (administrators): the playback-speed choice next to each player.
+ * The player itself is the browser's (play/pause, time, length, seek, volume); playing one call pauses the others.
+ */
+(function () {
+    'use strict';
+    var players = document.querySelectorAll('[data-aot-recording-player]');
+    if (!players.length) { return; }
+    Array.prototype.forEach.call(players, function (audio) {
+        var call = audio.closest('[data-aot-recording-call]');
+        var speed = call ? call.querySelector('[data-aot-recording-speed]') : null;
+        if (speed) {
+            speed.addEventListener('change', function () { audio.playbackRate = Number(speed.value) || 1; });
+            audio.addEventListener('ratechange', function () { if (String(audio.playbackRate) !== speed.value) { speed.value = String(audio.playbackRate); } });
+        }
+        audio.addEventListener('play', function () {
+            Array.prototype.forEach.call(players, function (other) { if (other !== audio && !other.paused) { other.pause(); } });
+        });
+    });
+}());

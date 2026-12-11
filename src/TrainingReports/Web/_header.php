@@ -165,6 +165,15 @@ $mainColumns = $showSearch ? ($showStore ? '' : ' trp-filters__row--no-store') :
                     <?php endforeach; ?>
                 </select>
             </div>
+            <div class="field">
+                <label class="field__label" for="trp-recording" title="Every few trainings of each trainee are recorded for review">Recording</label>
+                <select class="field__control" id="trp-recording" name="recording">
+                    <option value="">All attempts</option>
+                    <?php foreach (ReportFilters::RECORDINGS as $value => $label): ?>
+                        <option value="<?= Html::encodeAttribute($value) ?>"<?= $selected($filters->recording === $value) ?>><?= Html::encode($label) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
             <div class="field trp-filters__score">
                 <label class="field__label" for="trp-score-min" title="Completed trainings whose score is in this range">Score range (%)</label>
                 <div class="trp-filters__pair">

@@ -50,6 +50,8 @@ final readonly class ReportFilters
     public const SOURCES = ['original' => 'Original order', 'case' => 'Case order'];
     public const PROVIDERS = ['openai' => 'OpenAI', 'gemini' => 'Google Gemini'];
     public const ATTEMPT_KINDS = ['first' => 'First attempts', 'repeat' => 'Repeat attempts'];
+    /** Training call recordings: every Nth attempt of a person is recorded (see the AI Order Training module). */
+    public const RECORDINGS = ['available' => 'Recording available', 'none' => 'Recording not available'];
     /** Attempts an administrator made while signed in as the user (Login as User): left out unless chosen (owner, 2026-12-10). */
     public const AS_USER = ['include' => 'Include', 'only' => 'Only these'];
     public const GROUPS = ['provider' => 'Provider', 'model' => 'Provider and model', 'prompt' => 'Provider, model and prompt version'];
@@ -72,6 +74,7 @@ final readonly class ReportFilters
         public ?string $prompt = null,
         public ?string $status = null,
         public ?string $attemptKind = null,
+        public ?string $recording = null,
         public ?int $scoreMin = null,
         public ?int $scoreMax = null,
         public ?string $asUser = null,
@@ -115,6 +118,7 @@ final readonly class ReportFilters
             prompt: self::token($params, 'prompt'),
             status: self::pick($params, 'status', self::STATUSES),
             attemptKind: self::pick($params, 'attempt', self::ATTEMPT_KINDS),
+            recording: self::pick($params, 'recording', self::RECORDINGS),
             scoreMin: $scoreMin,
             scoreMax: $scoreMax,
             asUser: self::pick($params, 'as_user', self::AS_USER),
@@ -154,6 +158,7 @@ final readonly class ReportFilters
             'prompt' => $this->prompt,
             'status' => $this->status,
             'attempt' => $this->attemptKind,
+            'recording' => $this->recording,
             'score_min' => $this->scoreMin,
             'score_max' => $this->scoreMax,
             'as_user' => $this->asUser,
@@ -231,6 +236,7 @@ final readonly class ReportFilters
             prompt: $this->prompt,
             status: $this->status,
             attemptKind: $this->attemptKind,
+            recording: $this->recording,
             scoreMin: $this->scoreMin,
             scoreMax: $this->scoreMax,
             asUser: null,
@@ -267,6 +273,7 @@ final readonly class ReportFilters
             prompt: $this->prompt,
             status: $this->status,
             attemptKind: $this->attemptKind,
+            recording: $this->recording,
             scoreMin: $this->scoreMin,
             scoreMax: $this->scoreMax,
             asUser: $this->asUser,
@@ -311,7 +318,7 @@ final readonly class ReportFilters
     /** Whether a filter of the "More filters" group is set, so the group opens by itself. */
     public function hasAdvanced(): bool
     {
-        return $this->role !== '' || $this->provider !== null || $this->source !== null || $this->attemptKind !== null
+        return $this->role !== '' || $this->provider !== null || $this->source !== null || $this->attemptKind !== null || $this->recording !== null
             || $this->scoreMin !== null || $this->scoreMax !== null || $this->asUser !== null || $this->order !== null;
     }
 
@@ -338,6 +345,7 @@ final readonly class ReportFilters
             prompt: $this->prompt,
             status: $this->status,
             attemptKind: $this->attemptKind,
+            recording: $this->recording,
             scoreMin: $this->scoreMin,
             scoreMax: $this->scoreMax,
             asUser: $this->asUser,

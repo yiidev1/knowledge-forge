@@ -373,3 +373,15 @@ body.aot-pip {
 .aot-result-dialog__frame { flex: 1 1 auto; width: 100%; border: 0; background: var(--bg, var(--surface)); }
 /* The result page inside that dialog: just its content. */
 .aot-embedded .content { padding: 1rem 1.25rem; max-width: none; }
+
+/* Training call recordings (result page, administrators only). */
+.aot-recording { margin-top: 1rem; }
+.aot-recording__title { font-size: 1rem; margin: 0 0 .75rem; }
+.aot-recording__call + .aot-recording__call { border-top: 1px solid var(--border, rgba(127, 127, 127, .25)); margin-top: .75rem; padding-top: .75rem; }
+.aot-recording__label { margin: 0 0 .5rem; color: var(--text-muted); font-size: .875rem; }
+.aot-recording__player { display: block; width: 100%; max-width: 40rem; }
+.aot-recording__tools { display: flex; align-items: center; gap: .75rem; margin-top: .5rem; font-size: .875rem; }
+.aot-recording__status { margin: 0; color: var(--text-muted); }
+/* The "this call is recorded" notice in the call panel and on the training page. */
+.aot-rec-notice { display: inline-flex; align-items: center; gap: .35rem; font-size: .75rem; color: var(--text-muted); }
+.aot-rec-notice::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: #e5484d; }
