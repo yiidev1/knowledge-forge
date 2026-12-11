@@ -69,7 +69,7 @@ $money = static function (?string $value): string {
         <p class="aot-empty">No training attempts yet. An attempt starts when its first AI customer call connects.</p>
     <?php else: ?>
         <div class="table-wrap">
-            <table class="table">
+            <table class="table aot-results-table">
                 <thead><tr><th>Attempt</th><th>Trainee</th><th>Role</th><th>Date</th><th>Call</th><th>AI provider</th><th>Score</th><th title="The total of the Practice Order entered in that attempt (the order's own total is above)">Total Amount</th><th>Status</th><?php if ($recordingPlayers !== null): ?><th>Recording</th><?php endif; ?><th></th></tr></thead>
                 <tbody>
                 <?php $seq = []; $recordingTitles = []; ?>
@@ -91,7 +91,7 @@ $money = static function (?string $value): string {
                         <td>#<?= $seq[$who] ?></td>
                         <td><?= Html::encode($a->actorName !== '' ? $a->actorName : '—') ?></td>
                         <td><?= Html::encode(ucfirst(strtolower($a->actorType))) ?></td>
-                        <td class="aot-nowrap"><?= Html::encode(($a->callStartedAt ?? $a->createdAt)->format('M j, Y g:i A')) ?> UTC</td>
+                        <td class="aot-nowrap"><?= Html::encode(($a->callStartedAt ?? $a->createdAt)->format('M j, Y')) ?> <span class="aot-results__time"><?= Html::encode(($a->callStartedAt ?? $a->createdAt)->format('g:i A')) ?> UTC</span></td>
                         <td><?= Html::encode($duration($a->callSeconds)) ?></td>
                         <td data-aot-provider="<?= Html::encodeAttribute($a->aiProvider) ?>"><?= Html::encode(TrainingAttempt::providerLabel($a->aiProvider)) ?><br><span class="aot-reason"><?= Html::encode($a->aiModel ?? 'model not recorded') ?></span></td>
                         <td class="aot-strong"><?= $a->score === null ? '—' : Html::encode(rtrim(rtrim(number_format($a->score, 1), '0'), '.')) . '%' ?></td>

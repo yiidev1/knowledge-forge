@@ -391,3 +391,10 @@ body.aot-pip {
 .aot-dialog.source-modal.aot-rec-dialog { width: min(42rem, calc(100vw - 2rem)); }
 .aot-rec-dialog .source-modal__body.aot-dialog__body { display: block; }
 .aot-rec-dialog__who { font-weight: 600; color: inherit; }
+
+/* Order Training results list (results.php only): fits a 1366–1400 px desktop with no sideways scroll, Recording
+   and View details included (2026-12-11). Narrower cell sides and the time under the date; the table still scrolls
+   on smaller screens. `.table.` beats admin.css's `.table th, .table td` by specificity, not by load order. */
+.table.aot-results-table th, .table.aot-results-table td { padding-left: .5rem; padding-right: .5rem; }
+.aot-results-table .aot-results__time { display: block; }
+.aot-results-table .btn { white-space: nowrap; }

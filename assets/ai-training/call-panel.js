@@ -930,7 +930,13 @@
         }
         ask();
         function ask() {
-            request(me.session.urls.tool, 'POST', fields, me.token).then(function (r) {
+            // Once the training is completed (its Practice Order arrived during the call) the attempt is closed and the
+            // server no longer answers its tool calls (a 404 in the console, live test 2026-12-11); a hang-up after the
+            // placed order is allowed anyway, so it is answered here, as the server answers an allowed one.
+            var answer = item.name === 'end_call' && me.training === 'COMPLETED'
+                ? Promise.resolve({ ok: true, status: 200, data: { allow: true, output: { ok: true } } })
+                : request(me.session.urls.tool, 'POST', fields, me.token);
+            answer.then(function (r) {
                 if (!me.call) { return; }
                 if (!r.ok && me.call.metrics) { me.call.metrics.toolFailed(); }
                 var output = (r.data && r.data.output) || { ok: false };
@@ -1305,6 +1311,9 @@
         var every = Math.max(3, Number((me.session.limits || {}).heartbeatSeconds) || 20) * 1000;
         var beat = function () {
             if (me.call !== c || !c.callNo) { return; }
+            // A completed training's attempt is closed: nothing to keep alive (the server answers 404); the words are
+            // saved by call-done when the line closes.
+            if (me.training === 'COMPLETED') { return; }
             request(me.session.urls.heartbeat, 'POST', {
                 call: c.callNo,
                 transcript: JSON.stringify(c.transcript.filter(function (l) { return l.text !== ''; }))
