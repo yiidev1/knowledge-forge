@@ -11,9 +11,12 @@ use App\Training\Application\AttemptOwnership;
 use App\Training\Application\PracticeReadiness;
 use App\Training\Application\SyncSettings;
 use App\Training\Application\Voice\VoiceProviders;
+use App\Shared\Web\Actor\PracticeStoreScope;
 use App\Training\Domain\SyncJobRepositoryInterface;
 use App\Training\Domain\TrainingOrderQuery;
 use App\Training\Domain\TrainingOrderReaderInterface;
+use App\Training\Domain\TrainingProgress;
+use App\Training\Domain\TrainingProgressFilter;
 use App\Training\Domain\TrainingStoreReaderInterface;
 use App\Training\Infrastructure\DbTrainingAttemptRepository;
 use App\Training\Infrastructure\DbTrainingPreferenceRepository;
@@ -28,6 +31,7 @@ use Yiisoft\Router\UrlGeneratorInterface;
 use Yiisoft\Yii\View\Renderer\WebViewRenderer;
 
 use function array_merge;
+use function array_sum;
 use function ceil;
 use function max;
 
@@ -62,8 +66,26 @@ readonly class IndexAction
         $surface = $this->surface();
         $params = $request->getQueryParams();
         $query = TrainingOrderQuery::fromRequest($params, $this->timeZone->zone());
+        $ownPanel = TrainingPanel::applies($surface, $this->testActor);
+        $panel = [];
 
-        $total = $this->orders->count($query, $surface->agentScope);
+        if ($ownPanel) {
+            // The Agent and Trainee Panels' quick status filters: how many orders each covers under the other filters, and the
+            // chosen one. Read-only, and always about the signed-in person ({@see TrainingProgress}).
+            $types = AttemptOwnership::typesFor($this->testActor->initiatorType());
+            $actorId = $this->testActor->initiatorId();
+            $progress = TrainingProgress::fromRequest($params['training'] ?? null);
+            $counts = $this->orders->progressCounts($query, $surface->agentScope, $types, $actorId);
+            $total = $progress === null ? array_sum($counts) : $counts[$progress->value];
+            $query = $query->withProgress($progress === null ? null : new TrainingProgressFilter($progress, $types, $actorId));
+            $panel = [
+                'progressCounts' => $counts,
+                'summary' => $this->attempts->summaryFor($types, $actorId, PracticeStoreScope::storeSql('s', 'source_id')),
+            ];
+        } else {
+            $total = $this->orders->count($query, $surface->agentScope);
+        }
+
         $pageCount = max(1, (int) ceil($total / $query->perPage));
 
         if ($query->page > $pageCount) {
@@ -119,7 +141,7 @@ readonly class IndexAction
             // AI Training Reports are administrators-only (their routes are in the administrator group), so the button
             // is offered to administrators and to nobody else.
             'canViewReports' => $surface->canSync && $this->testActor->initiatorType() === InitiatorType::Admin,
-        ];
+        ] + $panel;
 
         if ($surface->canSync) {
             // The existing Case Order control, pointed at this module's own two routes — the same
@@ -132,7 +154,7 @@ readonly class IndexAction
 
         return $this->viewRenderer
             ->withLayout($surface->layout)
-            ->render(__DIR__ . '/index', $data);
+            ->render(__DIR__ . ($ownPanel ? '/panel/index' : '/index'), $data);
     }
 
     protected function surface(): TrainingSurface

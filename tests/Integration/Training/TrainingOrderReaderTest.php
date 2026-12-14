@@ -10,17 +10,24 @@ use App\Training\Application\PracticeReadiness;
 use App\Training\Domain\OrderSource;
 use App\Training\Domain\TrainingOrder;
 use App\Training\Domain\TrainingOrderQuery;
+use App\Training\Domain\TrainingProgress;
+use App\Training\Domain\TrainingProgressFilter;
+use App\Training\Infrastructure\DbTrainingAttemptRepository;
 use App\Training\Infrastructure\DbTrainingOrderReader;
 use App\Training\Infrastructure\DbTrainingStoreReader;
 use Codeception\Test\Unit;
 use Yiisoft\Db\Connection\ConnectionInterface;
 use Yiisoft\Db\Query\Query;
 
+use function array_filter;
 use function array_map;
+use function array_sum;
 use function array_unique;
 use function array_values;
+use function bin2hex;
 use function gmdate;
 use function hash;
+use function random_bytes;
 use function str_ends_with;
 use function str_repeat;
 
@@ -244,6 +251,65 @@ final class TrainingOrderReaderTest extends Unit
     // ------------------------------------------------------------------ harness
 
     /**
+     * The Trainee Panel's status filter agrees, order by order, with the state the listing shows
+     * (`trainingStatesFor()` through {@see TrainingProgress::ofState()}), and the four counts add up to the list.
+     */
+    public function testTheStatusFilterMatchesTheListingsOwnStates(): void
+    {
+        $me = 987655962;
+        $types = ['AGENT', 'TRAINEE'];
+        // A-1001: completed, then opened again without a call — a draft counts for nothing.
+        $this->seedAttempt('original', self::STORE_A, 1001, 'AGENT', $me, 'COMPLETED', true);
+        $this->seedAttempt('original', self::STORE_A, 1001, 'TRAINEE', $me, 'OPEN', false);
+        // A-1002: cancelled after a completed one; as a Case Order it is untouched.
+        $this->seedAttempt('original', self::STORE_A, 1002, 'TRAINEE', $me, 'COMPLETED', true);
+        $this->seedAttempt('original', self::STORE_A, 1002, 'TRAINEE', $me, 'CANCELLED', true);
+        // A-1003 (a Case Order): started, not finished. B-1001: only a cancelled draft, and somebody else's result.
+        $this->seedAttempt('case', self::STORE_A, 1003, 'TRAINEE', $me, 'OPEN', true);
+        $this->seedAttempt('original', self::STORE_B, 1001, 'TRAINEE', $me, 'CANCELLED', false);
+        $this->seedAttempt('original', self::STORE_B, 1001, 'TRAINEE', $me + 1, 'COMPLETED', true);
+
+        $base = $this->query(['source' => 'all']);
+        $counts = $this->reader->progressCounts($base, false, $types, $me);
+        self::assertSame(['not_started' => 1, 'in_progress' => 1, 'completed' => 1, 'cancelled' => 1], $counts);
+        self::assertSame($this->reader->count($base, false), array_sum($counts));
+
+        $listed = $this->reader->page($base, false);
+        $states = (new DbTrainingAttemptRepository($this->connection))->trainingStatesFor(
+            array_map(static fn(TrainingOrder $o): array => [$o->source->value, $o->accountId, $o->sourceOrderId], $listed),
+            $types,
+            $me,
+        );
+
+        foreach (TrainingProgress::cases() as $progress) {
+            $shown = array_values(array_filter($listed, static fn(TrainingOrder $o): bool => TrainingProgress::ofState($states[$o->source->value . '|' . $o->accountId . '|' . $o->sourceOrderId] ?? null) === $progress));
+            $query = $base->withProgress(new TrainingProgressFilter($progress, $types, $me));
+            self::assertSame(self::keys($shown), self::keys($this->reader->page($query, false)), $progress->value);
+            self::assertSame($counts[$progress->value], $this->reader->count($query, false), $progress->value);
+        }
+
+        // Combined with the other filters and the practice scope (store B has nothing to practise on).
+        $completed = new TrainingProgressFilter(TrainingProgress::Completed, $types, $me);
+        self::assertSame(['A-1001'], self::keys($this->reader->page($this->query(['type' => 'pickup', 'store' => (string) self::STORE_A])->withProgress($completed), true)));
+        self::assertSame([], self::keys($this->reader->page($this->query(['type' => 'delivery'])->withProgress($completed), true)));
+        self::assertSame(['not_started' => 0, 'in_progress' => 0, 'completed' => 1, 'cancelled' => 1], $this->reader->progressCounts($this->query([]), true, $types, $me));
+        self::assertSame(['not_started' => 1, 'in_progress' => 1, 'completed' => 0, 'cancelled' => 0], $this->reader->progressCounts($this->query(['source' => 'case']), true, $types, $me));
+        // Somebody who never trained: everything is not started.
+        self::assertSame(['not_started' => 4, 'in_progress' => 0, 'completed' => 0, 'cancelled' => 0], $this->reader->progressCounts($base, false, ['TRAINEE'], $me + 2));
+    }
+
+    private function seedAttempt(string $source, int $store, int $order, string $type, int $actor, string $status, bool $called): void
+    {
+        $now = gmdate('Y-m-d H:i:s');
+        $this->connection->createCommand()->insert('{{%ai_training_attempts}}', [
+            'public_id' => bin2hex(random_bytes(16)), 'source' => $source, 'account_id' => $store, 'source_order_id' => $order,
+            'actor_type' => $type, 'actor_id' => $actor, 'actor_name' => 'Reader Fixture', 'status' => $status,
+            'call_status' => $called ? 'ENDED' : 'NOT_STARTED', 'call_started_at' => $called ? $now : null,
+            'expected_json' => '{}', 'scenario_json' => '{}', 'state_json' => '{}', 'transcript_json' => '[]', 'created_at' => $now, 'updated_at' => $now,
+        ])->execute();
+    }
+
+    /**
      * @param array<string, string> $params
      *
      * @return list<TrainingOrder>
@@ -382,6 +448,7 @@ final class TrainingOrderReaderTest extends Unit
             }
 
             $this->connection->createCommand()->delete('{{%order58_call_sessions}}', ['store_source_id' => $store])->execute();
+            $this->connection->createCommand()->delete('{{%ai_training_attempts}}', ['account_id' => $store])->execute();
             $this->connection->createCommand()->delete('{{%ai_training_original_orders}}', ['account_id' => $store])->execute();
             $this->connection->createCommand()->delete('{{%order58_orders}}', ['account_id' => $store])->execute();
             $this->connection->createCommand()->delete('{{%order58_stores}}', ['source_id' => $store])->execute();

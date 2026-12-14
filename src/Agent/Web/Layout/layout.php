@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Agent\Application\CurrentAgent;
+use App\Agent\Web\Layout\TrainingPanelAsset;
 use App\Auth\Application\CurrentImpersonation;
 use App\Shared\Web\Flash\FlashMessages;
 use App\Shared\Web\Support\AlphabetIndex;
@@ -34,12 +35,20 @@ $impersonating = $impersonation->isActive();
 if ($impersonating) {
     $assetManager->register(UserManagementAsset::class);
 }
-$this->addCssFiles($assetManager->getCssFiles());
-$this->addCssStrings($assetManager->getCssStrings());
-$this->addJsFiles($assetManager->getJsFiles());
 
 $agent = $currentAgent->getOrNull();
 $activeRoute = $currentRoute->getName() ?? '';
+
+// The shared training pages: the main column only, so an agent's own sidebar is the same here as on every other
+// page. A trainee's sidebar has its own look, on all of their pages.
+$isTrainee = TrainingPanelAsset::isTrainee($agent);
+$isTraining = TrainingPanelAsset::appliesTo($agent, $activeRoute);
+if ($isTraining) {
+    $assetManager->register(TrainingPanelAsset::class);
+}
+$this->addCssFiles($assetManager->getCssFiles());
+$this->addCssStrings($assetManager->getCssStrings());
+$this->addJsFiles($assetManager->getJsFiles());
 
 // The active A–Z letter for the Stores sidebar (from the ?letter= query on the agent store list). Derived
 // here rather than in the sidebar so the partial stays a pure renderer, matching the admin layout.
@@ -69,7 +78,7 @@ $this->beginPage();
 
 <body>
     <?php $this->beginBody() ?>
-    <div class="app">
+    <div class="app<?= $isTrainee ? ' app--trainee' : '' ?>">
         <?= $this->render(__DIR__ . '/_sidebar', [
             'activeRoute' => $activeRoute,
             'activeLetter' => $activeLetter,
@@ -78,7 +87,7 @@ $this->beginPage();
             'csrf' => $csrf,
         ]) ?>
 
-        <div class="main">
+        <div class="main<?= $isTraining ? ' tr-panel' : '' ?>">
             <?php if ($impersonating): ?>
                 <?= $this->render($aliases->get('@src') . '/Web/Shared/Layout/Admin/_impersonation', ['impersonation' => $impersonation, 'urlGenerator' => $urlGenerator, 'csrf' => $csrf]) ?>
             <?php endif; ?>

@@ -10,6 +10,7 @@ use App\Training\Domain\OrderTypeLabel;
 use App\Training\Domain\TrainingOrder;
 use App\Training\Domain\TrainingOrderQuery;
 use App\Training\Domain\TrainingOrderReaderInterface;
+use App\Training\Domain\TrainingProgress;
 use Yiisoft\Db\Connection\ConnectionInterface;
 use Yiisoft\Db\Query\Query;
 
@@ -19,6 +20,7 @@ use function array_values;
 use function implode;
 use function is_array;
 use function is_numeric;
+use function max;
 
 /**
  * The AI Order Training listing, entirely in SQL.
@@ -88,6 +90,37 @@ final readonly class DbTrainingOrderReader implements TrainingOrderReaderInterfa
         return (int) $this->connection->createCommand($sql, $params)->queryScalar();
     }
 
+    public function progressCounts(TrainingOrderQuery $query, bool $agentScope, array $actorTypes, int $actorId): array
+    {
+        $query = $query->withProgress(null);
+        $counts = ['not_started' => 0, 'in_progress' => 0, 'completed' => 0, 'cancelled' => 0];
+        $branches = match ($query->source) {
+            OrderSource::All => [[OrderSource::Original, 'tor', false], [OrderSource::Case, 'tco', true]],
+            default => [[$query->source, 'tor', false]],
+        };
+
+        foreach ($branches as [$source, $alias, $excludeOriginal]) {
+            $table = $source === OrderSource::Original ? self::ORIGINAL : self::CASE;
+            [$where, $params] = $this->conditions($query, $agentScope, $alias, $excludeOriginal);
+            [$mine, $mineParams] = $this->progressSql($source, $actorTypes, $actorId, ':' . $alias);
+            $sql = 'SELECT `txp`.`progress`, COUNT(*) AS `n` FROM (' . $mine . ') `txp` JOIN `' . $table . '` `' . $alias . '`'
+                . " ON `$alias`.`account_id` = `txp`.`account_id` AND `$alias`.`source_order_id` = `txp`.`source_order_id`"
+                . ($where === [] ? '' : ' WHERE ' . implode(' AND ', $where)) . ' GROUP BY `txp`.`progress`';
+
+            foreach ($this->connection->createCommand($sql, $mineParams + $params)->queryAll() as $row) {
+                $progress = TrainingProgress::tryFrom((string) $row['progress']);
+
+                if ($progress !== null) {
+                    $counts[$progress->value] += (int) $row['n'];
+                }
+            }
+        }
+
+        $counts['not_started'] = max(0, $this->count($query, $agentScope) - $counts['in_progress'] - $counts['completed'] - $counts['cancelled']);
+
+        return $counts;
+    }
+
     public function find(OrderSource $source, int $accountId, int $sourceOrderId, bool $agentScope): ?TrainingOrder
     {
         if ($source === OrderSource::All) {
@@ -129,7 +162,36 @@ final readonly class DbTrainingOrderReader implements TrainingOrderReaderInterfa
             ? ['SELECT COUNT(*) FROM `' . $table . '` `' . $alias . '`', []]
             : $this->select($source, $alias, $table);
 
+        [$where, $bound] = $this->conditions($query, $agentScope, $alias, $excludeOriginal);
+        $params += $bound;
+
+        if ($query->progress !== null) {
+            // "Not started" is everything without a counted attempt, so it is the complement of the other three.
+            $notStarted = $query->progress->progress === TrainingProgress::NotStarted;
+            [$mine, $mineParams] = $this->progressSql($source, $query->progress->actorTypes, $query->progress->actorId, $p);
+            $where[] = "(`$alias`.`account_id`, `$alias`.`source_order_id`) " . ($notStarted ? 'NOT IN' : 'IN')
+                . ' (SELECT `txp`.`account_id`, `txp`.`source_order_id` FROM (' . $mine . ') `txp`'
+                . ($notStarted ? '' : " WHERE `txp`.`progress` = {$p}progress") . ')';
+            $params += $mineParams + ($notStarted ? [] : ["{$p}progress" => $query->progress->progress->value]);
+        }
+
+        if ($where !== []) {
+            $sql .= ' WHERE ' . implode(' AND ', $where);
+        }
+
+        return [$sql, $params];
+    }
+
+    /**
+     * Every filter of the listing except the person's own progress.
+     *
+     * @return array{0: list<string>, 1: array<non-empty-string, int|string>}
+     */
+    private function conditions(TrainingOrderQuery $query, bool $agentScope, string $alias, bool $excludeOriginal): array
+    {
+        $p = ':' . $alias;
         $where = [];
+        $params = [];
 
         if ($query->store !== null) {
             $where[] = "`$alias`.`account_id` = {$p}store";
@@ -171,9 +233,39 @@ final readonly class DbTrainingOrderReader implements TrainingOrderReaderInterfa
             $where[] = PracticeStoreScope::storeSql($alias, 'account_id');
         }
 
-        if ($where !== []) {
-            $sql .= ' WHERE ' . implode(' AND ', $where);
+        return [$where, $params];
+    }
+
+    /**
+     * One person's counted trainings, one row per order with its progress — the same reading as
+     * `DbTrainingAttemptRepository::trainingStatesFor()` (see {@see TrainingProgress}): a started, unfinished
+     * training first, otherwise the newest outcome; drafts (no call yet) are not in it. Small: the person's own
+     * rows only, through `ix_ai_training_attempts_actor`.
+     *
+     * @param non-empty-list<string> $actorTypes
+     *
+     * @return array{0: string, 1: array<non-empty-string, int|string>}
+     */
+    private function progressSql(OrderSource $source, array $actorTypes, int $actorId, string $p): array
+    {
+        $params = ["{$p}actor" => $actorId, "{$p}src" => $source->value];
+        $types = [];
+
+        foreach ($actorTypes as $i => $type) {
+            $types[] = "{$p}actorType$i";
+            $params["{$p}actorType$i"] = $type;
         }
+
+        $open = "`status` IN ('OPEN', 'AWAITING') AND `call_started_at` IS NOT NULL";
+        $cancelled = "`status` = 'CANCELLED' AND `call_started_at` IS NOT NULL";
+        $sql = 'SELECT `account_id`, `source_order_id`, CASE'
+            . " WHEN MAX($open) = 1 THEN 'in_progress'"
+            . " WHEN MAX(IF(`status` = 'COMPLETED', `id`, 0)) > MAX(IF($cancelled, `id`, 0)) THEN 'completed'"
+            . " ELSE 'cancelled' END AS `progress`"
+            . ' FROM `ai_training_attempts`'
+            . " WHERE `actor_id` = {$p}actor AND `actor_type` IN (" . implode(', ', $types) . ") AND `source` = {$p}src"
+            . " AND (`status` = 'COMPLETED' OR `call_started_at` IS NOT NULL)"
+            . ' GROUP BY `account_id`, `source_order_id`';
 
         return [$sql, $params];
     }

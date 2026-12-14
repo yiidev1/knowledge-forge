@@ -82,7 +82,8 @@ const startTraining = async (p) => {
     return (pathOf(p).match(/session\/([0-9a-f]{32})$/) || [])[1];
 };
 const HOME = { agent: '/agent', trainee: '/agent/ai-training', operation: '/order-testing' };
-// The AI Order Training listing as one reader sees it: the headings, and the fixture order's cells.
+// The AI Order Training listing as one reader sees it: the headings, and the fixture order's cells. The Trainee
+// Panel has its own columns (2026-12-14), so the score and call time are read by their data attributes there.
 const listing = async (p, mount) => {
     await go(p, mount + '?store=' + S);
     return p.evaluate((o) => {
@@ -94,14 +95,17 @@ const listing = async (p, mount) => {
             heads: heads.join('|'),
             number: cells.length ? cells[0].innerText.replace(/\s+/g, ' ').trim() : '',
             date: row && row.querySelector('.aot-order-date') ? row.querySelector('.aot-order-date').textContent.trim() : null,
-            score: at >= 0 && cells[at] ? cells[at].textContent.trim() : null,
-            time: heads.indexOf('Call Time') >= 0 && cells[heads.indexOf('Call Time')] ? cells[heads.indexOf('Call Time')].textContent.trim() : null,
-            results: cells.length ? cells[cells.length - 1].textContent.replace(/\s+/g, ' ').trim() : '',
+            score: row && row.querySelector('[data-aot-score]') ? row.querySelector('[data-aot-score]').textContent.trim() : (at >= 0 ? '' : null),
+            time: row && row.querySelector('[data-aot-call-time]') ? row.querySelector('[data-aot-call-time]').textContent.trim() : null,
+            results: row && row.querySelector('[data-aot-results]') ? row.querySelector('[data-aot-results]').textContent.replace(/\s+/g, ' ').trim() : '',
+            status: row && row.querySelector('[data-tr-status]') ? row.querySelector('[data-tr-status]').textContent.trim() : null,
+            button: row && row.querySelector('[data-aot-train-label]') ? row.querySelector('[data-aot-train-label]').textContent.trim() : null,
         };
     }, O);
 };
 const DAY = new Date(fx.demoTemplate.created_at * 1000).toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric' });
-const AGENT_HEADS = 'Order|Store|Type|Total Amount|Training|Score|Call Time|Results';
+// The agent and the trainee read the same pages (2026-12-14).
+const PANEL_HEADS = 'Order|Restaurant|Type|Amount|Status|Latest score|History|Training';
 const STAFF_HEADS = 'Order|Store|Type|Total Amount|Training|Results';
 // Extra attempts on the fixture order, written straight to the test database (finishing `minutes` from now)
 // to play several tries without several calls; removed again by dropAdded().
@@ -140,7 +144,7 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     {
         let s = await signIn(browser, '__kf_e2e_tr_mirror_conflict_role__');
         let sb = await sidebar(s.p);
-        check('Order58 says active trainee, local table says disabled agent → signs in as a Trainee', pathOf(s.p) === '/agent/ai-training' && sb.role === 'Trainee' && sb.items === 'AI Order Training|Testing Results' && sb.brand === 'Trainee Panel', pathOf(s.p) + ' ' + JSON.stringify(sb));
+        check('Order58 says active trainee, local table says disabled agent → signs in as a Trainee', pathOf(s.p) === '/agent/ai-training' && sb.role === 'Trainee' && sb.items === 'AI Order Training|My Training Results' && sb.brand === 'Trainee Panel', pathOf(s.p) + ' ' + JSON.stringify(sb));
         await go(s.p, '/agent/ai-training?store=' + S);
         check('…and AI Order Training works for them — the gate does not read the local table', !!(await s.p.$('form[action$="/' + O + '/train"]')));
         check('…recorded as TRAINEE', (activity('__kf_e2e_tr_mirror_conflict_role__') || {}).type === 'TRAINEE');
@@ -174,15 +178,15 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     const trainee = await signIn(browser, '__kf_e2e_tr_trainee__');
     let p = trainee.p;
     let sb = await sidebar(p);
-    check('trainee sidebar: only AI Order Training and Testing Results, Trainee Panel, their name, role Trainee', sb.items === 'AI Order Training|Testing Results' && sb.brand === 'Trainee Panel' && sb.role === 'Trainee' && sb.name === 'E2E Trainee', JSON.stringify(sb));
+    check('trainee sidebar: only AI Order Training and My Training Results, Trainee Panel, their name, role Trainee', sb.items === 'AI Order Training|My Training Results' && sb.brand === 'Trainee Panel' && sb.role === 'Trainee' && sb.name === 'E2E Trainee', JSON.stringify(sb));
     {
         // Last Order Result before any training is completed: a clean empty state that leads back.
         const r = await go(p, '/agent/ai-training/last-result');
         const empty = await p.evaluate(() => ({ text: (document.querySelector('[data-aot-last-empty]') || {}).textContent || '', back: (document.querySelector('[data-aot-last-empty] a') || {}).getAttribute ? document.querySelector('[data-aot-last-empty] a').getAttribute('href') : '', active: (document.querySelector('.sidebar__link--active') || {}).textContent || '' }));
-        check('the old Last Order Result address still answers (empty state, a way back), and lights Testing Results', r.status === 200 && empty.text.includes('No completed training results yet.') && empty.back === '/agent/ai-training' && empty.active.includes('Testing Results'), JSON.stringify(empty).slice(0, 160));
+        check('the old Last Order Result address still answers (empty state, a way back), and lights Testing Results', r.status === 200 && empty.text.includes('No completed training results yet.') && empty.back === '/agent/ai-training' && empty.active.includes('My Training Results'), JSON.stringify(empty).slice(0, 160));
         const t = await go(p, '/agent/ai-training/testing-results');
         const tr = await p.evaluate(() => ({ empty: (document.querySelector('[data-aot-results-empty]') || {}).textContent || '', avg: (document.querySelector('[data-aot-average-value]') || {}).textContent || '', rows: document.querySelectorAll('[data-aot-result-row]').length, active: (document.querySelector('.sidebar__link--active') || {}).textContent || '' }));
-        check('Testing Results with nothing completed: the empty state, Average Call Time 00:00, the menu entry active', t.status === 200 && tr.empty.includes('No completed training results yet.') && tr.avg.trim() === '00:00' && tr.rows === 0 && tr.active.includes('Testing Results'), JSON.stringify(tr));
+        check('Testing Results with nothing completed: the empty state, Average Call Time 00:00, the menu entry active', t.status === 200 && tr.empty.includes('No completed training results yet.') && tr.avg.trim() === '00:00' && tr.rows === 0 && tr.active.includes('My Training Results'), JSON.stringify(tr));
     }
     const refused = ['/', '/knowledge-bases', '/admin/order58/stores', '/admin/order58/store-chat', '/admin/rule-chat', '/admin/order58/rules/readiness', '/admin/reports/chat',
         '/admin/openai-usage', '/admin/order58/agents', '/admin/order58/call-recordings', '/admin/order58/recent-calls', '/audio-to-text', '/order-testing', '/order-testing/store/' + S,
@@ -255,7 +259,7 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     {
         const r = await go(p, '/agent/ai-training/last-result');
         const page = await p.evaluate(() => ({ receipt: (document.querySelector('a[href$="/receipt"]') || {}).getAttribute ? document.querySelector('a[href$="/receipt"]').getAttribute('href') : '', books: !!document.querySelector('.ot-books .ot-book--original') && !!document.querySelector('.ot-books .ot-book--demo'), score: (document.querySelector('.ot-score__value') || {}).textContent || '', active: (document.querySelector('.sidebar__link--active') || {}).textContent || '' }));
-        check('the old Last Order Result address still opens their latest completed result (same page and score)', r.status === 200 && page.books && page.receipt.endsWith('/agent/ai-training/attempt/' + mine + '/receipt') && page.score.trim() === stored + '%' && page.active.includes('Testing Results'), JSON.stringify(page));
+        check('the old Last Order Result address still opens their latest completed result (same page and score)', r.status === 200 && page.books && page.receipt.endsWith('/agent/ai-training/attempt/' + mine + '/receipt') && page.score.trim() === stored + '%' && page.active.includes('My Training Results'), JSON.stringify(page));
         const other = await go(agent.p, '/agent/ai-training/last-result');
         check('…and only ever their own: the agent (no completed training) gets the empty state, never the trainee\'s result', other.status === 200 && (await text(agent.p)).includes('No completed training results yet.') && !(await agent.p.$('.ot-books')));
     }
@@ -264,12 +268,12 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
         await go(p, '/agent/ai-training/testing-results');
         const calls = Number(sql("SELECT IFNULL(call_seconds, 0) FROM ai_training_attempts WHERE public_id='" + mine + "'"));
         const want = String(Math.floor(calls / 60)).padStart(2, '0') + ':' + String(calls % 60).padStart(2, '0');
-        const tr = await p.evaluate(() => ({ head: [...document.querySelectorAll('[data-aot-testing-results] thead th')].map((th) => th.textContent.trim()).join('|'), rows: [...document.querySelectorAll('[data-aot-result-row]')].map((r) => r.getAttribute('data-aot-result-row')), groups: document.querySelectorAll('[data-aot-result-group]').length, order: (document.querySelector('[data-aot-result-group] td[data-label="Order No."]') || {}).textContent || '', score: (document.querySelector('[data-aot-result-score]') || {}).textContent || '', avg: (document.querySelector('[data-aot-average-value]') || {}).textContent || '', date: (document.querySelector('[data-aot-result-date]') || {}).textContent || '', total: (document.querySelector('[data-aot-result-total]') || {}).textContent || '' }));
+        const tr = await p.evaluate(() => ({ head: [...document.querySelectorAll('[data-aot-testing-results] thead th')].map((th) => th.textContent.trim()).join('|'), rows: [...document.querySelectorAll('[data-aot-result-row]')].map((r) => r.getAttribute('data-aot-result-row')), groups: document.querySelectorAll('[data-aot-result-group]').length, order: (document.querySelector('[data-aot-result-group] td[data-label="Order"]') || {}).textContent || '', score: (document.querySelector('[data-aot-result-score]') || {}).textContent || '', avg: (document.querySelector('[data-aot-average-value]') || {}).textContent || '', date: (document.querySelector('[data-aot-result-date]') || {}).textContent || '', total: (document.querySelector('[data-aot-result-total]') || {}).textContent || '' }));
         const demoTotal = sql("SELECT IFNULL(d.total_amount, '') FROM ai_training_attempts a JOIN order_testing_demo_orders d ON d.id = a.demo_order_id WHERE a.public_id='" + mine + "'");
         check('Total Amount is that attempt\'s own Practice Order total (two decimals), not the original order\'s', demoTotal === '' ? tr.total.trim() === '—' : tr.total.trim() === '$' + Number(demoTotal).toFixed(2), tr.total + ' vs ' + demoTotal);
-        check('Testing Results lists their own completed attempt (never the agent\'s): Order No., Store, Score, Total Amount, Call Time, Practice Date & Time, View Details', tr.head === 'Order No.|Store|Score|Total Amount|Call Time|Practice Date & Time|View Details' && tr.rows.length === 1 && tr.rows[0] === mine && !tr.rows.includes(agentAttempt) && tr.groups === 1 && tr.order.includes('#' + O) && tr.score.trim() === stored + '%' && / UTC$/.test(tr.date.trim()), JSON.stringify(tr));
+        check('My Training Results lists their own completed attempt (never the agent\'s): order, restaurant, score, call time, their total, when, details', tr.head === 'Order|Restaurant|Score|Call time|Your total|Practiced|Details' && tr.rows.length === 1 && tr.rows[0] === mine && !tr.rows.includes(agentAttempt) && tr.groups === 1 && tr.order.includes('#' + O) && tr.score.trim() === stored + '%' && / UTC$/.test(tr.date.trim()), JSON.stringify(tr));
         // Owner, 2026-12-10: the original order's total is no longer printed under the order number (Total Amount stays).
-        const orderCell = await p.evaluate((id) => (document.querySelector('[data-aot-result-row="' + id + '"] [data-label="Order No."]') || {}).textContent || '', mine);
+        const orderCell = await p.evaluate((id) => (document.querySelector('[data-aot-result-row="' + id + '"] [data-label="Order"]') || {}).textContent || '', mine);
         check('the Order No. cell shows the number (and attempt count) only — no "Order total" line under it', /#\d+/.test(orderCell) && !/Order total/i.test(orderCell) && !(await p.$('[data-aot-order-total]')), orderCell.replace(/\s+/g, ' ').trim());
         check('the Average Call Time is that attempt\'s recorded call time', calls === 0 ? tr.avg.trim() === '00:00' : tr.avg.trim() === want, tr.avg + ' vs ' + want);
         await p.click('[data-aot-result-row="' + mine + '"] [data-aot-result-open]');
@@ -287,13 +291,75 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     check('…nor the Manage Orders comparison or receipt of the same Practice Order', (await go(p, '/order-testing/store/' + S + '/order/' + O + '/demo/' + fx.demoId)).path === '/agent/ai-training' && (await go(p, '/order-testing/store/' + S + '/order/' + O + '/demo/' + fx.demoId + '/receipt')).path === '/agent/ai-training');
     const own = await go(agent.p, '/agent/ai-training/attempt/' + agentAttempt + '/receipt');
     check('an incomplete attempt\'s receipt says it is not available yet', own.status === 200 && (await text(agent.p)).includes('available once this training is completed'));
+    console.log('4a. The Trainee Panel — status tabs, filters, summary and what to check:');
+    {
+        const tabs = () => p.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-tr-tab]')].map((a) => [a.getAttribute('data-tr-tab'), Number(a.querySelector('.tr-tabs__count').textContent.replace(/\D/g, ''))])));
+        const rows = () => p.evaluate(() => [...document.querySelectorAll('.tr-table tbody tr')].map((tr) => (tr.querySelector('td').textContent.match(/#(\d+)/) || [])[1]));
+        await go(p, '/agent/ai-training?store=' + S);
+        let c = await tabs();
+        check('the status tabs count their own orders: one, completed', c.all === 1 && c.completed === 1 && c.not_started === 0 && c.in_progress === 0 && c.cancelled === undefined, JSON.stringify(c));
+        const stats = await p.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-tr-stat]')].map((e) => [e.getAttribute('data-tr-stat'), e.textContent.trim()])));
+        check('the summary is their own training so far: one completed, its score, nothing unfinished', stats.trainings === '1' && stats.score === stored + '%' && stats.unfinished === undefined, JSON.stringify(stats));
+        await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle0' }), p.click('[data-tr-tab="completed"]')]);
+        check('the Completed tab lists it and keeps the other filter', (await rows()).join() === String(O) && /training=completed/.test(p.url()) && new URL(p.url()).searchParams.get('store') === String(S) && (await p.$eval('[data-tr-tab="completed"]', (e) => e.getAttribute('aria-current'))) === 'page', p.url());
+        await go(p, '/agent/ai-training?training=not_started&store=' + S);
+        check('the Not Started tab is empty and says why, with a way on', (await rows()).length === 0 && /No orders match these filters/.test(await text(p)) && !!(await p.$('[data-tr-empty] a')));
+        await go(p, '/agent/ai-training?training=bogus&store=' + S);
+        check('an unknown status is no filter', (await rows()).join() === String(O));
+        // A filter typed into the form keeps the tab; its chip removes only itself; Clear keeps the tab.
+        await go(p, '/agent/ai-training?training=completed');
+        await p.type('#aot-filter-order', String(O));
+        await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle0' }), p.click('[data-aot-filters] button[type="submit"]')]);
+        let q = new URL(p.url()).searchParams;
+        check('searching an order number keeps the chosen status', q.get('training') === 'completed' && q.get('order') === String(O) && (await rows()).join() === String(O), p.url());
+        const chip = await p.$eval('.tr-chip', (e) => e.getAttribute('aria-label') + ' → ' + e.getAttribute('href'));
+        await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle0' }), p.click('[data-tr-clear]')]);
+        q = new URL(p.url()).searchParams;
+        check('each filter in use is named with its own remove link, and Clear all keeps the status tab', /Remove filter: Order #/.test(chip) && !/order=/.test(chip) && q.get('training') === 'completed' && q.get('order') === null, chip + ' / ' + p.url());
+        const others = sql('SELECT COUNT(*) FROM ai_training_attempts WHERE public_id=\'' + agentAttempt + "' AND call_started_at IS NOT NULL");
+        check('another person\'s unfinished training on the same order is not theirs', others === '1' && (await (async () => { await go(p, '/agent/ai-training?training=in_progress&store=' + S); return rows(); })()).length === 0);
+        await go(p, '/agent/ai-training/attempt/' + mine + '/result');
+        const found = await p.evaluate(() => { const s = document.querySelector('[data-tr-findings]'); return s ? { n: s.getAttribute('data-tr-findings'), text: s.innerText.replace(/\s+/g, ' ') } : null; });
+        check('their result opens with what to check, in words: the product they missed', found !== null && found.n === '1' && /Missed/.test(found.text) && /is not on your order/.test(found.text), JSON.stringify(found));
+        await go(p, '/agent/ai-training/testing-results?order=' + O);
+        const hit = await p.$$eval('[data-aot-result-row]', (r) => r.length);
+        await go(p, '/agent/ai-training/testing-results?order=999999');
+        check('My Training Results can be searched by order number', hit === 1 && (await p.$$eval('[data-aot-result-row]', (r) => r.length)) === 0 && /No completed training on order #999999/.test(await text(p)));
+        // The agent reads the same pages: the same tabs, filters and summary about THEIR attempts, in the Agent Panel.
+        const look = (q) => q.evaluate(() => ({
+            listing: !!document.querySelector('[data-tr-listing]'),
+            page: !!document.querySelector('.main.tr-panel'),
+            shell: !!document.querySelector('.app--trainee'),
+            h1: (document.querySelector('h1') || { textContent: '' }).textContent.trim(),
+            loaded: [...document.querySelectorAll('link[rel=stylesheet], script[src]')].filter((e) => /training-panel/.test(e.href || e.src)).length,
+            icons: document.querySelectorAll('svg.sidebar__link-icon').length,
+        }));
+        await go(agent.p, '/agent/ai-training?store=' + S);
+        const al = await look(agent.p);
+        check('an agent reads the same listing inside the unchanged Agent Panel sidebar', al.listing && al.page && al.loaded === 2 && !al.shell && al.icons === 0, JSON.stringify(al));
+        const buttons = await agent.p.$$eval('button, .btn', (x) => x.map((e) => e.textContent.trim()).join('|'));
+        check('…with no Sync button and no reports button', !/Sync|Reports/.test(buttons), buttons);
+        await go(agent.p, '/agent/ai-training?training=completed&store=' + S);
+        const doneTab = await agent.p.$eval('[data-tr-tab="completed"]', (e) => e.getAttribute('aria-current') + e.querySelector('.tr-tabs__count').textContent);
+        check('…and the status tabs count and filter their own attempts, never the trainee\'s', (await agent.p.$$('form[action$="/' + O + '/train"]')).length === 0 && doneTab === 'page0', doneTab);
+        await go(agent.p, '/agent/ai-training/testing-results');
+        const ar = await look(agent.p);
+        check('the agent\'s results page keeps its name from their menu: Testing Results', ar.h1 === 'Testing Results' && ar.page && !ar.shell, JSON.stringify(ar));
+        const elsewhere = [];
+        for (const u of ['/agent', '/agent/rule-chat', '/agent/rule-chat/rules', '/agent/practice-orders']) {
+            await go(agent.p, u);
+            const x = await look(agent.p);
+            if (x.page || x.loaded !== 0) { elsewhere.push(u); }
+        }
+        check('no other Agent Panel page loads the training pages\' look', elsewhere.length === 0, elsewhere.join(', '));
+    }
     console.log('4b. The listing — month and day under the number, and the reader\'s own latest score:');
     let L = await listing(p, '/agent/ai-training');
-    check('trainee listing: no Order Date, Practice Status or Practice Order column; Score and Call Time right before Results', L.heads === AGENT_HEADS, L.heads);
+    check('trainee listing: the training panel\'s columns, the order\'s status and the next action', L.heads === PANEL_HEADS && L.status === 'Completed' && L.button === 'Train Again', L.heads + ' / ' + L.status + ' / ' + L.button);
     check('…the order\'s month and day under its number — no year, time or timezone', L.date === DAY && L.number === '#' + O + ' ' + DAY && !/\d{4}|:|\b[A-Z]{3}\b/.test(L.date), L.number);
     check('…a single completed attempt shows its stored score; Results reads View Results (1)', L.score === stored + '%' && L.results === 'View Results (1)', L.score + ' vs ' + stored + ', ' + L.results);
     L = await listing(agent.p, '/agent/ai-training');
-    check('an agent whose only attempt is unfinished sees — (never the trainee\'s score)', L.heads === AGENT_HEADS && L.score === '—', L.score);
+    check('an agent whose only attempt is unfinished sees — (never the trainee\'s score)', L.heads === PANEL_HEADS && L.score === '—', L.score);
     const T = id('__kf_e2e_tr_trainee__');
     addAttempt('TRAINEE', T, 'COMPLETED', 99.5, -60);
     L = await listing(p, '/agent/ai-training');
@@ -318,7 +384,7 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     L = await listing(p, '/agent/ai-training');
     check('a valid zero score shows as 0%', L.score === '0%', L.score);
     L = await listing(agent.p, '/agent/ai-training');
-    check('the agent still sees only their own: — (score and call time)', L.score === '—' && L.time === '—', L.score + ' / ' + L.time);
+    check('the agent still sees only their own: — and no call time', L.score === '—' && L.time === null, L.score + ' / ' + L.time);
     dropAdded();
     await go(p, '/agent/ai-training');
     await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle0' }), p.click('.sidebar__logout button')]);
@@ -372,13 +438,16 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
         check('their trainee-era attempt is still listed as theirs', theirs.includes(traineeEra));
         const P = id('__kf_e2e_tr_promoted__');
         L = await listing(s.p, '/agent/ai-training');
-        check('the Score column: — while their only attempt is unfinished', L.heads === AGENT_HEADS && L.score === '—', L.score);
+        check('the Score column: — while their only attempt is unfinished', L.heads === PANEL_HEADS && L.score === '—', L.score);
         addAttempt('TRAINEE', P, 'COMPLETED', 42.5, 1);
         L = await listing(s.p, '/agent/ai-training');
         check('…a trainee-era score is still theirs after becoming an agent', L.score === '42.5%', L.score);
         addAttempt('AGENT', P, 'COMPLETED', 88, 2);
         L = await listing(s.p, '/agent/ai-training');
         check('…and a later agent-era score replaces it', L.score === '88%', L.score);
+        await go(s.p, '/agent/ai-training/order/original/' + S + '/' + O + '/results');
+        const madeAs = await s.p.$$eval('[data-tr-role]', (x) => [...new Set(x.map((e) => e.textContent.trim()))].sort().join('|'));
+        check('…and their attempts say which role each was made in', madeAs === 'as Agent|as Trainee', madeAs);
         L = await listing(agent.p, '/agent/ai-training');
         check('…while another agent still sees —', L.score === '—', L.score);
         dropAdded();

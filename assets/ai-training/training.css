@@ -29,21 +29,13 @@
 .aot-list { container-type: inline-size; container-name: aot-list; }
 .aot-table { width: 100%; table-layout: fixed; }
 .aot-table th, .aot-table td { vertical-align: middle; }
-/* Five columns on the staff mount; the agent mount adds Score and Call Time before Results. Each set is 100%. */
+/* The staff listing's columns: 100% together. */
 .aot-col-order { width: 15%; }
 .aot-col-store { width: 26%; }
 .aot-col-type { width: 11%; }
 .aot-col-total { width: 12%; }
 .aot-col-train { width: 19%; }
 .aot-col-results { width: 17%; }
-.aot-table--scored .aot-col-order { width: 13%; }
-.aot-table--scored .aot-col-store { width: 19%; }
-.aot-table--scored .aot-col-type { width: 9%; }
-.aot-table--scored .aot-col-total { width: 10%; }
-.aot-table--scored .aot-col-train { width: 17%; }
-.aot-table--scored .aot-col-score { width: 8%; }
-.aot-table--scored .aot-col-time { width: 10%; }
-.aot-table--scored .aot-col-results { width: 14%; }
 .aot-amount { font-variant-numeric: tabular-nums; }
 .aot-train-cell .aot-stage { margin-left: 0; }
 /*
@@ -357,11 +349,7 @@ body.aot-pip {
 .aot-last-empty { padding: 1.5rem 1.25rem; }
 .aot-last-empty__text { margin: 0 0 .35rem; font-size: 1.05rem; font-weight: 600; }
 
-/* Testing Results (Agent and Trainee panels): the Average Call Time card, order groups, and the View Details dialog. */
-.aot-average { display: flex; align-items: baseline; flex-wrap: wrap; gap: .35rem 1rem; margin-bottom: 1rem; }
-.aot-average__label { font-size: .85rem; font-weight: 600; color: var(--text-muted); }
-.aot-average__value { font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
-.aot-average__note { font-size: .8rem; color: var(--text-muted); }
+/* Testing Results (Agent and Trainee panels): order groups, and the View Details dialog. */
 .aot-testing-results__group + .aot-testing-results__group { border-top: 2px solid var(--border-strong); }
 .aot-testing-results td[rowspan] { vertical-align: top; }
 .aot-testing-results__count { display: block; margin-top: .2rem; font-size: .75rem; font-weight: 500; color: var(--text-muted); }

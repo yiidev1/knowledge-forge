@@ -322,7 +322,7 @@ async function expiryRun(browser) {
     let b = await banner(p);
     check('the banner: Impersonation Mode — logged in as the trainee (Trainee), with Return to Admin', b && /Impersonation Mode — You are currently logged in as __kf_e2e_tr_trainee__ \(Trainee\)/.test(b.text) && b.ret, b && b.text);
     sb = await sidebar(p);
-    check('the Trainee Panel: only AI Order Training and Testing Results', sb.brand === 'Trainee Panel' && sb.items === 'AI Order Training|Testing Results' && sb.role === 'Trainee' && sb.name === 'E2E Trainee', JSON.stringify(sb));
+    check('the Trainee Panel: only AI Order Training and My Training Results', sb.brand === 'Trainee Panel' && sb.items === 'AI Order Training|My Training Results' && sb.role === 'Trainee' && sb.name === 'E2E Trainee', JSON.stringify(sb));
     await shot(p, 'um-trainee-panel');
     const traineeDone = sql("SELECT public_id FROM ai_training_attempts WHERE actor_type='TRAINEE' AND status='COMPLETED' AND actor_id=" + id('__kf_e2e_tr_trainee__') + ' ORDER BY id LIMIT 1');
     const agentOpen = sql("SELECT public_id FROM ai_training_attempts WHERE actor_type='AGENT' AND actor_id=" + id('__kf_e2e_tr_agent__') + ' ORDER BY id LIMIT 1');

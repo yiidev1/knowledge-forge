@@ -86,6 +86,37 @@ final class TestingResultsTest extends Unit
         self::assertSame([99.0], array_column($theirs['groups'][0]['attempts'], 'score'));
     }
 
+    /** The Trainee Panel's order-number search: that number's groups only, on every store that has it. */
+    public function testResultsCanBeNarrowedToOneOrderNumber(): void
+    {
+        $this->completed(self::STORE, 51, 'TRAINEE', self::PERSON, 50.0, 60);
+        $this->completed(self::OTHER_STORE, 51, 'TRAINEE', self::PERSON, 60.0, 60);
+        $this->completed(self::STORE, 61, 'TRAINEE', self::PERSON, 70.0, 60);
+        $this->completed(self::STORE, 71, 'TRAINEE', self::SOMEBODY_ELSE, 80.0, 60);
+
+        $page = $this->repo->testingResults(['TRAINEE'], self::PERSON, null, 1, 25, 51);
+        self::assertSame(2, $page['total']);
+        self::assertSame([51, 51], array_column($page['groups'], 'sourceOrderId'));
+        self::assertSame(0, $this->repo->testingResults(['TRAINEE'], self::PERSON, null, 1, 25, 71)['total'], "somebody else's order");
+    }
+
+    /** The figures above the trainee's lists: their own completed trainings, and the orders they left unfinished. */
+    public function testTheSummaryIsTheirOwnTrainingSoFar(): void
+    {
+        self::assertSame(['trainings' => 0, 'averageScore' => null, 'averageCallSeconds' => null, 'unfinished' => 0], $this->repo->summaryFor(['TRAINEE'], self::PERSON, null));
+
+        $this->completed(self::STORE, 1, 'TRAINEE', self::PERSON, 80.0, 100);
+        $this->completed(self::STORE, 1, 'AGENT', self::PERSON, 91.5, 200);
+        $this->completed(self::STORE, 2, 'TRAINEE', self::PERSON, 100.0, null);
+        $this->completed(self::STORE, 3, 'TRAINEE', self::SOMEBODY_ELSE, 10.0, 900);
+        $this->insert(self::STORE, 4, 'TRAINEE', self::PERSON, 'CANCELLED');
+        $this->insert(self::STORE, 5, 'TRAINEE', self::PERSON, 'OPEN');       // opened, never called: not unfinished work
+        $this->insert(self::STORE, 6, 'TRAINEE', self::PERSON, 'AWAITING');
+        $this->connection->createCommand()->update('{{%ai_training_attempts}}', ['call_started_at' => '2026-12-08 10:00:00'], ['account_id' => self::STORE, 'source_order_id' => [4, 6]])->execute();
+
+        self::assertSame(['trainings' => 3, 'averageScore' => 90.5, 'averageCallSeconds' => 150, 'unfinished' => 1], $this->repo->summaryFor(['AGENT', 'TRAINEE'], self::PERSON, null));
+    }
+
     /** A page is a page of order groups: an order's attempts never split across pages. */
     public function testPagesAreOrderGroups(): void
     {

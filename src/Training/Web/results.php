@@ -12,7 +12,8 @@ use Yiisoft\Html\Html;
 use Yiisoft\Router\UrlGeneratorInterface;
 
 /**
- * Every training attempt on one order that the reader may see (an agent: their own only).
+ * Every training attempt on one order, for administrators and operation users (agents and trainees read
+ * `panel/results.php`, their own attempts only).
  *
  * @var Yiisoft\View\WebView $this
  * @var Yiisoft\Assets\AssetManager $assetManager

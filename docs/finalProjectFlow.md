@@ -1362,7 +1362,7 @@ stay 404 by their own URLs (`visible()`, unchanged).
 
 **Testing Results (2026-12-09, replaces the Last Order Result menu entry).** The agent and trainee sidebar entry is now
 **Testing Results** (route `agent.ai-training.testing-results`, `ResultsController::testing()`, view
-`testing-results.php`); the old `agent.ai-training.last-result` address still works and lights the same entry. The
+`panel/testing-results.php`); the old `agent.ai-training.last-result` address still works and lights the same entry. The
 page lists the signed-in person's OWN results — the same rule as Last Order Result (`COMPLETED`, Practice Order
 linked, `finished_at` set, effective identity via `AttemptOwnership`, store in the practice scope via
 `PracticeStoreScope::storeSql`) applied in SQL — one group per order practised (source + store + order number,
@@ -2034,6 +2034,59 @@ attempt 1 not recorded, attempt 2 recorded from the line opening with both voice
 speaker volume at 0, the administrator's Listen, players and stream, the trainee refused) and
 `tests/E2E/ai-training-recording-gemini.js` (the same with a local Gemini Live stand-in: the AI customer's 24 kHz PCM
 still recorded with the trainee's volume at 0). Live-provider recording was not exercised (paid).
+
+<a id="sec-trainee-panel"></a>
+### 4.21 The Agent and Trainee Panels' training pages (added 2026-12-14)
+
+**Why.** Owner request: the training pages read like an administration table; somebody new should know what to do next
+without help. Built for the Trainee Panel, then applied to the Agent Panel's AI Order Training and Testing Results the
+same day. Presentation only — training, scoring, recordings, routes, permissions and the database are unchanged.
+
+**Who sees it.** `TrainingPanel::applies()`: the agent mount, read by an agent or a trainee (the effective identity, so
+Login as User on either shows it too). Administrators and operation users keep the staff pages.
+
+| Page | Agent and trainee | Administrator and operation (`/ai-training…`) |
+|---|---|---|
+| `/agent/ai-training` | `src/Training/Web/panel/index.php` | `index.php` |
+| `/agent/ai-training/testing-results` | `panel/testing-results.php` | — (the page exists on the agent mount only) |
+| `/agent/ai-training/order/…/results` | `panel/results.php` | `results.php` |
+| `/agent/ai-training/attempt/…/result` | `result.php` with plain wording and `panel/_findings.php` | `result.php` |
+
+**What differs by role.**
+
+| | Administrator | Operation | Agent | Trainee |
+|---|---|---|---|---|
+| Restaurants | all | all | practice scope | practice scope |
+| Sync buttons | yes | yes | no | no |
+| View Training Reports, recordings | yes | no | no | no |
+| Attempts shown | everybody's | everybody's | their own | their own |
+| Status tabs, summary, What to check | no | no | yes | yes |
+| Results page in the menu | — | — | Testing Results | My Training Results |
+| Rest of the panel | everything | Order Testing | Store Chat, Rule Chat, Rule list, Practice Orders | nothing else |
+
+- **Look:** `assets/training-panel/` (`App\Agent\Web\Layout\TrainingPanelAsset`), registered by the agent layout and the
+  result dialog's layout where `appliesTo()` says so: an agent's `agent.ai-training…` pages, and a trainee's pages. The page
+  is scoped to `.tr-panel` (the main column), the trainee's sidebar to `.app--trainee`, the floating window to
+  `body.aot-pip`; an agent's sidebar and every other Agent Panel page are untouched.
+- **Status tabs** (`?training=not_started|in_progress|completed|cancelled`): `TrainingProgress` is the listing's own reading
+  of the person's attempts (`trainingStatesFor()`) in four words; `DbTrainingOrderReader` filters and counts by it in SQL
+  (read-only, the signed-in person's attempts only). An opened session without a call counts for nothing, so an order
+  completed before stays Completed. On the staff pages the parameter does nothing.
+- **Summary:** `summaryFor()` — completed trainings, their average score and call time, and started, unfinished orders.
+- **What to check** on a result: `ResultFindings` lists the rows the comparison below already marks and the score counts;
+  it decides nothing itself, and is left out when the items could not be compared.
+- **Both roles:** somebody who trained as a trainee and later became an agent sees both histories as one, and their
+  attempts list says which role each attempt was made in.
+- **During a call:** `training-panel.js` reads the floating panel's own attributes to mark the current step and to show one
+  "what next" line in that window. `call-panel.js` is unchanged; a row keeps its hooks (`data-aot-train`,
+  `data-aot-train-label`, `data-aot-stage`, `data-aot-score`).
+- **Removed (2026-12-14):** the old `testing-results.php`, the Score and Call Time columns of `index.php` (now the staff
+  listing only) and the styles only they used. `results.php` had no agent-only markup.
+- **The receipt** (`receipt.php`) keeps the skin it shares with Manage Orders (`receipt.css`, unchanged). On these two
+  panels `training-panel.css` makes its verdict buttons and small grey text readable in both themes, on screen only: the
+  printed receipt, Manage Orders and the Agent Panel's Practice Orders receipt are as before.
+- **Tests:** `TrainingPanelTest`, `TrainingOrderReaderTest::testTheStatusFilterMatchesTheListingsOwnStates`,
+  `TestingResultsTest`, and sections 3–4b and 6 of `tests/E2E/ai-training-trainee.js`.
 
 ## 5. Module reference
 
@@ -14268,6 +14321,8 @@ The same five steps work for every screen: **URL → `routes.php` → `Web/*/Act
 | 2026-12-10 | working tree on `8ffbdc7` (uncommitted) | Generated by Claude Code for the project owner | AI Order Training [§4.18](#aot-no-early-hangup): call ending like a real call (`EndCallContext`: Practice Order in, the employee ending the call, or a wrap-up with the whole order said / the customer's one objection; otherwise one check, the next request final; the Gemini-only hold removed; the page waits up to 3 s for the employee's transcript); Finish Training always ends a live call; prompts `…-2026-12-10.6`; `wait_for_typing` Gemini-only (`AI_TRAINING_TYPING_PAUSE_MS`, new, 3000), removed for OpenAI after live tests; unfilled `{0}` option placeholders kept out of the order facts. Live rounds 4–6 (31 paid calls). No migration. |
 | 2026-12-10 | working tree on `8ffbdc7` (uncommitted) | Generated by Claude Code for the project owner | Testing Results (agent and trainee panels, `src/Training/Web/testing-results.php`): the original order's "Order total" line under the order number is no longer shown (owner request; the Total Amount column, the order number and the attempt count are unchanged; the Total Amount tooltip no longer points to it). Presentation only — no query, calculation or data change. |
 | 2026-12-10 | working tree on `fec38a3` (uncommitted) | Generated by Claude Code for the project owner | AI Order Training [§4.20](#sec-ai-training-recordings): training call recordings — every Nth attempt of each person (agents and trainees as one), counted atomically when the first call connects, both sides recorded in the browser from the call's own streams and uploaded in parts, private files with metadata rows, an administrator-only Recording column, filter, result-page player and protected stream; settings `AI_TRAINING_RECORDING_*`; migration `M261210200000CreateTrainingCallRecordings`; prune command `kf:ai-training:recordings:prune`. Gemini's audio is recorded before the trainee's volume (`transport.recordStream`); a recording its page never closed is closed as partial (remuxed) when an administrator opens it. |
+| 2026-12-14 | working tree on `b3d80fc` (uncommitted) | Generated by Claude Code for the project owner | The Agent and Trainee Panels' training pages [§4.21](#sec-trainee-panel): shared templates, stylesheet and script for the AI Order Training list, Testing Results / My Training Results, an order's attempts and the result; read-only status filter (`?training=`), summary figures and an order-number search on results. Administrator, operation and every other Agent Panel page unchanged. No migration, no setting. |
+| 2026-12-14 | working tree on `b3d80fc` (uncommitted) | Generated by Claude Code for the project owner | Agent and Trainee training pages [§4.21](#sec-trainee-panel): the unused agent template, listing columns and styles removed; the training receipt's verdict buttons and small grey text made readable in both themes. No other panel changed. No migration, no setting. |
 
 ### 16.1 How to keep this document current
 

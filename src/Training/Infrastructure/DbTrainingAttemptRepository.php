@@ -777,15 +777,20 @@ final readonly class DbTrainingAttemptRepository
      * @param string|list<string> $actorType
      * @param string|null $scopeSql an extra condition on the store row `s` (`order58_stores`), e.g. the agent
      *                              practice scope; null for none
+     * @param int|null $orderNumber only this order number's group(s); null for every order
      *
      * Amounts, as stored: each group's ORIGINAL order total (`orderTotal`, from the source it was trained on) and each
      * attempt's own Practice Order total (`totalAmount`) — two different figures, never mixed.
      *
      * @return array{total: int, groups: list<array{source: string, accountId: int, sourceOrderId: int, storeName: string, orderTotal: ?string, attempts: list<array{attemptId: string, score: ?float, callSeconds: ?int, practicedAt: DateTimeImmutable, totalAmount: ?string}>}>}
      */
-    public function testingResults(string|array $actorType, int $actorId, ?string $scopeSql, int $page, int $perPage): array
+    public function testingResults(string|array $actorType, int $actorId, ?string $scopeSql, int $page, int $perPage, ?int $orderNumber = null): array
     {
         [$where, $params] = $this->resultsWhere($actorType, $actorId, $scopeSql);
+        if ($orderNumber !== null) {
+            $where .= ' AND a.source_order_id = :onlyOrder';
+            $params[':onlyOrder'] = $orderNumber;
+        }
         $from = ' FROM ' . self::TABLE . ' a LEFT JOIN {{%order58_stores}} s ON s.source_id = a.account_id WHERE ' . $where;
         $total = (int) $this->connection->createCommand(
             'SELECT COUNT(*) FROM (SELECT 1' . $from . ' GROUP BY a.source, a.account_id, a.source_order_id) g',
@@ -858,6 +863,39 @@ final readonly class DbTrainingAttemptRepository
     }
 
     /**
+     * The person's own training so far, for their training pages: how many trainings they completed, their average
+     * score and call time over exactly those (the trainings Testing Results lists), and how many orders they
+     * started and have not finished. Read-only; two small queries over the person's own rows.
+     *
+     * @param string|list<string> $actorType
+     *
+     * @return array{trainings: int, averageScore: ?float, averageCallSeconds: ?int, unfinished: int}
+     */
+    public function summaryFor(string|array $actorType, int $actorId, ?string $scopeSql): array
+    {
+        [$where, $params] = $this->resultsWhere($actorType, $actorId, $scopeSql);
+        $from = ' FROM ' . self::TABLE . ' a LEFT JOIN {{%order58_stores}} s ON s.source_id = a.account_id WHERE ';
+        $done = $this->connection->createCommand(
+            'SELECT COUNT(*) AS n, AVG(a.score) AS avg_score, AVG(IF(a.call_seconds > 0, a.call_seconds, NULL)) AS avg_seconds' . $from . $where,
+            $params,
+        )->queryOne();
+        [$own, $ownParams] = $this->ownWhere($actorType, $actorId, $scopeSql);
+        $open = $this->connection->createCommand(
+            'SELECT COUNT(DISTINCT a.source, a.account_id, a.source_order_id)' . $from . $own
+                . " AND a.status IN ('OPEN', 'AWAITING') AND a.call_started_at IS NOT NULL",
+            $ownParams,
+        )->queryScalar();
+        $row = is_array($done) ? $done : [];
+
+        return [
+            'trainings' => (int) ($row['n'] ?? 0),
+            'averageScore' => is_numeric($row['avg_score'] ?? null) ? round((float) $row['avg_score'], 1) : null,
+            'averageCallSeconds' => is_numeric($row['avg_seconds'] ?? null) ? (int) round((float) $row['avg_seconds']) : null,
+            'unfinished' => (int) $open,
+        ];
+    }
+
+    /**
      * Average Call Time over the same results: every completed, evaluated attempt (not every order) with a recorded
      * call time — the attempt's own `call_seconds`, i.e. all its calls together. Missing or zero times are left out.
      *
@@ -896,6 +934,20 @@ final readonly class DbTrainingAttemptRepository
      */
     private function resultsWhere(string|array $actorType, int $actorId, ?string $scopeSql): array
     {
+        [$where, $params] = $this->ownWhere($actorType, $actorId, $scopeSql);
+
+        return [$where . " AND a.status = 'COMPLETED' AND a.demo_order_id IS NOT NULL AND a.finished_at IS NOT NULL", $params];
+    }
+
+    /**
+     * The person's own attempts `a`, on a store `s` that passes the optional scope.
+     *
+     * @param string|list<string> $actorType
+     *
+     * @return array{0: string, 1: array<non-empty-string, int|string>}
+     */
+    private function ownWhere(string|array $actorType, int $actorId, ?string $scopeSql): array
+    {
         $types = is_string($actorType) ? [$actorType] : $actorType;
         $params = [':actor' => $actorId];
         $in = [];
@@ -903,8 +955,7 @@ final readonly class DbTrainingAttemptRepository
             $in[] = ':t' . $i;
             $params[':t' . $i] = $type;
         }
-        $where = 'a.actor_id = :actor AND a.actor_type IN (' . ($in === [] ? "''" : implode(', ', $in)) . ')'
-            . " AND a.status = 'COMPLETED' AND a.demo_order_id IS NOT NULL AND a.finished_at IS NOT NULL";
+        $where = 'a.actor_id = :actor AND a.actor_type IN (' . ($in === [] ? "''" : implode(', ', $in)) . ')';
 
         return [$scopeSql === null ? $where : $where . ' AND ' . $scopeSql, $params];
     }

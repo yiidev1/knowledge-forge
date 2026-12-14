@@ -17,5 +17,15 @@ interface TrainingOrderReaderInterface
 
     public function count(TrainingOrderQuery $query, bool $agentScope): int;
 
+    /**
+     * How many orders matching these filters (its own progress filter aside) each of one person's progresses
+     * covers. Orders the person never trained are "not started", so the four add up to {@see count()}.
+     *
+     * @param non-empty-list<string> $actorTypes
+     *
+     * @return array{not_started: int, in_progress: int, completed: int, cancelled: int}
+     */
+    public function progressCounts(TrainingOrderQuery $query, bool $agentScope, array $actorTypes, int $actorId): array;
+
     public function find(OrderSource $source, int $accountId, int $sourceOrderId, bool $agentScope): ?TrainingOrder;
 }

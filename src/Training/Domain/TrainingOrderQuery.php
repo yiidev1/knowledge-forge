@@ -37,6 +37,8 @@ final readonly class TrainingOrderQuery
         /** Unix seconds bounding the creation time, from the two dates in the application's timezone. */
         public ?int $createdFrom,
         public ?int $createdBefore,
+        /** The Agent and Trainee Panels' status filter; null everywhere else (it is not read from the request here). */
+        public ?TrainingProgressFilter $progress = null,
     ) {}
 
     /** @param array<array-key, mixed> $params */
@@ -75,6 +77,25 @@ final readonly class TrainingOrderQuery
             $this->perPage,
             $this->createdFrom,
             $this->createdBefore,
+            $this->progress,
+        );
+    }
+
+    /** The same filters, narrowed to the orders where one person stands at `$progress` (null: not narrowed). */
+    public function withProgress(?TrainingProgressFilter $progress): self
+    {
+        return new self(
+            $this->source,
+            $this->store,
+            $this->type,
+            $this->orderNumber,
+            $this->dateFrom,
+            $this->dateTo,
+            $this->page,
+            $this->perPage,
+            $this->createdFrom,
+            $this->createdBefore,
+            $progress,
         );
     }
 
@@ -98,6 +119,7 @@ final readonly class TrainingOrderQuery
             'order' => $this->orderNumber,
             'date_from' => $this->dateFrom,
             'date_to' => $this->dateTo,
+            'training' => $this->progress?->progress->value,
         ] as $key => $value) {
             if ($value !== null) {
                 $params[$key] = $value;

@@ -2,8 +2,11 @@
 
 declare(strict_types=1);
 
+use App\Agent\Application\CurrentAgent;
+use App\Agent\Web\Layout\TrainingPanelAsset;
 use App\Web\Shared\Layout\Admin\AdminAsset;
 use Yiisoft\Html\Html;
+use Yiisoft\Router\CurrentRoute;
 
 /**
  * The layout of a training result shown INSIDE the Testing Results dialog (`?embed=1`): the page's own content and
@@ -15,9 +18,16 @@ use Yiisoft\Html\Html;
  * @var Yiisoft\Assets\AssetManager $assetManager
  * @var string $content
  * @var Yiisoft\View\WebView $this
+ * @var CurrentAgent $currentAgent
+ * @var CurrentRoute $currentRoute
  */
 
 $assetManager->register(AdminAsset::class);
+// An agent's or a trainee's result looks the same inside the dialog as on its own page.
+$isTraining = TrainingPanelAsset::appliesTo($currentAgent->getOrNull(), $currentRoute->getName() ?? '');
+if ($isTraining) {
+    $assetManager->register(TrainingPanelAsset::class);
+}
 $this->addCssFiles($assetManager->getCssFiles());
 $this->addCssStrings($assetManager->getCssStrings());
 $this->addJsFiles($assetManager->getJsFiles());
@@ -35,7 +45,7 @@ $this->beginPage();
     <?php $this->head() ?>
 </head>
 
-<body class="aot-embedded">
+<body class="aot-embedded<?= $isTraining ? ' tr-panel' : '' ?>">
     <?php $this->beginBody() ?>
     <div class="content">
         <?= $content ?>

@@ -36,7 +36,9 @@ use function is_numeric;
 use function is_string;
 use function max;
 use function parse_str;
+use function preg_match;
 use function str_starts_with;
+use function trim;
 
 /**
  * Training results: every attempt on one order, and one attempt's receipt comparison.
@@ -196,14 +198,20 @@ final readonly class ResultsController
         $pageParam = $queryParams['page'] ?? null;
         $page = is_string($pageParam) && ctype_digit($pageParam) ? max(1, (int) $pageParam) : 1;
         $perPage = 25;
-        $results = $this->attempts->testingResults($types, $actorId, $scope, $page, $perPage);
+        // The list can be narrowed to one order number.
+        $orderParam = $queryParams['order'] ?? null;
+        $order = is_string($orderParam) && preg_match('/\A[1-9]\d{0,17}\z/', trim($orderParam)) === 1 ? (int) trim($orderParam) : null;
+        $results = $this->attempts->testingResults($types, $actorId, $scope, $page, $perPage, $order);
 
-        return $this->render('testing-results', [
+        return $this->render('panel/testing-results', [
             'groups' => $results['groups'],
             'total' => $results['total'],
             'page' => $page,
             'pageCount' => max(1, (int) ceil($results['total'] / $perPage)),
             'average' => $this->attempts->averageCallTime($types, $actorId, $scope),
+            'title' => TrainingPanel::resultsTitle($this->testActor),
+            'orderFilter' => $order,
+            'summary' => $this->attempts->summaryFor($types, $actorId, $scope),
         ]);
     }
 
@@ -222,6 +230,10 @@ final readonly class ResultsController
             'comparison' => $comparison,
             'score' => $comparison === null ? null : $this->scorer->score($comparison, $policy),
             'recordings' => $this->recordingsFor($attempt),
+            // The Agent and Trainee Panels' plain-words list of what differed, above the same comparison. Null elsewhere, and
+            // when the items could not be compared: nothing found would then read as "everything matches".
+            'findings' => $comparison === null || !$this->ownPanel() || !$comparison->itemsWereCompared() ? null : ResultFindings::from($comparison, $policy?->isUnified() ?? false),
+            'ownPanel' => $this->ownPanel(),
         ]);
     }
 
@@ -373,10 +385,21 @@ final readonly class ResultsController
     {
         $surface = $this->surface();
 
+        // The Agent and Trainee Panels' own attempts list; every other reader keeps the staff template.
+        if ($view === 'results' && $this->ownPanel()) {
+            $view = 'panel/results';
+        }
+
         return $this->viewRenderer
             ->withLayout($this->embedded() ? __DIR__ . '/embed-layout.php' : $surface->layout)
             ->render(__DIR__ . '/' . $view, $data + ['surface' => $surface])
             ->withStatus($status);
+    }
+
+    /** Read in the Agent or the Trainee Panel ({@see TrainingPanel}): the wording and layout, never the access. */
+    private function ownPanel(): bool
+    {
+        return TrainingPanel::applies($this->surface(), $this->testActor);
     }
 
     private function surface(): TrainingSurface

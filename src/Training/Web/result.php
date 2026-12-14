@@ -56,6 +56,8 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var OrderComparison|null $comparison
  * @var array{score: ?float, full: ComparisonScore, version: int}|null $score
  * @var bool $showSectionScores whether each section's own percentage is printed (ResultsController::SHOW_SECTION_SCORES)
+ * @var bool $ownPanel read in the Agent or the Trainee Panel: plain wording, and the way back to the training
+ * @var list<array{kind: 'missed'|'added'|'different', what: string, field: ?string, expected: ?string, entered: ?string}>|null $findings the Agent and Trainee Panels only: what differed, in words (null for every other reader, and when the items could not be compared)
  * @var list<array{call: int, status: string, seconds: ?int, startedAt: DateTimeImmutable, url: ?string}> $recordings the training's call recordings — administrators only (empty for everybody else)
  */
 
@@ -163,7 +165,8 @@ if ($comparison === null || $score === null || $demo === null) {
         <div class="page-header">
             <div>
                 <h1 class="page-header__title">Training result</h1>
-                <p class="page-header__subtitle"><?= Html::encode($storeName) ?> · Order #<?= Html::encode((string) $attempt->sourceOrderId) ?> · <?= Html::encode($attempt->actorName) ?> · <span data-aot-result-provider><?= Html::encode($aiCustomer) ?></span></p>
+                <p class="page-header__subtitle"><?= Html::encode($storeName) ?> · Order #<?= Html::encode((string) $attempt->sourceOrderId) ?><?php if ($ownPanel): ?></p><?php else: ?> · <?= Html::encode($attempt->actorName) ?> · <span data-aot-result-provider><?= Html::encode($aiCustomer) ?></span></p><?php endif; ?>
+
             </div>
             <div class="page-header__actions">
                 <a class="btn btn--secondary" href="<?= Html::encodeAttribute($resultsUrl) ?>">All attempts</a>
@@ -178,6 +181,9 @@ if ($comparison === null || $score === null || $demo === null) {
                         ? 'The Practice Order this training was scored against can no longer be read, so the comparison cannot be shown.'
                         : 'This training has not been completed yet, so there is no result to show.') ?>
             </p>
+            <?php if ($ownPanel && $attempt->isOpen()): ?>
+            <p class="tr-continue"><a class="btn btn--primary" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->indexRoute) . '?' . http_build_query(['source' => $attempt->source->value, 'store' => $attempt->accountId, 'order' => $attempt->sourceOrderId])) ?>">Continue this order</a></p>
+            <?php endif; ?>
         </div>
         <?= $recordingSection() ?>
         <?= $transcript() ?>
@@ -814,11 +820,16 @@ $panel = static function (
 
     <div class="page-header">
         <div>
+            <?php if ($ownPanel): ?>
+            <h1 class="page-header__title">Your training result</h1>
+            <p class="page-header__subtitle"><?= Html::encode($storeName) ?> &middot; Order #<?= Html::encode((string) $attempt->sourceOrderId) ?></p>
+            <?php else: ?>
             <h1 class="page-header__title">Order Comparison</h1>
             <p class="page-header__subtitle">
                 <?= Html::encode($storeName) ?> &middot; Store #<?= Html::encode((string) $sourceId) ?>
                 &mdash; what the AI customer ordered, beside what the trainee entered in Order58.
             </p>
+            <?php endif; ?>
         </div>
     </div>
 
@@ -861,6 +872,9 @@ $panel = static function (
             <a class="btn btn--secondary" href="<?= Html::encode($receiptUrl) ?>">
                 <span aria-hidden="true">🧾</span> View Receipt
             </a>
+            <?php if ($ownPanel): ?>
+            <a class="btn btn--primary" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->indexRoute)) ?>">Back to training orders</a>
+            <?php endif; ?>
         </div>
 
         <?php
@@ -889,6 +903,18 @@ $panel = static function (
         </div>
     </div>
 
+    <?php if ($findings !== null): ?>
+        <?= $this->render(__DIR__ . '/panel/_findings', ['findings' => $findings]) ?>
+    <?php endif; ?>
+
+    <?php if ($ownPanel): ?>
+    <dl class="tr-facts">
+        <div><dt>Practiced</dt><dd><?= Html::encode($attempt->createdAt->format('M j, Y g:i A')) ?> UTC</dd></div>
+        <div><dt>Call time</dt><dd><?= Html::encode($callLabel) ?></dd></div>
+        <div><dt>Your order</dt><dd>#<?= Html::encode((string) $demo->demoOrderId) ?></dd></div>
+        <div><dt>AI customer</dt><dd data-aot-result-provider title="<?= Html::encodeAttribute($aiCustomer . ($aiTiming === '' ? '' : ' · ' . $aiTiming)) ?>"><?= Html::encode(TrainingAttempt::providerLabel($attempt->aiProvider)) ?></dd></div>
+    </dl>
+    <?php else: ?>
     <div class="card">
         <dl class="ot-summary">
             <div>
@@ -917,6 +943,7 @@ $panel = static function (
             </div>
         </dl>
     </div>
+    <?php endif; ?>
 
     <?php if (!$comparison->hasOriginal()): ?>
         <div class="notice notice--warning">
@@ -942,8 +969,8 @@ $panel = static function (
     <?php endif; ?>
 
     <div class="ot-books">
-        <?= $panel('original', 'Original order', $demo->sourceOrderId, $comparison->original) ?>
-        <?= $panel('demo', 'Demo / test order', $demo->demoOrderId, $comparison->demo) ?>
+        <?= $panel('original', $ownPanel ? 'What the customer ordered' : 'Original order', $demo->sourceOrderId, $comparison->original) ?>
+        <?= $panel('demo', $ownPanel ? 'What you entered' : 'Demo / test order', $demo->demoOrderId, $comparison->demo) ?>
     </div>
 
     <?php

@@ -1,0 +1,232 @@
+/*
+ * The training pages of the Agent and Trainee Panels — AI Order Training and Testing Results. Loaded only there
+ * (App\Agent\Web\Layout\TrainingPanelAsset), after admin.css and training.css.
+ *
+ * Colours, type and radii are the application's own tokens (admin.css :root), which flip for dark mode, so both themes
+ * follow from one set of rules. The scopes, so that nothing else can be affected:
+ *   .tr-panel       the page itself: the main column (or the result dialog's body), for an agent and a trainee alike;
+ *   .app--trainee   the sidebar of the Trainee Panel — an agent's sidebar is never touched;
+ *   body.aot-pip    the floating AI Customer window.
+ */
+
+/* The application's tokens, nudged where its own values miss 4.5:1 for small text (measured on these pages): the
+   muted greys, the button indigo in dark mode, and links as text, where that indigo is too dark to read. */
+.app--trainee, .tr-panel { --tr-link: var(--primary); --text-muted: #566479; --text-faint: #566479; --sidebar-text-muted: #9aa0b2; }
+@media (prefers-color-scheme: dark) {
+    .app--trainee, .tr-panel { --tr-link: #a5b4fc; --primary: #5b5fef; --text-muted: #a3abbd; --text-faint: #a3abbd; }
+}
+.tr-panel .pager__item--current { background: var(--primary); color: var(--primary-contrast); opacity: 1; }
+.tr-panel .content a:not(.btn), .tr-panel .content a[class="btn"] { color: var(--tr-link); }
+
+/* ---- Page frame --------------------------------------------------------------------------------- */
+.tr-panel .content:has(.tr-page) { max-width: 88rem; padding-top: 1.5rem; }
+.tr-panel .card { padding: 1.25rem 1.35rem; margin-bottom: 1.25rem; }
+
+.tr-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem 1.5rem; flex-wrap: wrap; margin-bottom: 1.25rem; }
+.tr-head > div { flex: 1 1 24rem; min-width: 0; }
+.tr-head__title { margin: 0; font-size: 1.6rem; text-wrap: balance; }
+.tr-head__lead { margin: .3rem 0 0; max-width: 62ch; color: var(--text-muted); }
+.tr-back { display: inline-block; margin-bottom: .35rem; font-size: .9rem; }
+.tr-sub { display: block; margin-top: .1rem; font-size: .8rem; font-weight: 400; color: var(--text-muted); white-space: nowrap; }
+.tr-none { font-size: .85rem; color: var(--text-muted); }
+.tr-settings { flex-direction: column; align-items: flex-start; gap: 0; padding: .4rem .9rem; font-size: .88rem; line-height: 1.35; }
+.tr-settings__now { font-size: .78rem; font-weight: 400; color: var(--text-muted); }
+
+/* ---- The trainee's sidebar ----------------------------------------------------------------------- */
+.app--trainee .sidebar__section { padding-top: .5rem; }
+.app--trainee .sidebar__nav { gap: .25rem; }
+.app--trainee .sidebar__link { min-height: 2.75rem; border-radius: var(--radius); }
+.app--trainee .sidebar__link--active { font-weight: 600; background: var(--primary); color: var(--primary-contrast); }
+.app--trainee svg.sidebar__link-icon { width: 1.2rem; height: 1.2rem; opacity: 1; }
+.app--trainee .sidebar__user { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .7rem; align-items: center; }
+.app--trainee .sidebar__user-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app--trainee .sidebar__logout { grid-column: 1 / -1; margin-top: .85rem; }
+.tr-avatar { grid-row: span 2; display: grid; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: 50%; background: var(--sidebar-active-bg); color: #fff; font-weight: 700; }
+
+/* ---- Your training so far ------------------------------------------------------------------------ */
+/* The 1px gaps show the border colour, so the dividers are right however the figures wrap. */
+.tr-stats { display: flex; flex-wrap: wrap; gap: 1px; margin: 0 0 1.25rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--border); overflow: hidden; }
+.tr-stats > div { flex: 1 1 11rem; padding: .8rem 1.35rem; background: var(--surface); }
+.tr-stats dt { font-size: .85rem; color: var(--text-muted); }
+.tr-stats dd { margin: .1rem 0 0; font-size: 1.5rem; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+
+.tr-stats dd a { margin-left: .5rem; font-size: .95rem; font-weight: 600; text-decoration: underline; text-underline-offset: .2em; }
+
+/* ---- How a training works (and, while one runs, what to do now) ------------------------------------ */
+.tr-guide { margin: 0 0 1.25rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.tr-guide > summary { padding: .8rem 1.35rem; font-weight: 600; cursor: pointer; }
+.tr-guide__steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem 1.75rem; margin: 0; padding: .1rem 1.35rem 1.2rem; list-style: none; counter-reset: tr-step; }
+.tr-guide__steps li { position: relative; padding-left: 2.4rem; font-size: .92rem; color: var(--text-muted); counter-increment: tr-step; }
+.tr-guide__steps li::before { content: counter(tr-step); position: absolute; left: 0; top: .05rem; display: grid; place-items: center; width: 1.7rem; height: 1.7rem; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text); font-size: .85rem; font-weight: 700; }
+.tr-guide__steps strong { display: block; color: var(--text); font-size: .98rem; }
+.tr-guide__steps em { font-style: normal; font-weight: 600; color: var(--text); }
+.tr-guide .tr-running, .tr-guide.is-live .tr-resting { display: none; }
+.tr-guide.is-live .tr-running { display: inline; }
+.tr-guide.is-live { border-color: var(--primary); }
+.tr-guide__steps li.is-now::before { background: var(--primary); border-color: var(--primary); color: var(--primary-contrast); }
+.tr-guide__steps li.is-now strong::after { content: "Now"; margin-left: .5rem; padding: .05rem .45rem; border-radius: 999px; background: var(--info-bg); color: var(--info-text); font-size: .72rem; vertical-align: .1em; }
+
+/* ---- Orders: status tabs, filters, table ----------------------------------------------------------- */
+.tr-tabs { display: flex; gap: .25rem; margin: -.35rem 0 1.1rem; box-shadow: inset 0 -1px 0 var(--border); overflow-x: auto; }
+.tr-tabs__tab { display: inline-flex; align-items: center; gap: .45rem; min-height: 2.75rem; padding: 0 .85rem; color: var(--text-muted); font-weight: 600; font-size: .92rem; white-space: nowrap; }
+.tr-panel .content a.tr-tabs__tab { color: var(--text-muted); }
+.tr-panel .content a.tr-tabs__tab:hover { color: var(--text); text-decoration: none; }
+.tr-tabs__tab:focus-visible { outline-offset: -3px; }
+.tr-panel .content a.tr-tabs__tab[aria-current] { color: var(--text); box-shadow: inset 0 -3px 0 var(--primary); }
+.tr-tabs__count { padding: .05rem .45rem; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: .75rem; font-variant-numeric: tabular-nums; }
+
+.tr-filters { display: grid; grid-template-columns: minmax(12rem, 1.2fr) minmax(12rem, 1.4fr) minmax(9rem, .8fr) auto; gap: .8rem 1rem; align-items: end; margin-bottom: 1rem; }
+.tr-filters--one { grid-template-columns: minmax(12rem, 20rem) auto; justify-content: start; }
+.tr-panel .tr-filters .field { margin: 0; min-width: 0; }
+.tr-panel .tr-filters .field__label { margin-bottom: .3rem; font-size: .85rem; }
+.tr-panel .tr-filters .field__control, .tr-panel .tr-filters .practice-store__summary { width: 100%; height: 2.65rem; min-height: 2.65rem; }
+/* A long restaurant name stays on one line inside the picker. */
+.tr-panel .tr-filters .practice-store__summary { display: block; position: relative; padding-right: 2.1rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tr-panel .tr-filters .practice-store__summary::after { position: absolute; right: .8rem; top: 50%; transform: translateY(-50%); }
+.tr-filters__actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+.tr-panel .tr-filters__actions .btn { height: 2.65rem; }
+.tr-more { grid-column: 1 / -1; }
+.tr-more > summary { width: fit-content; padding: .2rem 0; color: var(--tr-link); font-size: .9rem; font-weight: 600; cursor: pointer; }
+.tr-more__fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .8rem 1rem; padding-top: .7rem; }
+
+.tr-chips { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0 0 1rem; padding: 0; list-style: none; }
+.tr-chip { display: inline-flex; align-items: center; gap: .4rem; min-height: 1.9rem; padding: 0 .75rem; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface-2); color: var(--text); font-size: .85rem; }
+.tr-panel .content a.tr-chip { color: var(--text); }
+.tr-chip:hover { border-color: var(--text-muted); text-decoration: none; }
+.tr-chips__clear { font-size: .85rem; }
+
+.tr-panel .tr-table { table-layout: auto; font-size: .95rem; }
+.tr-panel .tr-table th { font-size: .8rem; text-transform: none; letter-spacing: 0; white-space: nowrap; }
+.tr-panel .tr-table th, .tr-panel .tr-table td { padding: .7rem .9rem; }
+.tr-panel .tr-table .aot-train-cell, .tr-panel .tr-table .tr-action { text-align: right; width: 1%; }
+.tr-panel .tr-table thead th:last-child { text-align: right; }
+.tr-panel .tr-table .btn { white-space: nowrap; min-height: 2.25rem; }
+.tr-panel .tr-table .aot-train-cell .btn { min-width: 9.25rem; justify-content: center; }
+.tr-panel .tr-table [data-aot-results] { white-space: nowrap; font-size: .9rem; }
+.tr-panel .tr-table .aot-reason { max-width: 15rem; margin-left: auto; }
+/* Starting is offered on almost every row, so it is outlined; Continue Training (filled) is the one that stands out. */
+.tr-panel .tr-start { border-color: var(--primary); color: var(--tr-link); }
+.tr-panel .tr-start:hover { background: var(--primary); color: var(--primary-contrast); }
+.tr-panel .tr-table--results td { vertical-align: top; }
+.tr-panel .tr-table--results td[rowspan] { border-bottom: 0; }
+.tr-panel .tr-table--results .tr-action { vertical-align: middle; }
+.tr-score { display: inline-grid; gap: .3rem; min-width: 4.5rem; }
+.tr-meter { appearance: none; width: 4.5rem; height: .35rem; border: 0; border-radius: 999px; overflow: hidden; background: var(--border); }
+.tr-meter::-webkit-progress-bar { background: var(--border); }
+.tr-meter::-webkit-progress-value { background: var(--primary); border-radius: 999px; }
+.tr-meter::-moz-progress-bar { background: var(--primary); }
+
+/* A status is a word in a pill; the colour only repeats it. */
+.tr-panel .aot-stage { margin: 0; padding: .18rem .6rem; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2); color: var(--text-muted); font-size: .8rem; }
+.tr-panel .aot-stage--in_progress { background: var(--info-bg); border-color: var(--info-border); color: var(--info-text); }
+.tr-panel .aot-stage--awaiting { background: var(--warning-bg); border-color: var(--warning-border); color: var(--warning-text); }
+.tr-panel .aot-stage--completed { background: var(--success-bg); border-color: var(--success-border); color: var(--success-text); }
+
+.tr-continue { margin: 0 0 1rem; text-align: center; }
+.tr-empty { padding: 2rem 1rem 2.25rem; text-align: center; }
+.tr-empty h2 { margin: 0 0 .3rem; }
+.tr-empty p { margin: 0 0 1rem; color: var(--text-muted); }
+
+/* ---- The result: what to check, first --------------------------------------------------------------- */
+.tr-findings__title { margin: 0; font-size: 1.1rem; }
+.tr-findings__lead { margin: .25rem 0 0; color: var(--text-muted); }
+.tr-findings__list { margin: .75rem 0 0; padding: 0; list-style: none; }
+.tr-finding { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: .75rem; align-items: baseline; padding: .55rem 0; border-top: 1px solid var(--border); }
+.tr-finding em { font-style: normal; font-weight: 600; }
+.tr-finding__kind { justify-self: start; padding: .1rem .55rem; border-radius: 999px; border: 1px solid var(--warning-border); background: var(--warning-bg); color: var(--warning-text); font-size: .78rem; font-weight: 600; }
+.tr-finding--missed .tr-finding__kind { border-color: var(--error-border); background: var(--error-bg); color: var(--error-text); }
+
+.tr-facts { display: flex; flex-wrap: wrap; gap: .5rem 2.25rem; margin: 0 0 1.25rem; }
+.tr-facts dt { font-size: .85rem; color: var(--text-muted); }
+.tr-facts dd { margin: 0; font-weight: 600; }
+
+/* The result dialog: the page inside uses the dialog's whole height. */
+.tr-panel .source-modal__body.aot-result-dialog__body { max-height: none; }
+.tr-panel details > summary { min-height: 1.75rem; }
+
+/* ---- The receipt: its verdict buttons and its small print -------------------------------------------- */
+/* Over receipt.css, which the Manage Orders receipts share and which stays as it is. On screen only: it prints as
+   before. The buttons sit on the page, so they follow the theme; the paper is white in both, so its grey is fixed. */
+@media screen {
+    .tr-panel .rc-chip { gap: .45rem; min-height: 2.25rem; padding: .3rem .95rem; border: 1px solid var(--tr-chip-line); border-radius: 999px; background: var(--tr-chip-fill); color: var(--tr-chip-ink); font-size: .9rem; }
+    .tr-panel .rc-chip:hover { border-color: currentColor; }
+    .tr-panel .rc-chip[aria-pressed='true'] { border-width: 1px; border-color: currentColor; box-shadow: inset 0 0 0 1px currentColor; }
+    .tr-panel .rc-chip--match { --tr-chip-fill: var(--success-bg); --tr-chip-line: var(--success-border); --tr-chip-ink: var(--success-text); }
+    .tr-panel .rc-chip--different { --tr-chip-fill: var(--warning-bg); --tr-chip-line: var(--warning-border); --tr-chip-ink: var(--warning-text); }
+    .tr-panel .rc-chip--missing { --tr-chip-fill: var(--error-bg); --tr-chip-line: var(--error-border); --tr-chip-ink: var(--error-text); }
+    .tr-panel .rc-chip--extra { --tr-chip-fill: #f5f3ff; --tr-chip-line: #ddd6fe; --tr-chip-ink: #5b21b6; }
+    .tr-panel .rc-chip--unknown { --tr-chip-fill: var(--surface-2); --tr-chip-line: var(--border-strong); --tr-chip-ink: var(--text-muted); }
+    .tr-panel .rc-summary__total { color: var(--text-muted); font-size: .88rem; }
+
+    .tr-panel .rc { --tr-paper-muted: #4b5563; }
+    .tr-panel .rc .rc-muted, .tr-panel .rc__date, .tr-panel .rc__line--head, .tr-panel .rc__fine { color: var(--tr-paper-muted); }
+    .tr-panel .rc__row .rc__label, .tr-panel .rc__sum:not(.rc__sum--grand) .rc__label { color: var(--tr-paper-muted); font-size: .84rem; }
+    .tr-panel .rc__date { font-size: .84rem; }
+    .tr-panel .rc__line--head { font-size: .7rem; }
+    .tr-panel .rc__fine { font-size: .8rem; }
+    /* A line the other receipt does not have: grey rather than faded, so its mark can be read. `:where()` keeps it
+       lighter than the filter's own dimming, which still applies. */
+    :where(.tr-panel) .rc__line--absent { opacity: 1; color: var(--tr-paper-muted); }
+}
+@media screen and (prefers-color-scheme: dark) {
+    .tr-panel .rc-chip--extra { --tr-chip-fill: #1f1a36; --tr-chip-line: #4c3d8f; --tr-chip-ink: #c4b5fd; }
+}
+@media screen and (max-width: 560px) {
+    .tr-panel .rc__row .rc__label { font-size: .76rem; }
+    .tr-panel .rc__line--item :is(.rc__qty, .rc__price, .rc__total)::before { color: var(--tr-paper-muted); }
+}
+
+/* ---- Narrow lists: each order is a card (the container query of training.css), arranged for a thumb ---- */
+@container aot-list (max-width: 52rem) {
+    .tr-panel .tr-table tbody tr { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem 1rem; padding: .95rem 1rem; margin-bottom: .8rem; background: var(--surface); }
+    .tr-panel .tr-table th, .tr-panel .tr-table td { padding: 0; }
+    .tr-panel .tr-table td[data-label]::before { margin-bottom: .1rem; font-size: .78rem; font-weight: 400; letter-spacing: 0; text-transform: none; }
+    .tr-panel .tr-table .aot-train-cell, .tr-panel .tr-table .tr-action { display: block; grid-column: 1 / -1; width: auto; text-align: left; }
+    .tr-panel .tr-table .aot-train-cell::before { display: none; }
+    .tr-panel .tr-table .aot-train-cell .btn, .tr-panel .tr-table .tr-action .btn { width: 100%; min-height: 2.75rem; justify-content: center; }
+    .tr-panel .tr-table .aot-reason { max-width: none; }
+    .tr-panel .aot-table-wrap { border: 0; background: none; overflow: visible; }
+    /* My Training Results: one card per order, its attempts inside. */
+    .tr-panel .tr-table--results tbody { margin-bottom: .8rem; border: 1px solid var(--border) !important; border-radius: var(--radius); }
+    .tr-panel .tr-table--results tbody tr { margin: 0; border: 0; border-radius: 0; background: none; }
+    .tr-panel .tr-table--results tbody tr + tr { border-top: 1px solid var(--border); }
+}
+
+/* ---- The training page used when the floating window is not available (a phone, for example) ------------ */
+.tr-panel .btn--success { background: #0f766e; border-color: #0f766e; }
+.tr-panel .aot-call__cancel { min-height: 2.25rem; }
+.tr-panel .aot-call__toggle { color: var(--tr-link); min-height: 2rem; }
+.tr-panel .aot-steps__list em { font-style: normal; font-weight: 600; color: var(--text); }
+@media (max-width: 980px) { .tr-panel .aot-call { order: -1; } }
+
+/* ---- Small screens ----------------------------------------------------------------------------------- */
+@media (max-width: 900px) {
+    .app:has(> .tr-panel) { grid-template-rows: auto 1fr; }
+    .app--trainee .sidebar { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; padding: .6rem 1rem 0; gap: .4rem .75rem; }
+    .app--trainee .sidebar__brand { font-size: 1rem; }
+    .app--trainee .sidebar__nav { grid-row: 2; grid-column: 1 / -1; flex-wrap: nowrap; gap: 0; margin: 0 -1rem; padding: 0 .5rem; overflow-x: auto; }
+    .app--trainee .sidebar__link { flex: 1 0 auto; justify-content: center; white-space: nowrap; border-radius: 0; padding: 0 .8rem; }
+    .app--trainee .sidebar__link--active { background: none; color: var(--sidebar-active-text); box-shadow: inset 0 -3px 0 var(--primary); }
+    .app--trainee .sidebar__user { display: flex; justify-content: flex-end; min-width: 0; gap: .6rem; padding: 0; }
+    .app--trainee .sidebar__user-role, .app--trainee .tr-avatar { display: none; }
+    .app--trainee .sidebar__logout { margin: 0; }
+    .tr-guide__steps { grid-template-columns: 1fr; gap: .9rem; }
+    .tr-filters { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 560px) {
+    .tr-panel .card { padding: 1rem; }
+    .tr-filters { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+    .tr-filters > .field:first-of-type, .tr-filters__actions { grid-column: 1 / -1; }
+    .tr-filters--one { grid-template-columns: minmax(0, 1fr); }
+    .tr-filters__actions .btn { flex: 1 1 auto; justify-content: center; }
+    .tr-stats > div { flex-basis: 8rem; padding: .7rem 1rem; }
+    .tr-finding { grid-template-columns: 1fr; gap: .3rem; }
+    .tr-head .btn:not(.tr-settings) { width: 100%; justify-content: center; }
+}
+
+/* ---- The floating AI Customer window: one line saying what to do next (added by training-panel.js) ------------- */
+/* It takes its room from the orb, so every control stays in view at the window's opening size, and it steps
+   aside when the panel itself has something to say. */
+.aot-pip .tr-next { flex: 0 0 auto; margin: .3rem 0 0; padding: .45rem .7rem; border: 1px solid var(--pip-line); border-radius: 10px; background: var(--pip-raise); color: var(--pip-text); font-size: .8rem; line-height: 1.35; text-align: center; }
+.aot-pip .aot-pip__panel.is-compact .tr-next, .aot-pip .aot-pip__stage:has(.aot-pip__note:not([hidden]), .aot-pip__blocked:not([hidden])) ~ .tr-next { display: none; }
+.aot-pip .aot-pip__panel:not(.is-compact):has(.tr-next:not([hidden])) .aot-pip__orb { width: min(40vw, 18vh, 200px); height: min(40vw, 18vh, 200px); min-width: 56px; min-height: 56px; }

@@ -18,8 +18,8 @@ use Yiisoft\Html\Html;
 use Yiisoft\Router\UrlGeneratorInterface;
 
 /**
- * AI Order Training: filters, the order table, and — for administrators and operation users — the three
- * synchronisation controls. Every value printed is encoded; the phone and the store host that decide
+ * AI Order Training for administrators and operation users: filters, the order table, and the three
+ * synchronisation controls (agents and trainees read `panel/index.php`). Every value printed is encoded; the phone and the store host that decide
  * readiness are never printed.
  *
  * @var Yiisoft\View\WebView $this
@@ -38,7 +38,6 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var list<array{id: int, store: int}> $activeJobs syncs running now, so the dialog can show one again
  * @var array<string, array{results: int, attempts: int}> $attemptCounts results (completed) and counted attempts per order, as the reader may see them
  * @var array<string, array{stage: ?string, results: int, last: ?string}> $trainingStates the reader's OWN training state per order
- * @var array<string, array{score: float, callSeconds: ?int, attemptId: string}> $latestResults the reader's own latest scored attempt per order — its score and that same attempt's call time (agent mount only)
  * @var string|null $caseOrderSyncUrl
  * @var string|null $caseOrderStatusUrl
  * @var mixed $caseOrderRun
@@ -66,8 +65,6 @@ $pageUrl = static function (int $page) use ($indexUrl, $query): string {
 $here = $pageUrl($query->page);
 $first = $total === 0 ? 0 : $query->offset() + 1;
 $last = min($total, $query->offset() + $query->perPage);
-// The Score column is the agent mount's only: there the list is the reader's own training.
-$showScore = $surface->agentScope;
 // An amount as the comparison pages print it (two decimals, rounded on the stored digits), in dollars; none: a dash.
 $money = static function (?string $value): string {
     $shown = MoneyDisplay::amount($value);
@@ -189,10 +186,9 @@ foreach ($aiProviders['providers'] as $candidate) {
         <?php endif; ?>
     </p>
     <div class="table-wrap aot-table-wrap">
-        <table class="table aot-table<?= $showScore ? ' aot-table--scored' : '' ?>">
+        <table class="table aot-table">
             <colgroup>
                 <col class="aot-col-order"><col class="aot-col-store"><col class="aot-col-type"><col class="aot-col-total"><col class="aot-col-train">
-                <?php if ($showScore): ?><col class="aot-col-score"><col class="aot-col-time"><?php endif; ?>
                 <col class="aot-col-results">
             </colgroup>
             <thead>
@@ -202,17 +198,13 @@ foreach ($aiProviders['providers'] as $candidate) {
                     <th scope="col">Type</th>
                     <th scope="col" title="The original order's final total, as Order58 recorded it">Total Amount</th>
                     <th scope="col">Training</th>
-                    <?php if ($showScore): ?>
-                        <th scope="col">Score</th>
-                        <th scope="col">Call Time</th>
-                    <?php endif; ?>
                     <th scope="col">Results</th>
                 </tr>
             </thead>
             <tbody>
                 <?php if ($rows === []): ?>
                     <tr>
-                        <td colspan="<?= $showScore ? 8 : 6 ?>" class="aot-empty">
+                        <td colspan="6" class="aot-empty">
                             <?php if ($query->source === OrderSource::Original && $query->store === null && $query->orderNumber === null && $query->dateFrom === null && $query->dateTo === null && $query->type === null): ?>
                                 No Original Orders have been synchronised yet.<?= $surface->canSync ? ' Use “Sync Order58 Original Orders” to fetch a store\'s orders.' : '' ?>
                             <?php else: ?>
@@ -270,21 +262,6 @@ foreach ($aiProviders['providers'] as $candidate) {
                                 <span class="aot-stage aot-stage--blocked" title="<?= Html::encodeAttribute($link->reason) ?>" data-aot-not-ready>Not ready</span>
                             <?php endif; ?>
                         </td>
-                        <?php if ($showScore): ?>
-                            <?php $latest = $latestResults[$orderKey] ?? null; ?>
-                            <td class="aot-strong" data-label="Score" data-aot-score>
-                                <?= $latest === null ? '—' : Html::encode(rtrim(rtrim(number_format($latest['score'], 1), '0'), '.')) . '%' ?>
-                            </td>
-                            <td class="aot-nowrap" data-label="Call Time" data-aot-call-time>
-                                <?php
-                                // The same attempt as Score: its total connected talk time (all its calls, no idle gaps).
-                                $seconds = $latest['callSeconds'] ?? null;
-                            ?>
-                                <?= $seconds === null ? '—' : Html::encode($seconds >= 3600
-                                    ? sprintf('%d:%02d:%02d', intdiv($seconds, 3600), intdiv($seconds % 3600, 60), $seconds % 60)
-                                    : sprintf('%02d:%02d', intdiv($seconds, 60), $seconds % 60)) ?>
-                            </td>
-                        <?php endif; ?>
                         <td data-label="Results">
                             <?php $counts = $attemptCounts[$orderKey] ?? ['results' => 0, 'attempts' => 0]; ?>
                             <?php if ($counts['results'] > 0): ?>
@@ -308,47 +285,13 @@ foreach ($aiProviders['providers'] as $candidate) {
 </div>
 </div>
 
-<dialog class="source-modal aot-dialog aot-provider-dialog" id="aot-provider-dialog" data-practice-dialog aria-labelledby="aot-provider-title">
-    <div class="source-modal__head">
-        <h2 class="source-modal__title" id="aot-provider-title">AI Tool Settings</h2>
-        <a class="source-modal__close" href="<?= Html::encodeAttribute($here) ?>" data-practice-dialog-close aria-label="Close">&times;</a>
-    </div>
-    <div class="source-modal__body aot-dialog__body">
-        <form class="aot-provider-form" method="post" action="<?= Html::encodeAttribute($urlGenerator->generate($surface->agentScope ? 'agent.ai-training.settings' : 'ai-training.settings')) ?>" data-aot-provider-form>
-            <?= $csrfField ?>
-            <div class="field">
-                <label class="field__label" for="aot-provider-select">Select AI Provider</label>
-                <select class="field__control" id="aot-provider-select" name="ai_provider" required data-aot-provider-select>
-                    <?php foreach ($aiProviders['providers'] as $p): ?>
-                        <option value="<?= Html::encodeAttribute($p['id']) ?>"
-                                data-model="<?= Html::encodeAttribute($p['model']) ?>"
-                                data-configured="<?= $p['configured'] ? '1' : '0' ?>"
-                                data-problem="<?= Html::encodeAttribute((string) $p['problem']) ?>"<?= $p['id'] === $currentProvider['id'] ? ' selected' : '' ?>>
-                            <?= Html::encode($p['label']) ?><?= $p['configured'] ? '' : ' (not configured)' ?>
-                        </option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
-            <dl class="aot-provider-form__info">
-                <div>
-                    <dt>Model</dt>
-                    <dd data-aot-provider-model><?= Html::encode($currentProvider['model']) ?></dd>
-                </div>
-            </dl>
-            <p class="field__hint">
-                Applies to your new trainings. A training you have already started keeps the provider and model it
-                began with, including Continue Training and Call Again.
-            </p>
-            <p class="alert alert--warning" data-aot-provider-problem<?= $currentProvider['configured'] ? ' hidden' : '' ?>>
-                <?= Html::encode($currentProvider['configured'] ? '' : $currentProvider['label'] . ' is not configured on this server. ' . (string) $currentProvider['problem']) ?>
-            </p>
-            <div class="aot-sync-form__actions">
-                <button class="btn btn--secondary" type="button" data-practice-dialog-close>Cancel</button>
-                <button class="btn btn--primary" type="submit" data-busy-label="Saving…" data-aot-provider-save>Save Settings</button>
-            </div>
-        </form>
-    </div>
-</dialog>
+<?= $this->render(__DIR__ . '/_provider-dialog', [
+    'aiProviders' => $aiProviders,
+    'currentProvider' => $currentProvider,
+    'settingsUrl' => $urlGenerator->generate('ai-training.settings'),
+    'closeUrl' => $here,
+    'csrfField' => $csrfField,
+]) ?>
 
 <?php if ($surface->canSync): ?>
     <dialog class="source-modal aot-dialog" id="aot-sync-dialog" data-practice-dialog aria-labelledby="aot-sync-title"
