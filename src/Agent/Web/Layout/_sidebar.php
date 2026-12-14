@@ -69,10 +69,9 @@ $isTrainee = $role === Order58Role::Trainee;
 
 if ($isTrainee) {
     $items = array_values(array_filter($items, static fn(array $item): bool => in_array($item['route'], ['agent.ai-training', 'agent.ai-training.testing-results'], true)));
-    // The same two entries, named for the person training and drawn with line icons (24x24 strokes).
+    // The same two entries, drawn with line icons (24x24 strokes).
     foreach ($items as $i => $item) {
         $results = $item['route'] === 'agent.ai-training.testing-results';
-        $items[$i]['label'] = $results ? 'My Training Results' : $item['label'];
         $items[$i]['paths'] = $results
             ? ['M3 3v18h18', 'M7 15l4-5 3 3 5-7']
             : ['M4 13v-1a8 8 0 0 1 16 0v1', 'M4 14a2 2 0 0 1 2-2h1v7H6a2 2 0 0 1-2-2z', 'M20 14a2 2 0 0 0-2-2h-1v7h1a2 2 0 0 0 2-2z', 'M18 19a3 3 0 0 1-3 2h-2'];
