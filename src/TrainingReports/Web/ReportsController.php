@@ -56,6 +56,7 @@ final readonly class ReportsController
             'series' => TimeSeries::bucket($this->reader->hourly($f), $f->range, $this->timeZone),
             'best' => $this->reader->ranked($f, $this->bands, true),
             'attention' => $this->reader->ranked($f, $this->bands, false),
+            'latest' => $this->reader->attempts($f->sortedBy('started', 'desc', 10))['rows'],
         ]);
     }
 

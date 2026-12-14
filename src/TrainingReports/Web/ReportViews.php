@@ -134,7 +134,7 @@ final readonly class ReportViews
             . Html::encode($label) . '</th>';
     }
 
-    /** One KPI card (the admin `.stat` card). */
+    /** One figure of a page's summary line (an admin `.stat`, laid out on one line by reports.css). */
     public static function kpi(string $label, string $value, string $hint = '', string $title = ''): string
     {
         return '<div class="card stat"' . ($title !== '' ? ' title="' . Html::encodeAttribute($title) . '"' : '') . '>'
@@ -146,8 +146,9 @@ final readonly class ReportViews
 
     /**
      * "vs previous period" for a KPI hint (escaped markup), in neutral words — a change is information, not a verdict.
+     * `$short`: only the change itself, with the words as its tooltip.
      */
-    public static function change(int|float|null $current, int|float|null $previous, string $suffix = ''): string
+    public static function change(int|float|null $current, int|float|null $previous, string $suffix = '', bool $short = false): string
     {
         if ($current === null || $previous === null) {
             return '';
@@ -155,7 +156,11 @@ final readonly class ReportViews
 
         $diff = round((float) $current - (float) $previous, 1);
         if (abs($diff) < 0.05) {
-            return 'Same as the previous period';
+            return $short ? '' : 'Same as the previous period';
+        }
+
+        if ($short) {
+            return '<span title="Compared with the previous period of the same length">' . ($diff > 0 ? '↑ ' : '↓ ') . Html::encode(ReportFormat::number(abs($diff)) . $suffix) . '</span>';
         }
 
         return '<span class="trp-delta">' . ($diff > 0 ? '↑ ' : '↓ ') . Html::encode(ReportFormat::number(abs($diff)) . $suffix) . '</span> vs the previous period';

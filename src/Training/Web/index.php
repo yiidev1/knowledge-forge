@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Order58\Web\CaseOrders\CaseOrderSyncAsset;
 use App\Order58\Web\CaseOrders\CaseOrderSyncViews;
 use App\OrderTesting\Web\MoneyDisplay;
+use App\Training\Domain\OrderAttemptsFilter;
 use App\Training\Domain\OrderSource;
 use App\Training\Domain\OrderTypeLabel;
 use App\Training\Domain\Readiness;
@@ -12,6 +13,7 @@ use App\Training\Domain\TrainingOrder;
 use App\Training\Domain\TrainingOrderQuery;
 use App\Training\Domain\TrainingAttempt;
 use App\Training\Domain\TrainingStore;
+use App\Training\Web\AdminTrainingAsset;
 use App\Training\Web\TrainingAsset;
 use App\Training\Web\TrainingSurface;
 use Yiisoft\Html\Html;
@@ -25,6 +27,7 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var Yiisoft\View\WebView $this
  * @var Yiisoft\Assets\AssetManager $assetManager
  * @var bool $canViewReports administrators only: the button to AI Training Reports
+ * @var bool $admin read by an administrator: the compact layout ({@see AdminTrainingAsset}) and the Attempts filter
  * @var UrlGeneratorInterface $urlGenerator
  * @var Yiisoft\Yii\View\Renderer\Csrf $csrf
  * @var TrainingSurface $surface
@@ -47,6 +50,10 @@ use Yiisoft\Router\UrlGeneratorInterface;
  */
 
 $assetManager->register(TrainingAsset::class);
+
+if ($admin) {
+    $assetManager->register(AdminTrainingAsset::class);
+}
 
 if ($surface->canSync) {
     $assetManager->register(CaseOrderSyncAsset::class);
@@ -79,13 +86,15 @@ foreach ($aiProviders['providers'] as $candidate) {
     }
 }
 ?>
-<div class="aot" data-aot>
+<div class="aot<?= $admin ? ' aot-admin' : '' ?>" data-aot>
 <div class="page-header">
     <div>
         <h1 class="page-header__title">AI Order Training</h1>
+        <?php if (!$admin): ?>
         <p class="page-header__subtitle">
             Select an order to practice restaurant order-taking and manage training order data.
         </p>
+        <?php endif; ?>
         <p class="aot-provider-current" data-aot-provider-current="<?= Html::encodeAttribute($currentProvider['id']) ?>">
             AI provider: <strong><?= Html::encode($currentProvider['label']) ?></strong>
             <span class="aot-provider-current__model">· <?= Html::encode($currentProvider['model']) ?></span>
@@ -163,6 +172,17 @@ foreach ($aiProviders['providers'] as $candidate) {
         <label class="field__label" for="aot-filter-to">Order date to</label>
         <input class="field__control" type="date" id="aot-filter-to" name="date_to" value="<?= Html::encodeAttribute((string) $query->dateTo) ?>">
     </div>
+    <?php if ($admin): ?>
+    <div class="field">
+        <label class="field__label" for="aot-filter-attempts">Attempts</label>
+        <select class="field__control" id="aot-filter-attempts" name="attempts" title="Whether anybody has trained on the order">
+            <option value="">All orders</option>
+            <?php foreach (OrderAttemptsFilter::cases() as $case): ?>
+                <option value="<?= $case->value ?>"<?= $query->attempts === $case ? ' selected' : '' ?>><?= Html::encode($case->label()) ?></option>
+            <?php endforeach; ?>
+        </select>
+    </div>
+    <?php endif; ?>
     <div class="field">
         <label class="field__label" for="aot-filter-size">Per page</label>
         <select class="field__control" id="aot-filter-size" name="per_page">
@@ -172,8 +192,8 @@ foreach ($aiProviders['providers'] as $candidate) {
         </select>
     </div>
     <div class="aot-filters__actions">
-        <button class="btn btn--primary" type="submit">Apply filters</button>
-        <a class="btn btn--secondary" href="<?= Html::encodeAttribute($indexUrl) ?>">Reset filters</a>
+        <button class="btn btn--primary" type="submit">Apply<?= $admin ? '' : ' filters' ?></button>
+        <a class="btn btn--secondary" href="<?= Html::encodeAttribute($indexUrl) ?>">Reset<?= $admin ? '' : ' filters' ?></a>
     </div>
 </form>
 
@@ -205,10 +225,11 @@ foreach ($aiProviders['providers'] as $candidate) {
                 <?php if ($rows === []): ?>
                     <tr>
                         <td colspan="6" class="aot-empty">
-                            <?php if ($query->source === OrderSource::Original && $query->store === null && $query->orderNumber === null && $query->dateFrom === null && $query->dateTo === null && $query->type === null): ?>
+                            <?php if ($query->source === OrderSource::Original && $query->store === null && $query->orderNumber === null && $query->dateFrom === null && $query->dateTo === null && $query->type === null && $query->attempts === null): ?>
                                 No Original Orders have been synchronised yet.<?= $surface->canSync ? ' Use “Sync Order58 Original Orders” to fetch a store\'s orders.' : '' ?>
                             <?php else: ?>
-                                No orders match these filters. Try another store, source or date range.
+                                No orders match these filters. Try another store, source or date range.<?php if ($admin): ?> <a class="btn btn--secondary btn--sm" href="<?= Html::encodeAttribute($indexUrl) ?>">Show all orders</a><?php endif; ?>
+
                             <?php endif; ?>
                         </td>
                     </tr>
@@ -250,7 +271,7 @@ foreach ($aiProviders['providers'] as $candidate) {
                             <?php if ($ready): ?>
                                 <form method="post" action="<?= Html::encodeAttribute($urlGenerator->generate($surface->trainRoute, $orderArgs)) ?>" data-aot-train>
                                     <?= $csrfField ?>
-                                    <button class="btn btn--primary btn--sm" type="submit" data-aot-train-label><?= Html::encode($trainLabel) ?></button>
+                                    <button class="btn <?= $admin && !$open ? 'btn--secondary' : 'btn--primary' ?> btn--sm" type="submit" data-aot-train-label><?= Html::encode($trainLabel) ?></button>
                                 </form>
                                 <?php if ($chip !== null): ?>
                                     <span class="aot-stage aot-stage--<?= Html::encodeAttribute(strtolower($chip)) ?>" data-aot-stage><?= Html::encode(TrainingAttempt::listLabel($chip)) ?></span>
@@ -267,7 +288,7 @@ foreach ($aiProviders['providers'] as $candidate) {
                             <?php if ($counts['results'] > 0): ?>
                                 <a class="btn btn--secondary btn--sm" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultsRoute, $orderArgs)) ?>" data-aot-results>View Results (<?= $counts['results'] ?>)</a>
                             <?php elseif ($counts['attempts'] > 0): ?>
-                                <a class="aot-history-link" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultsRoute, $orderArgs)) ?>" data-aot-results>View Attempts (<?= $counts['attempts'] ?>)</a>
+                                <a class="<?= $admin ? 'btn btn--secondary btn--sm' : 'aot-history-link' ?>" href="<?= Html::encodeAttribute($urlGenerator->generate($surface->resultsRoute, $orderArgs)) ?>" data-aot-results>View Attempts (<?= $counts['attempts'] ?>)</a>
                             <?php else: ?>
                                 <span class="aot-reason" data-aot-results title="No training on this order yet">—</span>
                             <?php endif; ?>

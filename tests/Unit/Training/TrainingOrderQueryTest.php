@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Tests\Unit\Training;
 
+use App\Training\Domain\OrderAttemptsFilter;
 use App\Training\Domain\OrderSource;
 use App\Training\Domain\OrderTypeLabel;
 use App\Training\Domain\TrainingOrderQuery;
@@ -58,6 +59,20 @@ final class TrainingOrderQueryTest extends TestCase
             'date_to' => '2026-12-02',
             'per_page' => 50,
         ], $query->toParams());
+    }
+
+    /** Only the administrators' list adds the Attempts filter; the request alone never sets it. It survives paging. */
+    public function testTheAttemptsFilterIsAddedByTheAdministratorsListOnly(): void
+    {
+        $query = TrainingOrderQuery::fromRequest(['attempts' => 'any', 'store' => '7'], $this->zone());
+        self::assertNull($query->attempts);
+        self::assertSame(['source' => 'original', 'store' => 7], $query->toParams());
+
+        $admin = $query->withAttempts(OrderAttemptsFilter::fromRequest('any'))->withPage(2)->withProgress(null);
+        self::assertSame(OrderAttemptsFilter::Attempts, $admin->attempts);
+        self::assertSame(['source' => 'original', 'store' => 7, 'attempts' => 'any'], $admin->toParams());
+        self::assertNull(OrderAttemptsFilter::fromRequest('many'));
+        self::assertNull(OrderAttemptsFilter::fromRequest(['any']));
     }
 
     /** Both ends are whole days in the application's timezone; the end is exclusive of the next midnight. */

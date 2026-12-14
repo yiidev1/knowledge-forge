@@ -114,6 +114,10 @@ final class TrainingReportsCest
         // Nobody has the 5 completed attempts a place on the lists needs.
         $I->see('Nobody has 5 or more completed trainings', '[data-trp-best]');
         $I->dontSee('Fixture A9');
+        // The newest trainings are on the page itself, the same seven; the trends are folded away under them.
+        $I->seeNumberOfElements('[data-trp-latest] [data-trp-attempt]', 7);
+        $I->seeLink('View result', '/ai-training/attempt/' . $this->fixture->publicIds['A3'] . '/result');
+        $I->dontSeeElement('details[data-trp-trends][open]');
     }
 
     public function traineePerformanceShowsTheManagementColumns(WebTester $I): void
@@ -181,7 +185,10 @@ final class TrainingReportsCest
 
         $I->amOnPage('/admin/ai-training-reports/attempts' . self::PERIOD . '&order=101');
         $I->see('3 attempts');
-        $I->see('Practice order total', '[data-trp-attempts] thead');
+        $I->see('Practice order', '[data-trp-attempts] thead');
+        // Who trained and in which role, on every row.
+        $I->see('Trainee', '[data-trp-attempt="' . $this->fixture->publicIds['A1'] . '"]');
+        $I->see('Agent', '[data-trp-attempt="' . $this->fixture->publicIds['A2'] . '"]');
         foreach (['Prompt', 'Model', 'Serious', 'ID '] as $technical) {
             $I->dontSee($technical, '[data-trp-attempts]');
         }

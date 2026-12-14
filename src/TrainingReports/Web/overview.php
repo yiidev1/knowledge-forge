@@ -16,8 +16,9 @@ use Yiisoft\Html\Html;
 use Yiisoft\Router\UrlGeneratorInterface;
 
 /**
- * Overview: the period at a glance for management — eight headline figures, three trends, and two short lists
- * (highest averages, and people who could benefit from more practice). Nothing technical, nothing alarming.
+ * Overview: the period at a glance for management — eight headline figures on one line and the newest trainings. The three
+ * trends and the two short lists (highest averages, and people who could benefit from more practice) are there when
+ * wanted, folded away. Nothing technical, nothing alarming.
  *
  * @var Yiisoft\View\WebView $this
  * @var Yiisoft\Assets\AssetManager $assetManager
@@ -37,6 +38,7 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var array{unit: string, buckets: list<array{label: string, title: string, attempts: int, completed: int, avgScore: ?float, avgSeconds: ?float, serious: int}>} $series
  * @var list<array<string, mixed>> $best
  * @var list<array<string, mixed>> $attention
+ * @var list<array<string, mixed>> $latest the newest trainings of the period
  */
 
 $assetManager->register(TrainingReportsAsset::class);
@@ -83,7 +85,7 @@ $personList = static function (array $rows) use ($v): string {
     'filters' => $filters,
     'tab' => $tab,
     'title' => 'AI Training Reports',
-    'subtitle' => 'Training activity and results, ' . Html::encode(ReportFormat::day($filters->range->from) . ' – ' . ReportFormat::day($filters->range->to)) . '.',
+    'subtitle' => Html::encode(ReportFormat::day($filters->range->from) . ' – ' . ReportFormat::day($filters->range->to)),
     'formAction' => $urlGenerator->generate($routeName, $routeArgs),
     'hidden' => [],
     'exportable' => false,
@@ -94,16 +96,28 @@ $personList = static function (array $rows) use ($v): string {
 ]) ?>
 
 <section class="trp-kpis" aria-label="Summary" data-trp-kpis>
-    <?= ReportViews::kpi('Registered trainees', $eligible === null ? ReportFormat::NA : ReportFormat::number($eligible), 'Active agents and trainees', 'Active agent and trainee accounts in the user list (as of the last user sync).') ?>
-    <?= ReportViews::kpi('Active trainees', ReportFormat::number($s['people']), ReportViews::change($s['people'], $p['people']) ?: 'Trained in this period', 'People who started or completed at least one training in this period.') ?>
-    <?= ReportViews::kpi('Training attempts', ReportFormat::number($s['attempts']), Html::encode('On ' . $s['orders'] . ' different ' . ($s['orders'] === 1 ? 'order' : 'orders')), 'Started or completed trainings, each counted once. An order practised again counts again here.') ?>
-    <?= ReportViews::kpi('Completed', ReportFormat::number($s['completed']), Html::encode(ReportFormat::rate($s['completed'], $s['attempts'])) . ' of attempts', 'Trainings finished and scored against the order the trainee entered.') ?>
-    <?= ReportViews::kpi('Incomplete', ReportFormat::number($s['incomplete'] + $s['cancelled']), 'Started but not finished', 'Trainings started but not finished yet, or cancelled.') ?>
-    <?= ReportViews::kpi('Average score', ReportFormat::score($s['avgScore']), ReportViews::change($s['avgScore'], $p['avgScore'], ' pts') ?: 'Completed trainings', 'The average Overall Match Score of completed trainings. Unfinished trainings are not counted.') ?>
-    <?= ReportViews::kpi('Average call time', ReportFormat::duration($s['avgSeconds']), 'Per completed training', 'The average time on the call with the AI customer for a completed training (all its calls together). Unfinished trainings are not averaged.') ?>
-    <?= ReportViews::kpi('Total call time', ReportFormat::duration($s['totalSeconds']), 'All training calls', 'The exact time on all training calls in this period, finished or not (hours:minutes:seconds).') ?>
+    <?= ReportViews::kpi('Training attempts', ReportFormat::number($s['attempts']), Html::encode('on ' . $s['orders'] . ($s['orders'] === 1 ? ' order' : ' orders')), 'Started or completed trainings, each counted once. An order practised again counts again here.') ?>
+    <?= ReportViews::kpi('Completed', ReportFormat::number($s['completed']), Html::encode(ReportFormat::rate($s['completed'], $s['attempts'])), 'Trainings finished and scored against the order the trainee entered, and their share of all attempts.') ?>
+    <?= ReportViews::kpi('Incomplete', ReportFormat::number($s['incomplete'] + $s['cancelled']), '', 'Trainings started but not finished yet, or cancelled.') ?>
+    <?= ReportViews::kpi('Average score', ReportFormat::score($s['avgScore']), ReportViews::change($s['avgScore'], $p['avgScore'], ' pts', true), 'The average Overall Match Score of completed trainings. Unfinished trainings are not counted.') ?>
+    <?= ReportViews::kpi('Average call time', ReportFormat::duration($s['avgSeconds']), '', 'The average time on the call with the AI customer for a completed training (all its calls together). Unfinished trainings are not averaged.') ?>
+    <?= ReportViews::kpi('Total call time', ReportFormat::duration($s['totalSeconds']), '', 'The exact time on all training calls in this period, finished or not (hours:minutes:seconds).') ?>
+    <?= ReportViews::kpi('Active trainees', ReportFormat::number($s['people']), ReportViews::change($s['people'], $p['people'], '', true), 'People who started or completed at least one training in this period.') ?>
+    <?= ReportViews::kpi('Registered trainees', $eligible === null ? ReportFormat::NA : ReportFormat::number($eligible), '', 'Active agent and trainee accounts in the user list (as of the last user sync).') ?>
 </section>
 
+<section class="card trp-panel" data-trp-latest>
+    <div class="trp-panel__head"><h2 class="trp-panel__title">Latest trainings</h2><?php if ($s['attempts'] > count($latest)): ?><a href="<?= Html::encodeAttribute($v->attempts()) ?>">All <?= Html::encode(ReportFormat::number($s['attempts'])) ?> training attempts</a><?php endif; ?></div>
+    <?php if ($latest === []): ?>
+        <p class="trp-empty">No training matches these filters in this period.</p>
+    <?php else: ?>
+        <?php // Its column headings sort the complete list, on the Training Attempts tab.?>
+        <?= $this->render(__DIR__ . '/_attempts-table', ['v' => new ReportViews($urlGenerator, $filters, 'training-reports.attempts', [], $visibility), 'rows' => $latest, 'showPerson' => true, 'showStore' => true, 'timeZone' => $timeZone]) ?>
+    <?php endif; ?>
+</section>
+
+<details class="card trp-more" data-trp-trends>
+<summary>Trends, top performers and who could benefit from more practice</summary>
 <div class="trp-grid">
     <section class="card trp-panel" data-trp-chart="attempts">
         <div class="trp-panel__head"><h2 class="trp-panel__title">Training activity</h2><p class="trp-panel__note">Attempts per <?= $per ?></p></div>
@@ -130,4 +144,5 @@ $personList = static function (array $rows) use ($v): string {
     </section>
 </div>
 <p class="trp-explain"><?= Html::encode($bands->describe()) ?> The lists include only people with at least <?= $bands->minCompleted ?> completed trainings in the period.</p>
+</details>
 </div>

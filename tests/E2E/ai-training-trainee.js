@@ -144,7 +144,7 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     {
         let s = await signIn(browser, '__kf_e2e_tr_mirror_conflict_role__');
         let sb = await sidebar(s.p);
-        check('Order58 says active trainee, local table says disabled agent → signs in as a Trainee', pathOf(s.p) === '/agent/ai-training' && sb.role === 'Trainee' && sb.items === 'AI Order Training|My Training Results' && sb.brand === 'Trainee Panel', pathOf(s.p) + ' ' + JSON.stringify(sb));
+        check('Order58 says active trainee, local table says disabled agent → signs in as a Trainee', pathOf(s.p) === '/agent/ai-training' && sb.role === 'Trainee' && sb.items === 'AI Order Training|Testing Results' && sb.brand === 'Trainee Panel', pathOf(s.p) + ' ' + JSON.stringify(sb));
         await go(s.p, '/agent/ai-training?store=' + S);
         check('…and AI Order Training works for them — the gate does not read the local table', !!(await s.p.$('form[action$="/' + O + '/train"]')));
         check('…recorded as TRAINEE', (activity('__kf_e2e_tr_mirror_conflict_role__') || {}).type === 'TRAINEE');
@@ -178,15 +178,15 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     const trainee = await signIn(browser, '__kf_e2e_tr_trainee__');
     let p = trainee.p;
     let sb = await sidebar(p);
-    check('trainee sidebar: only AI Order Training and My Training Results, Trainee Panel, their name, role Trainee', sb.items === 'AI Order Training|My Training Results' && sb.brand === 'Trainee Panel' && sb.role === 'Trainee' && sb.name === 'E2E Trainee', JSON.stringify(sb));
+    check('trainee sidebar: only AI Order Training and Testing Results, Trainee Panel, their name, role Trainee', sb.items === 'AI Order Training|Testing Results' && sb.brand === 'Trainee Panel' && sb.role === 'Trainee' && sb.name === 'E2E Trainee', JSON.stringify(sb));
     {
         // Last Order Result before any training is completed: a clean empty state that leads back.
         const r = await go(p, '/agent/ai-training/last-result');
         const empty = await p.evaluate(() => ({ text: (document.querySelector('[data-aot-last-empty]') || {}).textContent || '', back: (document.querySelector('[data-aot-last-empty] a') || {}).getAttribute ? document.querySelector('[data-aot-last-empty] a').getAttribute('href') : '', active: (document.querySelector('.sidebar__link--active') || {}).textContent || '' }));
-        check('the old Last Order Result address still answers (empty state, a way back), and lights Testing Results', r.status === 200 && empty.text.includes('No completed training results yet.') && empty.back === '/agent/ai-training' && empty.active.includes('My Training Results'), JSON.stringify(empty).slice(0, 160));
+        check('the old Last Order Result address still answers (empty state, a way back), and lights Testing Results', r.status === 200 && empty.text.includes('No completed training results yet.') && empty.back === '/agent/ai-training' && empty.active.includes('Testing Results'), JSON.stringify(empty).slice(0, 160));
         const t = await go(p, '/agent/ai-training/testing-results');
         const tr = await p.evaluate(() => ({ empty: (document.querySelector('[data-aot-results-empty]') || {}).textContent || '', avg: (document.querySelector('[data-aot-average-value]') || {}).textContent || '', rows: document.querySelectorAll('[data-aot-result-row]').length, active: (document.querySelector('.sidebar__link--active') || {}).textContent || '' }));
-        check('Testing Results with nothing completed: the empty state, Average Call Time 00:00, the menu entry active', t.status === 200 && tr.empty.includes('No completed training results yet.') && tr.avg.trim() === '00:00' && tr.rows === 0 && tr.active.includes('My Training Results'), JSON.stringify(tr));
+        check('Testing Results with nothing completed: the empty state, Average Call Time 00:00, the menu entry active', t.status === 200 && tr.empty.includes('No completed training results yet.') && tr.avg.trim() === '00:00' && tr.rows === 0 && tr.active.includes('Testing Results'), JSON.stringify(tr));
     }
     const refused = ['/', '/knowledge-bases', '/admin/order58/stores', '/admin/order58/store-chat', '/admin/rule-chat', '/admin/order58/rules/readiness', '/admin/reports/chat',
         '/admin/openai-usage', '/admin/order58/agents', '/admin/order58/call-recordings', '/admin/order58/recent-calls', '/audio-to-text', '/order-testing', '/order-testing/store/' + S,
@@ -259,7 +259,7 @@ const dropAdded = () => sql("DELETE FROM ai_training_attempts WHERE actor_name='
     {
         const r = await go(p, '/agent/ai-training/last-result');
         const page = await p.evaluate(() => ({ receipt: (document.querySelector('a[href$="/receipt"]') || {}).getAttribute ? document.querySelector('a[href$="/receipt"]').getAttribute('href') : '', books: !!document.querySelector('.ot-books .ot-book--original') && !!document.querySelector('.ot-books .ot-book--demo'), score: (document.querySelector('.ot-score__value') || {}).textContent || '', active: (document.querySelector('.sidebar__link--active') || {}).textContent || '' }));
-        check('the old Last Order Result address still opens their latest completed result (same page and score)', r.status === 200 && page.books && page.receipt.endsWith('/agent/ai-training/attempt/' + mine + '/receipt') && page.score.trim() === stored + '%' && page.active.includes('My Training Results'), JSON.stringify(page));
+        check('the old Last Order Result address still opens their latest completed result (same page and score)', r.status === 200 && page.books && page.receipt.endsWith('/agent/ai-training/attempt/' + mine + '/receipt') && page.score.trim() === stored + '%' && page.active.includes('Testing Results'), JSON.stringify(page));
         const other = await go(agent.p, '/agent/ai-training/last-result');
         check('…and only ever their own: the agent (no completed training) gets the empty state, never the trainee\'s result', other.status === 200 && (await text(agent.p)).includes('No completed training results yet.') && !(await agent.p.$('.ot-books')));
     }

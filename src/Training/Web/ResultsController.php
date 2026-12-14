@@ -99,7 +99,7 @@ final readonly class ResultsController
         $provider = is_string($queryParams['provider'] ?? null) && in_array($queryParams['provider'], ['openai', 'gemini'], true) ? $queryParams['provider'] : '';
 
         // A call whose browser went away is shown as disconnected (Awaiting order submission), not In progress.
-        return $this->render('results', ['order' => $order, 'attempts' => $attempts, 'now' => new \DateTimeImmutable(), 'staleSeconds' => $this->callStaleSeconds, 'providerFilter' => $provider, 'demoTotals' => $this->demoTotals($attempts), 'recordingPlayers' => $this->recordingPlayers($attempts, $surface)]);
+        return $this->render('results', ['order' => $order, 'attempts' => $attempts, 'now' => new \DateTimeImmutable(), 'staleSeconds' => $this->callStaleSeconds, 'providerFilter' => $provider, 'demoTotals' => $this->demoTotals($attempts), 'recordingPlayers' => $this->recordingPlayers($attempts, $surface), 'admin' => !$surface->agentScope && $this->testActor->initiatorType() === InitiatorType::Admin]);
     }
 
     /**

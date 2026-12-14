@@ -39,6 +39,8 @@ final readonly class TrainingOrderQuery
         public ?int $createdBefore,
         /** The Agent and Trainee Panels' status filter; null everywhere else (it is not read from the request here). */
         public ?TrainingProgressFilter $progress = null,
+        /** The administrators' Attempts filter; null everywhere else (it is not read from the request here). */
+        public ?OrderAttemptsFilter $attempts = null,
     ) {}
 
     /** @param array<array-key, mixed> $params */
@@ -78,6 +80,7 @@ final readonly class TrainingOrderQuery
             $this->createdFrom,
             $this->createdBefore,
             $this->progress,
+            $this->attempts,
         );
     }
 
@@ -96,6 +99,26 @@ final readonly class TrainingOrderQuery
             $this->createdFrom,
             $this->createdBefore,
             $progress,
+            $this->attempts,
+        );
+    }
+
+    /** The same filters, narrowed by whether anybody has trained on the order (null: not narrowed). */
+    public function withAttempts(?OrderAttemptsFilter $attempts): self
+    {
+        return new self(
+            $this->source,
+            $this->store,
+            $this->type,
+            $this->orderNumber,
+            $this->dateFrom,
+            $this->dateTo,
+            $this->page,
+            $this->perPage,
+            $this->createdFrom,
+            $this->createdBefore,
+            $this->progress,
+            $attempts,
         );
     }
 
@@ -120,6 +143,7 @@ final readonly class TrainingOrderQuery
             'date_from' => $this->dateFrom,
             'date_to' => $this->dateTo,
             'training' => $this->progress?->progress->value,
+            'attempts' => $this->attempts?->value,
         ] as $key => $value) {
             if ($value !== null) {
                 $params[$key] = $value;

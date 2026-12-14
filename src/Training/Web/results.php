@@ -6,6 +6,7 @@ use App\OrderTesting\Web\MoneyDisplay;
 use App\Training\Domain\CallRecording;
 use App\Training\Domain\TrainingAttempt;
 use App\Training\Domain\TrainingOrder;
+use App\Training\Web\AdminTrainingAsset;
 use App\Training\Web\TrainingAsset;
 use App\Training\Web\TrainingSurface;
 use Yiisoft\Html\Html;
@@ -27,9 +28,13 @@ use Yiisoft\Router\UrlGeneratorInterface;
  * @var array<int, ?string> $demoTotals each matched Practice Order's final total, by its id (as stored)
  * @var array<string, list<array{call: int, status: string, seconds: ?int, startedAt: DateTimeImmutable, url: string}>>|null $recordingPlayers
  *      administrators only (null for everybody else: no Recording column at all): each recorded attempt's playable calls
+ * @var bool $admin read by an administrator: the compact layout ({@see AdminTrainingAsset})
  */
 
 $assetManager->register(TrainingAsset::class);
+if ($admin) {
+    $assetManager->register(AdminTrainingAsset::class);
+}
 $this->setTitle('Training results — order #' . $order->sourceOrderId);
 $this->setParameter('breadcrumbs', [
     ['label' => 'AI Order Training', 'route' => $surface->indexRoute],
@@ -43,7 +48,7 @@ $money = static function (?string $value): string {
     return $shown === null ? '—' : '$' . Html::encode($shown);
 };
 ?>
-<div class="aot" data-aot>
+<div class="aot<?= $admin ? ' aot-admin' : '' ?>" data-aot>
 <div class="page-header">
     <div>
         <h1 class="page-header__title">Training results</h1>

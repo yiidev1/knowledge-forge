@@ -1,0 +1,91 @@
+/*
+ * The administrators' AI Order Training list and attempts list: the same page, compact, so the table is in view at once.
+ * Loaded for administrators only (App\Training\Web\AdminTrainingAsset), after training.css; every rule starts at
+ * `.aot-admin`, so operation users, who read the same templates, and every other page stay as they are.
+ */
+.content:has(> .aot-admin) { max-width: 100%; padding: 1.1rem clamp(1rem, 2.2vw, 2.25rem) 2rem; }
+.main:has(.aot-admin) .topbar__inner { max-width: 100%; }
+.aot-admin .card { padding: .8rem 1rem; margin-bottom: .85rem; }
+
+/* One line: the title, then every action. */
+.aot-admin .page-header { align-items: center; gap: .5rem 1rem; margin-bottom: .85rem; }
+.aot-admin .page-header__title { font-size: 1.35rem; }
+.aot-admin .aot-provider-current { margin-top: .1rem; font-size: .82rem; }
+.aot-admin .page-header__actions { gap: .4rem; }
+.aot-admin .page-header__actions .btn { padding: .42rem .7rem; font-size: .84rem; white-space: nowrap; }
+
+/*
+ * The filters, every field the same height and on the same line. In the order of the form: store, source, type, number,
+ * date from, date to, attempts, per page, buttons.
+ *   wide      one row; each field at least as wide as its longest value, and all of them share what is left;
+ *   laptop    two full rows (a 20-part grid, so both rows end at the same edge);
+ *   tablet    three by three;      phone    two columns, the store on its own line.
+ */
+.aot-admin .aot-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .55rem; }
+@media (min-width: 1024px) {
+    .aot-admin .aot-filters { grid-template-columns: repeat(20, minmax(0, 1fr)); }
+    .aot-admin .aot-filters > * { grid-column: span 4; }
+    .aot-admin .aot-filters > .aot-filters__store { grid-column: span 7; }
+    .aot-admin .aot-filters > :nth-child(2), .aot-admin .aot-filters > .aot-filters__actions { grid-column: span 5; }
+    .aot-admin .aot-filters > :nth-child(8) { grid-column: span 3; }
+    .aot-admin .aot-filters__actions .btn { flex: 1 1 auto; }
+}
+@media (min-width: 1520px) {
+    .aot-admin .aot-filters { grid-template-columns: minmax(9rem, 1.9fr) minmax(8.3rem, 1.1fr) minmax(5.9rem, .85fr) minmax(7.2rem, 1fr) minmax(8.3rem, 1.05fr) minmax(8.3rem, 1.05fr) minmax(8.4rem, 1.15fr) minmax(3.9rem, .45fr) auto; }
+    .aot-admin .aot-filters > :nth-child(n) { grid-column: auto; }
+    .aot-admin .aot-filters__actions .btn { flex: 0 0 auto; }
+}
+.aot-admin .aot-filters .field { min-width: 0; }
+.aot-admin .aot-filters .field__label { margin-bottom: .2rem; font-size: .78rem; white-space: nowrap; }
+.aot-admin .aot-filters :is(.field__control, .practice-store__summary) { width: 100%; height: 2.35rem; min-height: 2.35rem; padding-top: 0; padding-bottom: 0; font-size: .86rem; }
+.aot-admin .aot-filters .field__control { padding-left: .5rem; padding-right: .3rem; text-overflow: ellipsis; }
+/* A long store name stays on one line inside the picker. */
+.aot-admin .aot-filters .practice-store__summary { display: block; position: relative; padding-right: 1.8rem; line-height: 2.25rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.aot-admin .aot-filters .practice-store__summary::after { position: absolute; right: .65rem; top: 50%; transform: translateY(-50%); }
+/* The list of stores is never narrower than its names, however narrow the field. */
+.aot-admin .aot-filters .practice-store__panel { right: auto; width: max(100%, 26rem); max-width: calc(100vw - 4rem); }
+.aot-admin .aot-filters__actions { flex-wrap: nowrap; gap: .4rem; }
+.aot-admin .aot-filters__actions .btn { height: 2.35rem; padding: 0 .85rem; font-size: .88rem; }
+
+/* The table: one line to an order. */
+.aot-admin .aot-list__summary { margin-bottom: .5rem; }
+.aot-admin .aot-table th, .aot-admin .aot-table td { padding: .42rem .65rem; }
+.aot-admin .aot-table :is(th, td):first-child { padding-left: .85rem; }
+.aot-admin .aot-table th { font-size: .75rem; white-space: nowrap; }
+.aot-admin .aot-col-order { width: 17%; }
+.aot-admin .aot-col-store { width: 22%; }
+.aot-admin .aot-col-type { width: 10%; }
+.aot-admin .aot-col-total { width: 11%; }
+.aot-admin .aot-col-train { width: 25%; }
+.aot-admin .aot-col-results { width: 15%; }
+.aot-admin .aot-order-date { display: inline; margin: 0 0 0 .5rem; }
+.aot-admin .aot-train-cell form { display: inline-block; vertical-align: middle; }
+.aot-admin .aot-train-cell .btn { min-width: 8.6rem; }
+.aot-admin .aot-train-cell .aot-stage { margin: 0 0 0 .45rem; font-size: .8rem; vertical-align: middle; }
+.aot-admin .aot-table [data-aot-results] { white-space: nowrap; }
+.aot-admin .pager { margin: .85rem 0 .2rem; }
+
+/* An order's attempts: every column, the details button included, fits a laptop screen. */
+.aot-admin .table.aot-results-table th, .aot-admin .table.aot-results-table td { padding: .42rem .5rem; }
+.aot-admin .aot-results-table th { font-size: .75rem; }
+.aot-admin .aot-results-table td { line-height: 1.4; }
+.aot-admin .aot-results-table td:nth-child(2) { overflow-wrap: anywhere; }
+.aot-admin .aot-results-table .badge { white-space: normal; text-align: center; line-height: 1.25; max-width: 9rem; border-radius: .7rem; }
+.aot-admin .aot-results-table .badge--warning { min-width: 7.8rem; justify-content: center; }
+.aot-admin .aot-results-table .aot-reason { margin-top: 0; white-space: nowrap; }
+.aot-admin .aot-provider-filter .field__control { height: 2.35rem; padding-top: 0; padding-bottom: 0; font-size: .88rem; }
+.aot-admin .aot-provider-filter .btn { height: 2.35rem; }
+
+/* Narrow lists keep training.css's card per order. */
+@container aot-list (max-width: 52rem) {
+    .aot-admin .aot-table td, .aot-admin .aot-table td:first-child { padding: 0; }
+    .aot-admin .aot-table tbody tr { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: .65rem .8rem; }
+    .aot-admin .aot-table-wrap { border: 0; background: none; }
+}
+@media (max-width: 1023.98px) {
+    .aot-admin .aot-filters > * { grid-column: auto; }
+}
+@media (max-width: 560px) {
+    .aot-admin .aot-filters { grid-template-columns: 1fr 1fr; }
+    .aot-admin .aot-filters > .aot-filters__store { grid-column: 1 / -1; }
+}

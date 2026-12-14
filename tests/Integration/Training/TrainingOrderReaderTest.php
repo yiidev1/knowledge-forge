@@ -7,6 +7,7 @@ namespace App\Tests\Integration\Training;
 use App\Shared\Order58\DemoLinkStatus;
 use App\Tests\Support\IntegrationDb;
 use App\Training\Application\PracticeReadiness;
+use App\Training\Domain\OrderAttemptsFilter;
 use App\Training\Domain\OrderSource;
 use App\Training\Domain\TrainingOrder;
 use App\Training\Domain\TrainingOrderQuery;
@@ -25,6 +26,7 @@ use function array_sum;
 use function array_unique;
 use function array_values;
 use function bin2hex;
+use function count;
 use function gmdate;
 use function hash;
 use function random_bytes;
@@ -296,6 +298,47 @@ final class TrainingOrderReaderTest extends Unit
         self::assertSame(['not_started' => 1, 'in_progress' => 1, 'completed' => 0, 'cancelled' => 0], $this->reader->progressCounts($this->query(['source' => 'case']), true, $types, $me));
         // Somebody who never trained: everything is not started.
         self::assertSame(['not_started' => 4, 'in_progress' => 0, 'completed' => 0, 'cancelled' => 0], $this->reader->progressCounts($base, false, ['TRAINEE'], $me + 2));
+    }
+
+    /**
+     * The administrators' Attempts filter, for everybody's attempts: each order is on the side the Results column puts it
+     * on, with and without attempts add up to the list, and it combines with the other filters.
+     */
+    public function testTheAttemptsFilterMatchesTheResultsColumn(): void
+    {
+        // A-1001: a result and an unfinished attempt by different people. A-1002: only unfinished. As a Case Order it has a
+        // result, which is another order's. A-1003 (Case only): a cancelled call. B-1001: opened, never called.
+        $this->seedAttempt('original', self::STORE_A, 1001, 'TRAINEE', 987655962, 'COMPLETED', true);
+        $this->seedAttempt('original', self::STORE_A, 1001, 'ADMIN', 987655963, 'AWAITING', true);
+        $this->seedAttempt('original', self::STORE_A, 1002, 'AGENT', 987655962, 'OPEN', true);
+        $this->seedAttempt('case', self::STORE_A, 1002, 'AGENT', 987655962, 'COMPLETED', true);
+        $this->seedAttempt('case', self::STORE_A, 1003, 'TRAINEE', 987655962, 'CANCELLED', true);
+        $this->seedAttempt('original', self::STORE_B, 1001, 'TRAINEE', 987655962, 'OPEN', false);
+        $repository = new DbTrainingAttemptRepository($this->connection);
+
+        foreach ([[], ['source' => 'case'], ['source' => 'all'], ['type' => 'pickup'], ['store' => (string) self::STORE_A, 'source' => 'all']] as $params) {
+            $base = $this->query($params);
+            $listed = $this->reader->page($base, false);
+            $counts = $repository->countsFor(array_map(static fn(TrainingOrder $o): array => [$o->source->value, $o->accountId, $o->sourceOrderId], $listed));
+
+            foreach (OrderAttemptsFilter::cases() as $filter) {
+                $want = array_values(array_filter($listed, static function (TrainingOrder $o) use ($counts, $filter): bool {
+                    $n = $counts[$o->source->value . '|' . $o->accountId . '|' . $o->sourceOrderId] ?? ['results' => 0, 'attempts' => 0];
+
+                    return match ($filter) {
+                        OrderAttemptsFilter::Attempts => $n['attempts'] > 0,
+                        OrderAttemptsFilter::Results => $n['results'] > 0,
+                        OrderAttemptsFilter::None => $n['attempts'] === 0,
+                    };
+                }));
+                $query = $base->withAttempts($filter);
+                self::assertSame(self::keys($want), self::keys($this->reader->page($query, false)), $filter->value);
+                self::assertSame(count($want), $this->reader->count($query, false), $filter->value);
+            }
+        }
+
+        self::assertSame(['A-1001'], self::keys($this->reader->page($this->query([])->withAttempts(OrderAttemptsFilter::Results), false)));
+        self::assertSame(['B-1001'], self::keys($this->reader->page($this->query([])->withAttempts(OrderAttemptsFilter::None), false)));
     }
 
     private function seedAttempt(string $source, int $store, int $order, string $type, int $actor, string $status, bool $called): void

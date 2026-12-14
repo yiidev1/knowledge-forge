@@ -9,8 +9,8 @@ use Yiisoft\Html\Html;
 
 /**
  * The header of every AI Training Reports page: title, the tabs, and the shared filters — an ordinary GET form. The
- * everyday filters (period, trainee, store, order type, status) are always visible; "More filters" (collapsed unless
- * one of them is set) holds AI customer, original order number, attempt type and score range. The scope filters (who
+ * everyday filters (period, trainee, store, order type, status) are always visible, with the period shortcuts under
+ * them; "More filters" (collapsed unless one of them is set) holds AI customer, original order number, attempt type and score range. The scope filters (who
  * is included, Login as User attempts, order source) appear only when offered ({@see ReportVisibility}); while hidden,
  * their defaults apply. A filter that cannot change the page (the store on a store's page, the trainee search on a
  * trainee's page) is not shown.
@@ -57,12 +57,6 @@ $mainColumns = $showSearch ? ($showStore ? '' : ' trp-filters__row--no-store') :
 </nav>
 
 <form class="card trp-filters" method="get" action="<?= Html::encodeAttribute($formAction) ?>" data-trp-filters>
-    <div class="trp-filters__presets" aria-label="Period">
-        <?php foreach ($presets as $preset): ?>
-            <a class="filter-chip<?= $preset['active'] ? ' filter-chip--active' : '' ?>"
-               href="<?= Html::encodeAttribute($v->here(['from' => $preset['from'], 'to' => $preset['to'], 'page' => null])) ?>"><?= Html::encode($preset['label']) ?></a>
-        <?php endforeach; ?>
-    </div>
     <div class="trp-filters__row trp-filters__row--main<?= $mainColumns ?>">
         <div class="field trp-filters__date">
             <label class="field__label" for="trp-from">From</label>
@@ -92,7 +86,7 @@ $mainColumns = $showSearch ? ($showStore ? '' : ' trp-filters__row--no-store') :
         <div class="field">
             <label class="field__label" for="trp-type">Order type</label>
             <select class="field__control" id="trp-type" name="type">
-                <option value="">Pickup and delivery</option>
+                <option value="">Any type</option>
                 <?php foreach (ReportFilters::ORDER_TYPES as $value => $label): ?>
                     <option value="<?= Html::encodeAttribute($value) ?>"<?= $selected($filters->orderType === $value) ?>><?= Html::encode($label) ?></option>
                 <?php endforeach; ?>
@@ -111,6 +105,13 @@ $mainColumns = $showSearch ? ($showStore ? '' : ' trp-filters__row--no-store') :
             <button class="btn btn--primary" type="submit">Apply</button>
             <a class="btn btn--ghost" href="<?= Html::encodeAttribute($formAction) ?>" data-trp-reset>Reset</a>
         </div>
+    </div>
+    <div class="trp-filters__presets" aria-label="Period">
+        <?php foreach ($presets as $preset): ?>
+            <a class="filter-chip<?= $preset['active'] ? ' filter-chip--active' : '' ?>"
+               href="<?= Html::encodeAttribute($v->here(['from' => $preset['from'], 'to' => $preset['to'], 'page' => null])) ?>"><?= Html::encode($preset['label']) ?></a>
+        <?php endforeach; ?>
+        <span class="trp-filters__note"><?= $range->wasAdjusted ? 'The dates given could not be used, so the last 30 days are shown. ' : '' ?>Training started, <?= Html::encode($timeZone->zone()->getName()) ?> time</span>
     </div>
     <details class="trp-filters__more"<?= $filters->hasAdvanced() ? ' open' : '' ?>>
         <summary>More filters</summary>
@@ -186,5 +187,4 @@ $mainColumns = $showSearch ? ($showStore ? '' : ' trp-filters__row--no-store') :
     <?php foreach ($hidden as $name => $value): ?>
         <input type="hidden" name="<?= Html::encodeAttribute($name) ?>" value="<?= Html::encodeAttribute($value) ?>">
     <?php endforeach; ?>
-    <p class="trp-filters__note">Dates are when the training started (<?= Html::encode($timeZone->zone()->getName()) ?> time)<?= $range->wasAdjusted ? '. The dates given could not be used, so the last 30 days are shown' : '' ?>.</p>
 </form>

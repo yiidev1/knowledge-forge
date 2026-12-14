@@ -12,6 +12,7 @@ use App\Training\Application\PracticeReadiness;
 use App\Training\Application\SyncSettings;
 use App\Training\Application\Voice\VoiceProviders;
 use App\Shared\Web\Actor\PracticeStoreScope;
+use App\Training\Domain\OrderAttemptsFilter;
 use App\Training\Domain\SyncJobRepositoryInterface;
 use App\Training\Domain\TrainingOrderQuery;
 use App\Training\Domain\TrainingOrderReaderInterface;
@@ -67,6 +68,9 @@ readonly class IndexAction
         $params = $request->getQueryParams();
         $query = TrainingOrderQuery::fromRequest($params, $this->timeZone->zone());
         $ownPanel = TrainingPanel::applies($surface, $this->testActor);
+        // An administrator on the staff list: the compact layout, the Attempts filter and the reports button. Operation
+        // users share the address and keep the list as it was.
+        $admin = !$surface->agentScope && $this->testActor->initiatorType() === InitiatorType::Admin;
         $panel = [];
 
         if ($ownPanel) {
@@ -83,6 +87,10 @@ readonly class IndexAction
                 'summary' => $this->attempts->summaryFor($types, $actorId, PracticeStoreScope::storeSql('s', 'source_id')),
             ];
         } else {
+            if ($admin) {
+                $query = $query->withAttempts(OrderAttemptsFilter::fromRequest($params['attempts'] ?? null));
+            }
+
             $total = $this->orders->count($query, $surface->agentScope);
         }
 
@@ -140,7 +148,8 @@ readonly class IndexAction
             'aiProviders' => $this->providerChoice(),
             // AI Training Reports are administrators-only (their routes are in the administrator group), so the button
             // is offered to administrators and to nobody else.
-            'canViewReports' => $surface->canSync && $this->testActor->initiatorType() === InitiatorType::Admin,
+            'canViewReports' => $surface->canSync && $admin,
+            'admin' => $admin,
         ] + $panel;
 
         if ($surface->canSync) {

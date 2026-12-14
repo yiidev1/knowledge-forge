@@ -13,9 +13,11 @@ use PHPUnit\Framework\Assert;
 use Yiisoft\Db\Connection\ConnectionInterface;
 use Yiisoft\Db\Query\Query;
 
+use function bin2hex;
 use function gmdate;
 use function hash;
 use function json_decode;
+use function random_bytes;
 use function str_repeat;
 
 /**
@@ -100,7 +102,6 @@ final class AiTrainingCest
 
         $I->seeResponseCodeIs(200);
         $I->see('AI Order Training', 'h1');
-        $I->see('Select an order to practice restaurant order-taking and manage training order data.');
         $I->see('Sync Order58 Original Orders');
         $I->see('Sync Order58 Case Orders');
         $I->see('Sync Demo Orders');
@@ -187,6 +188,35 @@ final class AiTrainingCest
 
         $I->amOnPage('/ai-training?per_page=50');
         $I->seeOptionIsSelected('#aot-filter-size', '50');
+    }
+
+    /** The administrators' Attempts filter: whether anybody trained on the order, exactly as the Results column counts. */
+    public function theAttemptsFilterAgreesWithTheResultsColumn(WebTester $I): void
+    {
+        $this->seedAttempt(self::READY, 'COMPLETED', true);
+        $this->seedAttempt(self::READY, 'AWAITING', true);
+        // Opened and never called: a draft is no attempt.
+        $this->seedAttempt(self::NOT_READY, 'OPEN', false);
+        $this->signIn($I);
+        $list = '/ai-training?store=' . self::STORE;
+
+        foreach (['any' => self::READY, 'results' => self::READY, 'none' => self::NOT_READY] as $filter => $shown) {
+            $I->amOnPage($list . '&attempts=' . $filter);
+            $I->seeOptionIsSelected('#aot-filter-attempts', $filter === 'any' ? 'With attempts' : ($filter === 'results' ? 'With results' : 'No attempts yet'));
+            $I->see('#' . $shown, '.aot-table');
+            $I->dontSee('#' . ($shown === self::READY ? self::NOT_READY : self::READY), '.aot-table');
+            $I->see('Showing 1–1 of 1 original orders');
+        }
+
+        $I->amOnPage($list . '&attempts=results');
+        $I->see('View Results (1)', '[data-aot-results]');
+        $I->amOnPage($list . '&attempts=any&type=delivery');
+        $I->see('No orders match these filters');
+        $I->seeLink('Show all orders', '/ai-training');
+        // Anything else is no filter.
+        $I->amOnPage($list . '&attempts=many');
+        $I->see('#' . self::READY, '.aot-table');
+        $I->see('#' . self::NOT_READY, '.aot-table');
     }
 
     /** The page reads local tables only, so a malformed filter is ignored rather than failing. */
@@ -546,6 +576,17 @@ final class AiTrainingCest
         }
     }
 
+    private function seedAttempt(int $order, string $status, bool $called): void
+    {
+        $now = gmdate('Y-m-d H:i:s');
+        $this->connection->createCommand()->insert('{{%ai_training_attempts}}', [
+            'public_id' => bin2hex(random_bytes(16)), 'source' => 'original', 'account_id' => self::STORE, 'source_order_id' => $order,
+            'actor_type' => 'TRAINEE', 'actor_id' => 987655982, 'actor_name' => 'AOT Trainee', 'status' => $status,
+            'call_status' => $called ? 'ENDED' : 'NOT_STARTED', 'call_started_at' => $called ? $now : null,
+            'expected_json' => '{}', 'scenario_json' => '{}', 'state_json' => '{}', 'transcript_json' => '[]', 'created_at' => $now, 'updated_at' => $now,
+        ])->execute();
+    }
+
     /** Scoped to this suite's own fixtures, never a blanket delete. */
     private function cleanup(): void
     {
@@ -558,6 +599,7 @@ final class AiTrainingCest
         }
 
         $this->connection->createCommand()->delete('{{%order_testing_attempts}}', ['store_source_id' => self::STORE])->execute();
+        $this->connection->createCommand()->delete('{{%ai_training_attempts}}', ['account_id' => self::STORE])->execute();
         $this->connection->createCommand()->delete('{{%ai_training_sync_jobs}}', ['account_id' => self::STORE])->execute();
         $this->connection->createCommand()->delete('{{%ai_training_original_orders}}', ['account_id' => self::STORE])->execute();
         $this->connection->createCommand()->delete('{{%order58_orders}}', ['account_id' => self::STORE])->execute();

@@ -43,7 +43,7 @@ $hidden = array_filter(['sort' => $filters->sort, 'dir' => $filters->sort !== ''
     'filters' => $filters,
     'tab' => $tab,
     'title' => 'Store Performance',
-    'subtitle' => 'Training at each restaurant, ' . Html::encode(ReportFormat::day($filters->range->from) . ' – ' . ReportFormat::day($filters->range->to)) . '.',
+    'subtitle' => Html::encode(ReportFormat::day($filters->range->from) . ' – ' . ReportFormat::day($filters->range->to)),
     'formAction' => $urlGenerator->generate($routeName, $routeArgs),
     'hidden' => $hidden,
     'exportable' => true,
@@ -68,7 +68,7 @@ $hidden = array_filter(['sort' => $filters->sort, 'dir' => $filters->sort !== ''
                         <?= $v->th('avg', 'Average score', 'Average score of completed trainings', true, 'attempts') ?>
                         <?= $v->th('avg_call', 'Average call time', 'Per completed training (hours:minutes:seconds)', true, 'attempts') ?>
                         <?= $v->th('last', 'Last training', '', false, 'attempts') ?>
-                        <?= ReportViews::plainTh('') ?>
+                        <th scope="col" class="trp-action"></th>
                     </tr>
                 </thead>
                 <tbody>
@@ -81,7 +81,7 @@ $hidden = array_filter(['sort' => $filters->sort, 'dir' => $filters->sort !== ''
                             <td class="num trp-strong" data-trp-avg><?= ReportViews::maybe(ReportFormat::score($r['avgScore'])) ?></td>
                             <td class="num"><?= ReportViews::maybe(ReportFormat::duration($r['avgSeconds'])) ?></td>
                             <td><?= Html::encode(ReportFormat::when($r['lastAt'], $timeZone, 'M j, Y')) ?></td>
-                            <td class="trp-action"><a class="btn btn--ghost btn--sm" href="<?= Html::encodeAttribute($v->store($r['store'])) ?>">View store</a></td>
+                            <td class="trp-action"><a href="<?= Html::encodeAttribute($v->store($r['store'])) ?>">View store</a></td>
                         </tr>
                     <?php endforeach; ?>
                 </tbody>

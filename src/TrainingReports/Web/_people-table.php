@@ -53,7 +53,7 @@ $th = static fn(string $key, string $label, string $title = '', bool $num = fals
                 <?= $th('total_call', 'Total call time', 'All training calls, finished or not (hours:minutes:seconds)', true) ?>
                 <?= ReportViews::plainTh('Performance', 'Based on the average score, once someone has enough completed trainings') ?>
                 <?= $th('last', 'Last training') ?>
-                <?= ReportViews::plainTh('') ?>
+                <th scope="col" class="trp-action"></th>
             </tr>
         </thead>
         <tbody>
@@ -89,7 +89,7 @@ $th = static fn(string $key, string $label, string $title = '', bool $num = fals
                     <td class="num"><?= Html::encode(ReportFormat::duration($int($row['totalSeconds'] ?? null))) ?></td>
                     <td><?php if ($band instanceof PerformanceBand): ?><span class="badge badge--<?= $band->badge() ?>" data-trp-band="<?= $band->value ?>"><?= Html::encode($band->label()) ?></span><?php endif; ?></td>
                     <td><?= Html::encode(ReportFormat::when($opt($row['lastAt'] ?? null), $timeZone, 'M j, Y')) ?></td>
-                    <td class="trp-action"><?php if ($href !== null): ?><a class="btn btn--ghost btn--sm" href="<?= Html::encodeAttribute($href) ?>">View report</a><?php endif; ?></td>
+                    <td class="trp-action"><?php if ($href !== null): ?><a href="<?= Html::encodeAttribute($href) ?>">View report</a><?php endif; ?></td>
                 </tr>
             <?php endforeach; ?>
         </tbody>

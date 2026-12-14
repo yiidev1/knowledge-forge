@@ -87,38 +87,34 @@ $change = $improvement === null
 
 <section class="trp-kpis" data-trp-summary>
     <?= ReportViews::kpi('Attempts', ReportFormat::number($s['attempts']), $s['completed'] . ' completed') ?>
-    <?= ReportViews::kpi('Average score', ReportFormat::score($s['avgScore']), 'Completed trainings', 'The average score of completed trainings in this period.') ?>
+    <?= ReportViews::kpi('Average score', ReportFormat::score($s['avgScore']), '', 'The average score of completed trainings in this period.') ?>
     <?= ReportViews::kpi('Highest score', ReportFormat::score($best)) ?>
-    <?= ReportViews::kpi('Latest score', ReportFormat::score($latest), 'Most recent completed training') ?>
-    <?= ReportViews::kpi('Improvement', $improvement === null ? ReportFormat::NA : ReportFormat::delta($improvement, ' pts'), Html::encode($change), 'Latest score minus the first score in the period. Different orders can differ in difficulty.') ?>
-    <?= ReportViews::kpi('Average call time', ReportFormat::duration($s['avgSeconds']), 'Per completed training', 'Unfinished trainings are not averaged.') ?>
-    <?= ReportViews::kpi('Total call time', ReportFormat::duration($s['totalSeconds']), 'All training calls') ?>
-    <div class="card stat" data-trp-performance>
+    <?= ReportViews::kpi('Latest score', ReportFormat::score($latest), '', 'The most recent completed training') ?>
+    <?= ReportViews::kpi('Improvement', $improvement === null ? ReportFormat::NA : ReportFormat::delta($improvement, ' pts'), '', $change . '. Latest score minus the first score in the period; different orders can differ in difficulty.') ?>
+    <?= ReportViews::kpi('Average call time', ReportFormat::duration($s['avgSeconds']), '', 'Per completed training. Unfinished trainings are not averaged.') ?>
+    <?= ReportViews::kpi('Total call time', ReportFormat::duration($s['totalSeconds']), '', 'All training calls') ?>
+    <div class="card stat" data-trp-performance title="<?= Html::encodeAttribute($band->isScored() ? 'From the average score' : 'Shown from ' . $bands->minCompleted . ' completed trainings') ?>">
         <div class="stat__label">Performance</div>
         <div class="stat__value"><span class="badge badge--<?= $band->badge() ?>" data-trp-band="<?= $band->value ?>"><?= Html::encode($band->label()) ?></span></div>
-        <div class="stat__hint"><?= $band->isScored() ? 'From the average score' : Html::encode('Shown from ' . $bands->minCompleted . ' completed trainings') ?></div>
     </div>
 </section>
 
-<div class="trp-grid trp-grid--wide-left">
-    <section class="card trp-panel" data-trp-chart="score-trend">
-        <div class="trp-panel__head"><h2 class="trp-panel__title">Score progress</h2><p class="trp-panel__note">Each completed training, oldest to newest</p></div>
-        <?= SvgChart::line($scorePoints, 'Score by training') ?: '<p class="trp-empty">No completed training in this period.</p>' ?>
-    </section>
-    <section class="card trp-panel" data-trp-info>
-        <div class="trp-panel__head"><h2 class="trp-panel__title">Trainee information</h2><p class="trp-panel__note">All time</p></div>
-        <ul class="trp-list">
-            <li><span>Username</span><strong><?= Html::encode($person['username'] !== '' ? $person['username'] : '—') ?></strong></li>
-            <li><span>Role</span><strong><?= Html::encode($person['role']) ?></strong></li>
-            <li><span>Account</span><strong><?= Html::encode($person['status']) ?></strong></li>
-            <li><span>First training</span><strong><?= Html::encode(ReportFormat::when($person['firstAt'], $timeZone, 'M j, Y')) ?></strong></li>
-            <li><span>Last training</span><strong><?= Html::encode(ReportFormat::when($person['lastAt'], $timeZone, 'M j, Y')) ?></strong></li>
-            <li><span>Trainings (completed)</span><strong><?= $person['attempts'] ?> (<?= $person['completed'] ?>)</strong></li>
-            <li><span>Different orders · stores</span><strong><?= $person['orders'] ?> · <?= $person['stores'] ?></strong></li>
-            <li><span>Total call time</span><strong><?= Html::encode(ReportFormat::duration($person['totalSeconds'])) ?></strong></li>
-        </ul>
-    </section>
-</div>
+<section class="card trp-panel" data-trp-history>
+    <div class="trp-panel__head"><h2 class="trp-panel__title">Training history</h2><p class="trp-panel__note"><?= $history['total'] ?> <?= $history['total'] === 1 ? 'attempt' : 'attempts' ?> in this period</p></div>
+    <?php if ($history['rows'] === []): ?>
+        <p class="trp-empty">No training in this period.</p>
+    <?php else: ?>
+        <?= $this->render(__DIR__ . '/_attempts-table', ['v' => $v, 'rows' => $history['rows'], 'showPerson' => false, 'showStore' => true, 'timeZone' => $timeZone]) ?>
+        <div class="trp-pager">
+            <span>Page <?= $filters->page ?> of <?= $pageCount ?></span>
+            <?= $this->render(dirname(__DIR__, 2) . '/Web/Shared/_partial/pager', [
+                'page' => $filters->page,
+                'pageCount' => $pageCount,
+                'pageUrl' => static fn(int $page): string => $v->here(['page' => $page > 1 ? $page : null]),
+            ]) ?>
+        </div>
+    <?php endif; ?>
+</section>
 
 <section class="card trp-panel" data-trp-person-stores>
     <div class="trp-panel__head"><h2 class="trp-panel__title">Store by store</h2></div>
@@ -145,20 +141,26 @@ $change = $improvement === null
     <?php endif; ?>
 </section>
 
-<section class="card trp-panel" data-trp-history>
-    <div class="trp-panel__head"><h2 class="trp-panel__title">Training history</h2><p class="trp-panel__note"><?= $history['total'] ?> <?= $history['total'] === 1 ? 'attempt' : 'attempts' ?> in this period</p></div>
-    <?php if ($history['rows'] === []): ?>
-        <p class="trp-empty">No training in this period.</p>
-    <?php else: ?>
-        <?= $this->render(__DIR__ . '/_attempts-table', ['v' => $v, 'rows' => $history['rows'], 'showPerson' => false, 'showStore' => true, 'timeZone' => $timeZone]) ?>
-        <div class="trp-pager">
-            <span>Page <?= $filters->page ?> of <?= $pageCount ?></span>
-            <?= $this->render(dirname(__DIR__, 2) . '/Web/Shared/_partial/pager', [
-                'page' => $filters->page,
-                'pageCount' => $pageCount,
-                'pageUrl' => static fn(int $page): string => $v->here(['page' => $page > 1 ? $page : null]),
-            ]) ?>
-        </div>
-    <?php endif; ?>
-</section>
+<details class="card trp-more" data-trp-more>
+<summary>Score progress and all-time information</summary>
+<div class="trp-grid trp-grid--wide-left">
+    <section class="card trp-panel" data-trp-chart="score-trend">
+        <div class="trp-panel__head"><h2 class="trp-panel__title">Score progress</h2><p class="trp-panel__note">Each completed training, oldest to newest</p></div>
+        <?= SvgChart::line($scorePoints, 'Score by training') ?: '<p class="trp-empty">No completed training in this period.</p>' ?>
+    </section>
+    <section class="card trp-panel" data-trp-info>
+        <div class="trp-panel__head"><h2 class="trp-panel__title">Trainee information</h2><p class="trp-panel__note">All time</p></div>
+        <ul class="trp-list">
+            <li><span>Username</span><strong><?= Html::encode($person['username'] !== '' ? $person['username'] : '—') ?></strong></li>
+            <li><span>Role</span><strong><?= Html::encode($person['role']) ?></strong></li>
+            <li><span>Account</span><strong><?= Html::encode($person['status']) ?></strong></li>
+            <li><span>First training</span><strong><?= Html::encode(ReportFormat::when($person['firstAt'], $timeZone, 'M j, Y')) ?></strong></li>
+            <li><span>Last training</span><strong><?= Html::encode(ReportFormat::when($person['lastAt'], $timeZone, 'M j, Y')) ?></strong></li>
+            <li><span>Trainings (completed)</span><strong><?= $person['attempts'] ?> (<?= $person['completed'] ?>)</strong></li>
+            <li><span>Different orders · stores</span><strong><?= $person['orders'] ?> · <?= $person['stores'] ?></strong></li>
+            <li><span>Total call time</span><strong><?= Html::encode(ReportFormat::duration($person['totalSeconds'])) ?></strong></li>
+        </ul>
+    </section>
+</div>
+</details>
 </div>

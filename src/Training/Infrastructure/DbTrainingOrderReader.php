@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Training\Infrastructure;
 
 use App\Shared\Web\Actor\PracticeStoreScope;
+use App\Training\Domain\OrderAttemptsFilter;
 use App\Training\Domain\OrderSource;
 use App\Training\Domain\OrderTypeLabel;
 use App\Training\Domain\TrainingOrder;
@@ -173,6 +174,17 @@ final readonly class DbTrainingOrderReader implements TrainingOrderReaderInterfa
                 . ' (SELECT `txp`.`account_id`, `txp`.`source_order_id` FROM (' . $mine . ') `txp`'
                 . ($notStarted ? '' : " WHERE `txp`.`progress` = {$p}progress") . ')';
             $params += $mineParams + ($notStarted ? [] : ["{$p}progress" => $query->progress->progress->value]);
+        }
+
+        if ($query->attempts !== null) {
+            // Everybody's attempts on this order, counted as DbTrainingAttemptRepository::countsFor() counts them for the
+            // Results column, so the filter and the row always agree.
+            $where[] = ($query->attempts === OrderAttemptsFilter::None ? 'NOT ' : '')
+                . 'EXISTS (SELECT 1 FROM `ai_training_attempts` `txa` WHERE `txa`.`account_id` = `' . $alias . '`.`account_id`'
+                . ' AND `txa`.`source_order_id` = `' . $alias . "`.`source_order_id` AND `txa`.`source` = {$p}attemptSource AND "
+                . ($query->attempts === OrderAttemptsFilter::Results ? "`txa`.`status` = 'COMPLETED'" : "(`txa`.`status` = 'COMPLETED' OR `txa`.`call_started_at` IS NOT NULL)")
+                . ')';
+            $params["{$p}attemptSource"] = $source->value;
         }
 
         if ($where !== []) {

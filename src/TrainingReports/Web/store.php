@@ -64,11 +64,11 @@ $hidden = array_filter(['sort' => $filters->sort, 'dir' => $filters->sort !== ''
 
 <section class="trp-kpis trp-kpis--compact" data-trp-kpis>
     <?= ReportViews::kpi('Trainees', ReportFormat::number($s['people'])) ?>
-    <?= ReportViews::kpi('Attempts', ReportFormat::number($s['attempts']), Html::encode('On ' . $s['orders'] . ' different ' . ($s['orders'] === 1 ? 'order' : 'orders'))) ?>
-    <?= ReportViews::kpi('Completed', ReportFormat::number($s['completed']), Html::encode(ReportFormat::rate($s['completed'], $s['attempts'])) . ' of attempts') ?>
-    <?= ReportViews::kpi('Average score', ReportFormat::score($s['avgScore']), 'Completed trainings') ?>
-    <?= ReportViews::kpi('Average call time', ReportFormat::duration($s['avgSeconds']), 'Per completed training') ?>
-    <?= ReportViews::kpi('Total call time', ReportFormat::duration($s['totalSeconds']), 'All training calls') ?>
+    <?= ReportViews::kpi('Attempts', ReportFormat::number($s['attempts']), Html::encode('on ' . $s['orders'] . ($s['orders'] === 1 ? ' order' : ' orders'))) ?>
+    <?= ReportViews::kpi('Completed', ReportFormat::number($s['completed']), Html::encode(ReportFormat::rate($s['completed'], $s['attempts']))) ?>
+    <?= ReportViews::kpi('Average score', ReportFormat::score($s['avgScore']), '', 'Completed trainings only') ?>
+    <?= ReportViews::kpi('Average call time', ReportFormat::duration($s['avgSeconds']), '', 'Per completed training') ?>
+    <?= ReportViews::kpi('Total call time', ReportFormat::duration($s['totalSeconds']), '', 'All training calls') ?>
 </section>
 
 <section class="card trp-panel" data-trp-store-people>
